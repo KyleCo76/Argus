@@ -1,0 +1,11 @@
+# Runtime / non-source artifacts
+.remember/
+.mcp.json
+.claude/tl-*/
+.claude/cache/
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# TL working directories at project root (per aletheia-v2 launch-tl-*.sh convention)
+tl-*/
