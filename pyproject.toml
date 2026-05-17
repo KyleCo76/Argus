@@ -8,6 +8,9 @@ dependencies = [
     "pydantic>=2.0",
     "tomli-w>=1.0",
     "pyzmq>=26",
+    "mcp>=1.27",
+    "starlette>=0.40",
+    "uvicorn>=0.30",
 ]
 
 [build-system]
