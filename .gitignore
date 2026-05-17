@@ -6,6 +6,7 @@
 __pycache__/
 *.pyc
 .pytest_cache/
+.venv/
 
 # TL working directories at project root (per aletheia-v2 launch-tl-*.sh convention)
 tl-*/
