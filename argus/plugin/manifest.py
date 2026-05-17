@@ -159,8 +159,12 @@ def load_manifest(path: str | os.PathLike[str]) -> PluginManifest:
 
 def dump_manifest(manifest: PluginManifest, path: str | os.PathLike[str]) -> None:
     """Serialize `manifest` to TOML via tomli-w and write atomically
-    (temp file + rename)."""
-    data = manifest.model_dump(mode="python")
+    (temp file + rename).
+
+    `exclude_none=True` drops None-valued fields (e.g., PluginInfo.description
+    when absent in the source manifest) since tomli_w cannot serialize NoneType.
+    """
+    data = manifest.model_dump(mode="python", exclude_none=True)
     tmp = str(path) + ".tmp"
     with open(tmp, "wb") as fh:
         tomli_w.dump(data, fh)
