@@ -1,0 +1,473 @@
+"""Plugin supervisor for Argus Phase A.a2 (Surface D).
+
+Wiring layer that turns the protocol foundation (manifest schema + control-plane
+RPC + state machine) into a working plugin platform.
+
+Design decisions:
+  - plugin_id == manifest.plugin.name (slug; unique within plugins_dir); the
+    state machine distinguishes plugin_id from plugin_name but they are equal
+    in this implementation since manifest names are globally unique slugs.
+  - _spawn_one uses a ``restart: bool`` flag to distinguish two spawn paths:
+      * Initial path (restart=False): current state is DISCOVERED / DEAD /
+        DISABLED; _spawn_one drives DISCOVERED→PENDING (step 5) then
+        PENDING→SPAWNING (step 7).
+      * Restart path (restart=True): _restart_after_backoff already drove
+        FAILED_BACKOFF→SPAWNING before calling _spawn_one; steps 5 and 7
+        are skipped to avoid duplicate / illegal transitions.
+  - shutdown_all and stop_plugin do NOT explicitly call transition(DEAD);
+    the on_exit callback handles DRAINING→DEAD via state_machine.on_exit,
+    keeping the DRAINING-path logic in one place.
+  - Verification harness (inline python -c) uses Option B _StubProcessSupervisor
+    (asyncio.create_subprocess_exec) rather than coupling to a1's concrete
+    thread-init semantics. Production wiring uses a1's concrete ProcessSupervisor
+    verified via pyright structural Protocol conformance.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import os
+import pathlib
+from collections.abc import Callable, Coroutine
+from typing import Any
+
+from argus._interfaces import (
+    ARGUS_CONTROL_SOCK_ENV,
+    ARGUS_CONTROL_SOCK_PATH_TEMPLATE,
+    Database,
+    ExitInfo,
+    ProcessHandle,
+    ProcessSupervisor,
+)
+from argus.plugin.control_plane import ControlPlaneServer
+from argus.plugin.manifest import PluginManifest, load_manifest
+from argus.plugin.state_machine import PluginState, StateMachine
+
+log = logging.getLogger(__name__)
+
+
+class PluginSupervisor:
+    """Orchestrates plugin discovery, dependency-ordered spawn, control-plane
+    wiring, on_exit reaping with restart-after-backoff, and graceful drain.
+
+    Sealed invariants:
+      - One PluginSupervisor per daemon process (manages all plugins)
+      - One ControlPlaneServer per plugin (bound at the per-plugin UDS)
+      - One shared StateMachine instance (state_machine implements LifecycleHandler
+        for every ControlPlaneServer)
+      - All a1.ProcessSupervisor.spawn calls flow through this class
+      - Per-plugin /run/argus/plugins/<name>/ created before spawn
+    """
+
+    def __init__(
+        self,
+        process_supervisor: ProcessSupervisor,
+        state_machine: StateMachine,
+        db: Database,
+        *,
+        plugins_dir: str | os.PathLike[str] = "/etc/argus/plugins.d",
+        sock_path_template: str = ARGUS_CONTROL_SOCK_PATH_TEMPLATE,
+    ) -> None:
+        self._process_supervisor = process_supervisor
+        self._state_machine = state_machine
+        self._db = db
+        self._plugins_dir = pathlib.Path(plugins_dir)
+        self._sock_path_template = sock_path_template
+        # Keyed by plugin_id (== manifest.plugin.name)
+        self._manifests: dict[str, PluginManifest] = {}
+        self._plugin_servers: dict[str, tuple[ControlPlaneServer, ProcessHandle]] = {}
+
+    # =========================================================================
+    # Public lifecycle
+    # =========================================================================
+
+    async def discover_and_start_all(self) -> None:
+        """Scan plugins_dir for argus-plugin.toml files; load + validate via
+        Surface A; topo-sort the dependency graph; spawn in order. Raises
+        on cyclic deps, unknown deps, duplicate plugin names, or invalid manifests.
+        """
+        manifests: dict[str, PluginManifest] = {}
+        for toml_path in self._plugins_dir.rglob("argus-plugin.toml"):
+            manifest = load_manifest(toml_path)
+            plugin_id = manifest.plugin.name
+            if plugin_id in manifests:
+                raise ValueError(
+                    f"Duplicate plugin name {plugin_id!r}: found at {toml_path}"
+                    f" and at least one other location in {self._plugins_dir}"
+                )
+            manifests[plugin_id] = manifest
+
+        if not manifests:
+            log.info("plugin_supervisor: no plugins found in %s", self._plugins_dir)
+            return
+
+        # Register all with state machine → DISCOVERED state (idempotent)
+        for plugin_id, manifest in manifests.items():
+            await self._state_machine.register_plugin(
+                plugin_id,
+                manifest.plugin.name,
+                manifest.lifecycle.spawning_timeout_seconds,
+            )
+
+        self._manifests.update(manifests)
+
+        # Spawn in dependency-ordered sequence
+        ordered = self._topo_sort(manifests)
+        for plugin_id in ordered:
+            await self.start_plugin(plugin_id)
+
+    async def shutdown_all(self, *, grace_seconds: float = 10.0) -> None:
+        """Graceful drain: for each HEALTHY plugin, send DRAIN; await
+        DrainResponse within grace_seconds; kill the sub-process. Idempotent.
+
+        The DRAINING→DEAD transition is handled by each plugin's on_exit callback
+        (state_machine.on_exit sees DRAINING → transitions DEAD). This avoids a
+        race where the plugin exits between send_drain() and an explicit
+        transition() call here.
+        """
+        for plugin_id, (server, handle) in list(self._plugin_servers.items()):
+            try:
+                state = self._state_machine.get_state(plugin_id)
+            except KeyError:
+                continue
+            if state != PluginState.HEALTHY:
+                continue
+
+            await self._state_machine.transition(
+                plugin_id, PluginState.DRAINING, reason="daemon shutdown"
+            )
+            try:
+                await server.send_drain(
+                    grace_seconds=grace_seconds, reason="daemon shutdown"
+                )
+            except Exception as exc:
+                log.warning(
+                    "plugin_supervisor: drain failed for %r: %s; proceeding to kill",
+                    plugin_id,
+                    exc,
+                )
+
+            # Kill ensures the OS process is gone; on_exit handles DRAINING→DEAD
+            await self._process_supervisor.kill(
+                handle, signal=15, grace_seconds=grace_seconds
+            )
+
+    # =========================================================================
+    # Per-plugin ops (also consumed by Surface E argus-ctl)
+    # =========================================================================
+
+    async def start_plugin(self, plugin_id: str) -> None:
+        """Spawn a single plugin (already-discovered; in DISCOVERED or DEAD or
+        DISABLED state). Drives state through PENDING→SPAWNING via _spawn_one;
+        spawning_timeout task awaits REGISTER → HEALTHY or timeout → FAILED_BACKOFF.
+        """
+        manifest = self._manifests[plugin_id]
+        await self._spawn_one(plugin_id, manifest, restart=False)
+
+    async def stop_plugin(self, plugin_id: str, *, grace_seconds: float = 5.0) -> None:
+        """Drain + stop a single plugin (HEALTHY → DRAINING → DEAD via on_exit)."""
+        if plugin_id not in self._plugin_servers:
+            return
+        server, handle = self._plugin_servers[plugin_id]
+
+        try:
+            state = self._state_machine.get_state(plugin_id)
+        except KeyError:
+            return
+        if state != PluginState.HEALTHY:
+            return
+
+        await self._state_machine.transition(
+            plugin_id, PluginState.DRAINING, reason="stop_plugin"
+        )
+        try:
+            await server.send_drain(grace_seconds=grace_seconds, reason="stop_plugin")
+        except Exception as exc:
+            log.warning(
+                "plugin_supervisor: drain failed for %r during stop: %s",
+                plugin_id,
+                exc,
+            )
+
+        await self._process_supervisor.kill(
+            handle, signal=15, grace_seconds=grace_seconds
+        )
+
+    async def restart_plugin(self, plugin_id: str, *, grace_seconds: float = 5.0) -> None:
+        """stop_plugin → start_plugin. Used by argus-ctl upgrade-plugin /
+        rollback-plugin (Surface E).
+        """
+        await self.stop_plugin(plugin_id, grace_seconds=grace_seconds)
+        # After stop_plugin, state is DEAD (via on_exit DRAINING→DEAD).
+        # start_plugin → _spawn_one drives DEAD→PENDING→SPAWNING.
+        await self.start_plugin(plugin_id)
+
+    # =========================================================================
+    # Queries
+    # =========================================================================
+
+    def get_state(self, plugin_id: str) -> PluginState:
+        """Pass-through to state_machine.get_state."""
+        return self._state_machine.get_state(plugin_id)
+
+    def list_plugins(self) -> list[tuple[str, str, PluginState]]:
+        """Pass-through to state_machine.all_plugins."""
+        return self._state_machine.all_plugins()
+
+    # =========================================================================
+    # Private helpers
+    # =========================================================================
+
+    async def _spawn_one(
+        self,
+        plugin_id: str,
+        manifest: PluginManifest,
+        *,
+        restart: bool = False,
+    ) -> None:
+        """Per-plugin spawn sequence.
+
+        restart=False (initial path): drives DISCOVERED/DEAD/DISABLED→PENDING
+        (step 5) then PENDING→SPAWNING (step 7).
+
+        restart=True (_restart_after_backoff path): FAILED_BACKOFF→SPAWNING was
+        already driven by the caller; steps 5 and 7 are skipped.
+        """
+        # 1-4. Compute socket path first (shared by makedirs, server, and env)
+        sock_path = self._sock_path_template.format(plugin_name=manifest.plugin.name)
+
+        # 1. Ensure per-plugin run directory exists. Derived from sock_path_template
+        #    so that a custom template (e.g. /tmp/argus-verify/... in tests) creates
+        #    the right directory rather than the production /run/argus/plugins/... path.
+        #    ControlPlaneServer.start() also calls makedirs on the same dir;
+        #    os.makedirs exist_ok=True makes both calls harmlessly idempotent.
+        os.makedirs(os.path.dirname(sock_path), exist_ok=True)
+
+        # 2-3. Create ControlPlaneServer and bind UDS
+        server = ControlPlaneServer(
+            manifest.plugin.name,
+            lifecycle_handler=self._state_machine,
+            sock_path_template=self._sock_path_template,
+        )
+        await server.start()
+
+        # 4. Build env: base env + plugin overrides; sealed entries win on collision
+        env: dict[str, str] = {
+            **os.environ,
+            **manifest.plugin.env,
+            ARGUS_CONTROL_SOCK_ENV: sock_path,
+            "PYTHONUNBUFFERED": "1",
+        }
+
+        # 5 + 7. Drive state to SPAWNING BEFORE yielding to spawn.
+        # CRITICAL ordering: asyncio.create_subprocess_exec (or any async spawn)
+        # yields the event loop, during which the ControlPlaneServer's dispatch
+        # loop may process an incoming REGISTER message. on_register fires
+        # SPAWNING→HEALTHY, which is only valid if state is already SPAWNING.
+        # Doing PENDING→SPAWNING AFTER spawn would leave state in PENDING when
+        # the plugin sends REGISTER, causing an illegal PENDING→HEALTHY transition
+        # that on_register's error handler swallows — REGISTER is silently dropped.
+        if not restart:
+            await self._state_machine.transition(
+                plugin_id, PluginState.PENDING, reason="spawn started"
+            )
+            await self._state_machine.transition(
+                plugin_id, PluginState.SPAWNING, reason="sub-process forking"
+            )
+
+        # 6. Fork + exec via a1.ProcessSupervisor (yields event loop)
+        on_exit = self._make_on_exit(plugin_id, server)
+        handle = await self._process_supervisor.spawn(
+            name=manifest.plugin.name,
+            argv=manifest.plugin.entrypoint,
+            env=env,
+            on_exit=on_exit,
+        )
+
+        # 8. Track server + handle (replace any stale entry from a previous run)
+        self._plugin_servers[plugin_id] = (server, handle)
+
+        # 9. Schedule spawning timeout as a background task
+        asyncio.create_task(
+            self._spawning_timeout(
+                plugin_id,
+                server,
+                handle,
+                manifest.lifecycle.spawning_timeout_seconds,
+            ),
+            name=f"spawning-timeout-{plugin_id}",
+        )
+
+    def _make_on_exit(
+        self,
+        plugin_id: str,
+        server: ControlPlaneServer,
+    ) -> Callable[[ExitInfo], Coroutine[Any, Any, None]]:
+        """Return an async callback closed over plugin_id + server.
+
+        Invoked by a1.ProcessSupervisor's reaper thread (via
+        asyncio.run_coroutine_threadsafe) when the child process exits.
+        """
+
+        async def _on_exit(exit_info: ExitInfo) -> None:
+            # 1. Let state_machine decide the next state (DRAINING→DEAD or
+            #    HEALTHY/SPAWNING→FAILED_BACKOFF; stale states are no-ops)
+            await self._state_machine.on_exit(plugin_id, exit_info)
+
+            # 2. Close the UDS (server for this run is done regardless)
+            await server.stop()
+
+            # 3. Remove from tracking so _plugin_servers is consistent
+            self._plugin_servers.pop(plugin_id, None)
+
+            # 4. Schedule restart if state_machine says we should
+            should_restart, delay = self._state_machine.restart_eligible(plugin_id)
+            if should_restart and delay is not None:
+                asyncio.create_task(
+                    self._restart_after_backoff(plugin_id, delay),
+                    name=f"restart-backoff-{plugin_id}",
+                )
+
+        return _on_exit
+
+    async def _spawning_timeout(
+        self,
+        plugin_id: str,
+        server: ControlPlaneServer,
+        handle: ProcessHandle,
+        timeout_seconds: int,
+    ) -> None:
+        """Sleep timeout_seconds; if still SPAWNING, kill the process.
+
+        The kill triggers the normal waitpid→on_exit path, which drives
+        SPAWNING→FAILED_BACKOFF and schedules restart-after-backoff.
+        """
+        await asyncio.sleep(timeout_seconds)
+
+        try:
+            state = self._state_machine.get_state(plugin_id)
+        except KeyError:
+            return  # Plugin was removed; stale task
+
+        if state == PluginState.HEALTHY:
+            return  # REGISTER arrived in time; nothing to do
+
+        if state == PluginState.SPAWNING:
+            log.warning(
+                "plugin_supervisor: spawning timeout for %r after %ds; killing",
+                plugin_id,
+                timeout_seconds,
+            )
+            # Kill signals the process; on_exit fires via waitpid and handles
+            # SPAWNING→FAILED_BACKOFF + restart scheduling
+            await self._process_supervisor.kill(handle, signal=15, grace_seconds=5.0)
+
+        # Any other state (DEAD, DISABLED, etc.): stale task; no-op
+
+    async def _restart_after_backoff(
+        self, plugin_id: str, delay_seconds: float
+    ) -> None:
+        """Sleep delay_seconds; drive FAILED_BACKOFF→SPAWNING; re-spawn.
+
+        Uses restart=True on _spawn_one so the FAILED_BACKOFF→SPAWNING
+        transition (done here) is not repeated inside _spawn_one.
+        """
+        log.info(
+            "plugin_supervisor: restart backoff for %r: %.1fs delay",
+            plugin_id,
+            delay_seconds,
+        )
+        await asyncio.sleep(delay_seconds)
+
+        # Guard: plugin might have been manually stopped or disabled during backoff
+        try:
+            state = self._state_machine.get_state(plugin_id)
+        except KeyError:
+            return
+
+        if state != PluginState.FAILED_BACKOFF:
+            log.debug(
+                "plugin_supervisor: backoff woke for %r but state is %r; aborting restart",
+                plugin_id,
+                state.value,
+            )
+            return
+
+        manifest = self._manifests.get(plugin_id)
+        if manifest is None:
+            log.error(
+                "plugin_supervisor: no manifest for %r; cannot restart after backoff",
+                plugin_id,
+            )
+            return
+
+        # Drive FAILED_BACKOFF → SPAWNING (restart path; _spawn_one will skip
+        # the PENDING→SPAWNING pair since restart=True)
+        await self._state_machine.transition(
+            plugin_id,
+            PluginState.SPAWNING,
+            reason="restart-after-backoff",
+        )
+
+        await self._spawn_one(plugin_id, manifest, restart=True)
+
+    def _topo_sort(self, manifests: dict[str, PluginManifest]) -> list[str]:
+        """Kahn's algorithm topological sort over the hard-deps DAG.
+
+        Returns plugin_ids in start order. Within each Kahn level (set of plugins
+        with no remaining unsatisfied hard deps), the ordering is:
+          1. lifecycle.priority DESC (higher priority starts first)
+          2. soft-deps-satisfied DESC (more optional deps already in started set
+             → start earlier; tiebreaks between equal-priority plugins)
+          3. plugin.name ASC (deterministic lexicographic final tiebreak)
+
+        Raises ValueError on cyclic hard dep or unknown dep reference.
+        """
+        # Build reverse adjacency: for each dep, which plugins depend on it?
+        in_degree: dict[str, int] = {pid: 0 for pid in manifests}
+        dependents: dict[str, list[str]] = {pid: [] for pid in manifests}
+
+        for pid, manifest in manifests.items():
+            for dep_name in manifest.lifecycle.dependencies.required:
+                if dep_name not in manifests:
+                    raise ValueError(
+                        f"Plugin {pid!r} requires unknown plugin {dep_name!r}"
+                        f" (not found in {self._plugins_dir})"
+                    )
+                in_degree[pid] += 1
+                dependents[dep_name].append(pid)
+
+        # Kahn: start with all zero-in-degree nodes
+        queue: list[str] = [pid for pid, d in in_degree.items() if d == 0]
+        result: list[str] = []
+        started: set[str] = set()
+
+        while queue:
+            # Sort the current Kahn level by the priority chain defined above
+            queue.sort(
+                key=lambda pid: (
+                    -manifests[pid].lifecycle.priority,
+                    -sum(
+                        1
+                        for dep in manifests[pid].lifecycle.dependencies.optional
+                        if dep in started
+                    ),
+                    manifests[pid].plugin.name,
+                )
+            )
+            pid = queue.pop(0)
+            result.append(pid)
+            started.add(pid)
+
+            for dep_pid in dependents[pid]:
+                in_degree[dep_pid] -= 1
+                if in_degree[dep_pid] == 0:
+                    queue.append(dep_pid)
+
+        if len(result) != len(manifests):
+            raise ValueError(
+                "Cyclic hard dependency detected in plugin dependency graph"
+            )
+
+        return result
