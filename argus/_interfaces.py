@@ -18,66 +18,221 @@ tl-plugin-foundation) to coordinate via PM-Argus before re-staging.
 
 Sections:
   - a1-owned: ProcessSupervisor + ProcessHandle + ExitInfo + Database Protocols
-    (encoded by tl-daemon-core; deferred until W1+W2 land — Protocols derived
-    from the concrete classes the workers produce, not from brief specs alone)
+    (encoded by tl-daemon-core 2026-05-17 per a2's prioritize-on-flag request;
+    ProcessSupervisor/Handle/ExitInfo transcribed from W2's concrete
+    argus/daemon/supervisor.py [sealed]; Database Protocol transcribed from W1
+    brief specs + interface sketch §Surface 2 since W1's concrete
+    argus/db/__init__.py not yet landed at encode time — W1 may surface minor
+    signature refinements when it lands; tl-daemon-core will follow up)
   - a2-owned: control-plane socket env contract + plugin-spawn env shape +
     spawning-timeout bounds
 """
 
-from typing import Final, TypedDict
+import os
+from collections.abc import Callable, Coroutine, Sequence
+from contextlib import AbstractAsyncContextManager
+from dataclasses import dataclass
+from typing import Any, Final, Protocol, TypedDict
+
+import aiosqlite
 
 # ============================================================================
 # a1-owned section: process supervisor + database
 # ============================================================================
-# Encoded by tl-daemon-core after W1 (storage + token) and W2 (process
-# supervisor) workers land. Until then, this section is a placeholder; a2's
-# Surface A (manifest schema) worker does NOT depend on these Protocols.
+# Encoded by tl-daemon-core 2026-05-17 (post-W2 completion; pre-W1 completion).
+# ProcessSupervisor/Handle/ExitInfo Protocols are transcribed from W2's actual
+# argus/daemon/supervisor.py (sealed implementation). Database Protocol is
+# transcribed from W1 brief specs + interface sketch §Surface 2; W1's concrete
+# argus/db/__init__.py may surface minor signature refinements when it lands.
 #
-# Expected Protocols (per the sealed sketch + counter-response):
-#   class ProcessSupervisor(Protocol):
-#       async def spawn(self, name: str, argv: list[str], *,
-#                       env: dict[str, str] | None = None,
-#                       cwd: str | os.PathLike | None = None,
-#                       on_exit: Callable[[ExitInfo], Awaitable[None]] | None = None,
-#                       ) -> ProcessHandle: ...
-#       async def kill(self, handle: ProcessHandle, *,
-#                      signal: int = signal.SIGTERM,
-#                      grace_seconds: float = 5.0) -> None: ...
-#
-#   @dataclass(frozen=True)
-#   class ProcessHandle:
-#       pid: int
-#       name: str
-#       started_at: float
-#       def is_alive(self) -> bool: ...
-#
-#   @dataclass(frozen=True)
-#   class ExitInfo:
-#       handle: ProcessHandle
-#       exit_code: int | None
-#       signal: int | None
-#       runtime_seconds: float
-#       last_stderr: bytes
-#
-#   class Database(Protocol):
-#       async def execute(self, sql: str, params: Sequence = ()) -> None: ...
-#       async def fetch_one(self, sql: str, params: Sequence = ()) -> Row | None: ...
-#       async def fetch_all(self, sql: str, params: Sequence = ()) -> list[Row]: ...
-#       def transaction(self) -> AsyncContextManager[None]: ...
-#
-#   async def get_db() -> Database: ...
-#
-# Sealed implementation details (apply to the concrete classes):
+# Sealed implementation details (apply to concrete classes; do not change
+# without both-TL + PM-Argus coordination):
 #   - SQLite WAL mode + busy_timeout=5000
 #   - aiosqlite as the async backend
 #   - Discovery-based migrations from argus/db/migrations/ (core) and
-#     argus/plugin/migrations/ (a2 plugin tables), lexicographic order within
-#     package, `-- depends_on: [...]` header resolves cross-package ordering
-#   - Shared audit_log (NOT split) with `source IN ('core', 'plugin')`
-#     discriminator; columns:
-#         (id, ts, source, agent_id, plugin_id NULLABLE, event_type, details JSON)
-#   - Supervisor in a dedicated OS thread; asyncio.run_coroutine_threadsafe
-#     bridge for on_exit delivery; pdeathsig=SIGKILL at fork
+#     argus/plugin/migrations/ (a2 plugin tables); lexicographic within package;
+#     `-- depends_on: [...]` header resolves cross-package ordering
+#   - Shared audit_log (NOT split) with `source IN ('core', 'plugin')` discriminator;
+#     columns: (id, ts, source, agent_id, plugin_id NULLABLE, event_type, details JSON)
+#   - Supervisor in dedicated OS thread; asyncio.run_coroutine_threadsafe bridge
+#     for on_exit delivery; pdeathsig=SIGKILL via ctypes prctl at fork
+
+
+# ----------------------------------------------------------------------------
+# Process supervisor surface (a1 owns; a2 consumes for plugin spawn)
+# ----------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class ProcessHandle:
+    """Identifier + metadata for a supervised sub-process.
+
+    Returned by ProcessSupervisor.spawn(). Frozen — supervisor mutates internal
+    state (e.g., reaping); consumers treat the handle as immutable.
+    """
+
+    pid: int
+    """OS process ID."""
+
+    name: str
+    """Caller-supplied identifier (e.g., plugin manifest name); surfaces in
+    audit log + diagnostic logs."""
+
+    started_at: float
+    """Monotonic timestamp (from time.monotonic()) at spawn moment; for uptime
+    + crash-loop window computation by a2's state machine."""
+
+    def is_alive(self) -> bool:
+        """Cheap process-table check (typically os.kill(pid, 0) and catch
+        OSError). Not authoritative for terminal-state; consumers should
+        await the ExitInfo via on_exit for confirmation."""
+        ...
+
+
+@dataclass(frozen=True)
+class ExitInfo:
+    """Terminal-state record delivered to on_exit callback after waitpid reap.
+
+    Frozen; fires exactly once per spawned process even on crash.
+    """
+
+    handle: ProcessHandle
+    """The ProcessHandle this exit corresponds to."""
+
+    exit_code: int | None
+    """Process exit code (0-255). None if killed by signal."""
+
+    signal: int | None
+    """Signal number that terminated the process. None if exited normally."""
+
+    runtime_seconds: float
+    """Wall-clock seconds from spawn to reap; for crash-loop window
+    computation by a2's restart-backoff state machine."""
+
+    last_stderr: bytes
+    """Best-effort last ~4 KB of process stderr (drained from supervisor's
+    pipe after waitpid reap). For autopsy / debugging; NOT a log replacement.
+    May be empty (b'') if the process wrote nothing to stderr."""
+
+
+class ProcessSupervisor(Protocol):
+    """Cross-thread process supervisor for plugin sub-processes.
+
+    Concrete: argus/daemon/supervisor.py (W2 deliverable; 397 LOC). Owns a
+    dedicated OS thread for SIGCHLD / waitpid reaping; bridges back to asyncio
+    via asyncio.run_coroutine_threadsafe for on_exit delivery.
+
+    Sealed invariants on every concrete implementation:
+      - Dedicated OS thread for waitpid (NOT asyncio task — kernel signal
+        isolation from event loop)
+      - asyncio.run_coroutine_threadsafe for on_exit delivery (cross-thread)
+      - pdeathsig=SIGKILL on every spawn (PR_SET_PDEATHSIG via ctypes prctl
+        in child between fork and execvpe — orphan-prevention guarantee)
+      - Linux-only (RuntimeError at module import on non-Linux)
+      - spawn() safe for concurrent asyncio callers (internal lock)
+      - on_exit fires exactly once per spawned process (even on crash)
+    """
+
+    async def spawn(
+        self,
+        name: str,
+        argv: list[str],
+        *,
+        env: dict[str, str] | None = None,
+        cwd: str | os.PathLike[str] | None = None,
+        on_exit: Callable[[ExitInfo], Coroutine[Any, Any, None]] | None = None,
+    ) -> ProcessHandle:
+        """Fork + exec a sub-process under supervision.
+
+        on_exit (if provided) is scheduled on the asyncio loop when the
+        supervisor thread reaps the child via waitpid; receives an ExitInfo
+        with the terminal-state record.
+
+        Type note: on_exit must be Callable[..., Coroutine[Any, Any, None]],
+        NOT Awaitable. asyncio.run_coroutine_threadsafe requires Coroutine
+        specifically (loop scheduler needs suspend points); Awaitable is too
+        broad. Any `async def` satisfies Coroutine.
+        """
+        ...
+
+    async def kill(
+        self,
+        handle: ProcessHandle,
+        *,
+        signal: int = 15,  # signal.SIGTERM
+        grace_seconds: float = 5.0,
+    ) -> None:
+        """Send signal to the process; escalate to SIGKILL after grace_seconds
+        if still alive. Returns when the process is confirmed dead (or
+        grace_seconds elapsed and SIGKILL was sent; on_exit fires
+        asynchronously via the normal waitpid path).
+        """
+        ...
+
+
+# ----------------------------------------------------------------------------
+# Database surface (a1 owns; a2 consumes for plugin/registry persistence)
+# ----------------------------------------------------------------------------
+
+
+class Database(Protocol):
+    """Async SQLite connection wrapper. Process singleton.
+
+    Concrete: argus/db/__init__.py (W1 deliverable; not yet landed at encode
+    time). aiosqlite-backed. Pragmas set at connection open: WAL +
+    busy_timeout=5000 + synchronous=NORMAL + foreign_keys=ON.
+
+    Sealed schema (per a1↔a2 convergence 2026-05-17, Surface 2 Q2):
+      - sessions: registry of CC sessions; token_hash sha256 hex NOT NULL UNIQUE
+      - audit_log: shared chronological event log; columns
+        (id, ts, source, agent_id, plugin_id NULLABLE, event_type, details JSON);
+        source IN ('core', 'plugin'); plugin-side rows set plugin_id (NULL
+        agent_id); core-side rows set agent_id (NULL plugin_id)
+      - retention_buckets: D17 retention policy state per managed object
+
+    Schema migrations discovered from argus/db/migrations/ (a1 core) AND
+    argus/plugin/migrations/ (a2 plugin tables); applied at daemon startup
+    via _migrations meta-table tracking; idempotent re-apply.
+
+    Singleton accessor: `from argus.db import get_db` (concrete; first call
+    initializes connection + runs pending migrations). Not exposed from this
+    contract module to avoid stub-vs-impl confusion.
+    """
+
+    async def execute(
+        self, sql: str, params: Sequence[Any] = ()
+    ) -> None:
+        """Execute INSERT / UPDATE / DELETE / DDL. Returns when the statement
+        completes. Positional params via tuple; named params via dict.
+
+        Primary consumer from a2 side: audit_log INSERTs for plugin events
+        (source='plugin', plugin_id=<manifest name>, event_type=<state-machine
+        transition>, details=<JSON blob>).
+        """
+        ...
+
+    async def fetch_one(
+        self, sql: str, params: Sequence[Any] = ()
+    ) -> aiosqlite.Row | None:
+        """Execute SELECT; return the first row or None if no match."""
+        ...
+
+    async def fetch_all(
+        self, sql: str, params: Sequence[Any] = ()
+    ) -> list[aiosqlite.Row]:
+        """Execute SELECT; return all rows as a list."""
+        ...
+
+    def transaction(self) -> AbstractAsyncContextManager[None]:
+        """Begin/commit/rollback wrapped. Use:
+
+            async with db.transaction():
+                await db.execute(...)
+                await db.execute(...)
+
+        Raises on inner exception; rolls back automatically.
+        """
+        ...
 
 
 # ============================================================================
