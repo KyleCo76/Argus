@@ -1,0 +1,30 @@
+[plugin]
+name = "argus-reference-stub"
+version = "0.1.0"
+entrypoint = ["python", "-m", "argus_reference_stub"]
+description = "Reference stub plugin for Phase A.a2 manifest schema verification."
+
+[plugin.env]
+# plugin-provided env vars; sealed PluginSpawnEnv (ARGUS_CONTROL_SOCK,
+# PYTHONUNBUFFERED) are added by the supervisor at spawn time.
+
+[lifecycle]
+priority = 50
+spawning_timeout_seconds = 10
+
+[lifecycle.dependencies]
+required = []
+optional = []
+
+[permissions]
+required_relationship = ["ancestor_of_target", "primary"]
+
+[[capabilities]]
+type = "tools"
+[capabilities.details]
+# Phase F extends this — placeholder for now.
+
+[[capabilities]]
+type = "hook_contributions"
+[capabilities.details]
+# Phase F (and Phase B) extend this.
