@@ -237,6 +237,22 @@ class InboxStateAggregatorImpl:
         )
         return drift
 
+    def list_known_agents(self) -> list[str]:
+        """Return a sorted list of agent_ids that have entries in the
+        aggregator's internal state. Used by G4 reconciliation
+        (argus/hermes/reconciliation.py) to enumerate which agents to
+        snapshot-pull on each 60s tick.
+
+        Note: G4 reconciliation drives off this list, NOT off a fresh
+        agent-list admin RPC. Rationale: G4's job is to detect drift in
+        Argus's aggregated state vs Hermes — agents Argus has never
+        observed have no baseline aggregated state to drift FROM; their
+        drift cannot be detected. When such agents emit their first
+        MESSAGE_SENT / MESSAGE_READ event through G3, normal aggregation
+        kicks in and they appear in this list on subsequent ticks.
+        """
+        return sorted(self._state.keys())
+
 
 # ============================================================================
 # Factory — create_inbox_state_aggregator
