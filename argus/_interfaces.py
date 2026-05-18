@@ -867,51 +867,47 @@ class MiddlewareChain(Protocol):
 
 
 # ----------------------------------------------------------------------------
-# HookContributionEntry — PROVISIONAL shape (joint memo seals before F.4)
+# HookContributionEntry — SEALED shape (joint memo concurrence 2026-05-18)
 # ----------------------------------------------------------------------------
 
 
-class HookContributionEntry(TypedDict, total=False):
-    """Single hook-contribution entry produced by F's hook_contributions.py
-    aggregator and consumed by B's Hook-Injector (or a wrapper around it).
+class HookContributionEntry(TypedDict):
+    """Single plugin-contributed matcher group for one CC hook event key.
 
-    PROVISIONAL SHAPE — sealed by joint design memo
-    `comms/2026-05-18-tl-plugin-foundation-tl-sessions-hook-contributions-
-    schema-memo.md` BEFORE F.4 (argus/plugin/hook_contributions.py) worker
-    dispatch. F.4 worker MUST update this TypedDict if memo seals
-    additional fields.
+    Shape mirrors CC's native settings.json matcher-group shape, with
+    plugin_id + priority added for Argus's tracking. All 4 fields required.
 
-    Open joint-memo questions (DO NOT RESOLVE IN F.1):
-      (a) event_key enum scope — the 6 sealed CC keys only, or broader?
-      (b) entries shape — full matcher groups {matcher, hooks[]} or flat
-          hook-commands with implicit matcher=""?
-      (c) merge semantics — additive separate matcher groups vs merged
-          into canonical Argus group vs sorted-replacement?
-      (d) Option B path-prefix discipline for plugin scripts (CR-F risk
-          #2 recommends ${plugin_name} sub-namespacing).
-      (e) priority-sort responsibility — F sorts via lifecycle.priority
-          before RPC, or B sorts on receive?
-      (f) injector.py API extension shape — new param vs new function.
+    Sealed by joint design memo concurrence 2026-05-18 between
+    tl-plugin-foundation and tl-sessions:
+      - comms/2026-05-18-tl-plugin-foundation-tl-sessions-hook-contributions-schema-memo.md
+      - comms/2026-05-18-tl-sessions-reply-hook-contributions-schema-memo.md
+    PM-Argus seal approval at this commit's path-a TypedDict refinement.
 
-    Fields below are the HIGH-CONFIDENCE subset that the memo is unlikely
-    to remove (only extend):
-
-    Fields (currently total=False; memo may promote to required):
-      - plugin_id: source plugin's manifest [plugin].name.
-      - priority: source plugin's manifest [lifecycle].priority (0–100;
-        used as sort key; lower runs earlier in the merged settings.json
-        matcher group ordering).
-      - command: absolute filesystem path to the plugin-provided shell
-        script that CC will invoke on the hook event. Must conform to
-        Option B path-prefix discipline (final discipline sealed by memo).
-      - matcher: CC matcher string (typically "" = match all tools; future
-        memos may extend with tool-name patterns).
+    Consumed by B's Hook-Injector via Option A inject_hooks API extension
+    (`plugin_entries_by_event_key: dict[event_key, list[HookContributionEntry]]`
+    kwarg added in B-side worker amendment).
     """
 
     plugin_id: str
+    """Source plugin's manifest [plugin].name field. Used by injector to
+    identify removable entries on plugin transition out of healthy."""
+
     priority: int
-    command: str
+    """From plugin's manifest [lifecycle].priority (0-100; 50 default).
+    Aggregator sorts entries[] ascending by priority + plugin_id tie-break
+    before emitting; consumer trusts input order."""
+
     matcher: str
+    """CC matcher string. Empty string = match all tools (most common).
+    Tool-name patterns allowed (CC SDK convention)."""
+
+    hooks: list[dict[str, str]]
+    """Hook entries in CC's native shape — list of {"type": "command",
+    "command": <absolute_script_path>} dicts. Absolute script paths
+    MUST conform to Option B sub-namespacing discipline:
+    `${ARGUS_PROJECT_DIR}/hooks/argus-${plugin_id}-${script_label}.sh`.
+    F.4 aggregator validates conformance at the call-dispatch boundary;
+    non-conforming entries rejected with ESCALATION-level log."""
 
 
 # ----------------------------------------------------------------------------
