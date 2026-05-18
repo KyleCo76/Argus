@@ -1,0 +1,432 @@
+"""Workforce plugin — dispatch_errand / kill_errand / compact_errand MCP tools.
+
+Three-layer injection contract (§2.2 sealed — DO NOT conflate layers):
+  Layer 1 = @<abs-path>/instructions/errand-instructions.md
+            Anthropic CC @<abs-path> memory-include mechanism injects this
+            template into the errand's context on first user-prompt-submit.
+            See https://code.claude.com/docs/en/memory
+  Layer 2 = === ARGUS LAUNCH CONTEXT === block
+            Per-dispatch metadata (parent_agent_id / errand_id / dispatched_at).
+            Sealed marker strings — DO NOT paraphrase.
+  Layer 3 = user prompt verbatim
+            The `prompt` argument from the MCP caller. No transformation,
+            escaping, or reformatting.
+
+ERRAND_RECURSION_DENIED is enforced upstream at the Phase E router-gate:
+  - argus/permissions/rules.py:103  — errand_rule predicate
+  - argus/permissions/rules.py:181  — lookup_op("dispatch_errand") dispatch registry
+  - Argus plan §H mandatory line 167 (prose-side seal)
+  - CR-H known risk §H-3 (belt-and-suspenders rationale)
+dispatch_errand is reached only on predicate PASS; this module does NOT
+re-implement the recursion guardrail.
+"""
+
+from __future__ import annotations
+
+import logging
+import shlex
+import subprocess
+import time
+import uuid
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from argus.plugin.events import EventBusImpl
+
+from argus.permissions.rules import ResolvedRequest
+from plugins.workforce.retention import get_errand, insert_errand, mark_errand_failed
+
+_log = logging.getLogger(__name__)
+
+# ---------------------------------------------------------------------------
+# Constants
+# ---------------------------------------------------------------------------
+
+# Layer 1 referent (committed sha 1fd656a)
+_ERRAND_INSTRUCTIONS_PATH: Path = Path(
+    "/home/claude/Projects/kyle-projects/argus/instructions/errand-instructions.md"
+)
+
+_ERRAND_WORKDIR_BASE: Path = Path("~/.argus/plugins/workforce/errands").expanduser()
+_AUTOPSY_DIR: Path = Path("~/.argus/plugins/workforce/autopsies").expanduser()
+
+_CLAUDE_MODEL: str = "sonnet"
+_ERRAND_ID_SHORT_LEN: int = 8
+
+# ---------------------------------------------------------------------------
+# Module-level event bus — injected by W6 path-a wiring via set_event_bus()
+# ---------------------------------------------------------------------------
+
+_event_bus: EventBusImpl | None = None  # type: ignore[type-arg]
+
+
+def set_event_bus(bus: EventBusImpl) -> None:  # type: ignore[type-arg]
+    """DI injection point for EventBusImpl. Called by W6 path-a wiring."""
+    global _event_bus
+    _event_bus = bus
+
+
+# ---------------------------------------------------------------------------
+# Internal helpers
+# ---------------------------------------------------------------------------
+
+
+def _tmux_session_exists(session_name: str) -> bool:
+    return (
+        subprocess.run(
+            ["tmux", "has-session", "-t", session_name],
+            capture_output=True,
+        ).returncode
+        == 0
+    )
+
+
+def _ensure_errand_session(parent_agent_id: str) -> str:
+    """Return the errand tmux session name, creating it if it doesn't exist.
+
+    Per plan line 893: Workforce determines the parent's hidden errand-tmux
+    session (`<parent_agent_id>-errands`).
+    """
+    session = f"{parent_agent_id}-errands"
+    if not _tmux_session_exists(session):
+        subprocess.run(
+            ["tmux", "new-session", "-d", "-s", session, "-x", "188", "-y", "51"],
+            check=True,
+        )
+        _log.info("dispatch: created tmux session %r", session)
+    return session
+
+
+def _get_pane_target(parent_id: str, errand_id: str) -> str:
+    return f"{parent_id}-errands:{errand_id[:_ERRAND_ID_SHORT_LEN]}"
+
+
+def _get_pane_pid(pane_target: str) -> int | None:
+    result = subprocess.run(
+        ["tmux", "list-panes", "-t", pane_target, "-F", "#{pane_pid}"],
+        capture_output=True,
+        text=True,
+    )
+    if result.returncode == 0:
+        pid_str = result.stdout.strip()
+        if pid_str.isdigit():
+            return int(pid_str)
+    return None
+
+
+def _capture_autopsy(pane_target: str, errand_id: str) -> Path | None:
+    """Snapshot pane scroll to autopsy file; return path on success."""
+    _AUTOPSY_DIR.mkdir(parents=True, exist_ok=True)
+    autopsy_file = _AUTOPSY_DIR / f"{errand_id}.txt"
+    result = subprocess.run(
+        ["tmux", "capture-pane", "-t", pane_target, "-p", "-S", "-32768"],
+        capture_output=True,
+        text=True,
+    )
+    if result.returncode == 0:
+        autopsy_file.write_text(result.stdout, encoding="utf-8")
+        _log.info("dispatch: autopsy saved to %s", autopsy_file)
+        return autopsy_file
+    _log.warning(
+        "dispatch: autopsy capture failed for pane %s: %s",
+        pane_target,
+        result.stderr.strip(),
+    )
+    return None
+
+
+def _kill_tmux_window(session: str, window_name: str) -> None:
+    """Kill a tmux window; tolerates missing pane (used for spawn rollback)."""
+    subprocess.run(
+        ["tmux", "kill-window", "-t", f"{session}:{window_name}"],
+        capture_output=True,
+    )
+    _log.info("dispatch: killed tmux window %s:%s", session, window_name)
+
+
+def _emit_event(topic: str, data: dict[str, Any]) -> None:
+    """Best-effort event emission; logs warning on failure, never raises."""
+    if _event_bus is None:
+        _log.debug("dispatch: event bus not wired; skipping emit for topic %r", topic)
+        return
+    import asyncio
+
+    try:
+        loop = asyncio.get_running_loop()
+        loop.create_task(_event_bus.broadcast(topic, data))
+    except RuntimeError:
+        _log.warning("dispatch: no running event loop; cannot emit topic %r", topic)
+    except Exception as exc:
+        _log.warning("dispatch: event emission failed for topic %r: %s", topic, exc)
+
+
+def _build_launch_prompt(
+    parent_agent_id: str,
+    errand_id: str,
+    dispatched_at: str,
+    prompt: str,
+) -> str:
+    """Construct the three-layer launch prompt (contract sealed at §2.2).
+
+    Layer 1: @<abs-path> CC memory-include reference.
+    Layer 2: ARGUS LAUNCH CONTEXT block with sealed marker strings.
+    Layer 3: user prompt verbatim — no transformation, escaping, or reformatting.
+
+    @<abs-path> mechanism: https://code.claude.com/docs/en/memory
+    """
+    layer1 = f"@{_ERRAND_INSTRUCTIONS_PATH}"
+
+    # Layer 2 sealed marker strings — DO NOT paraphrase or reorder fields
+    layer2 = (
+        f"=== ARGUS LAUNCH CONTEXT ===\n"
+        f"parent_agent_id: {parent_agent_id}\n"
+        f"errand_id: {errand_id}\n"
+        f"dispatched_at: {dispatched_at}\n"
+        f"=== END LAUNCH CONTEXT ==="
+    )
+
+    # Layer 3: user prompt verbatim
+    return f"{layer1}\n\n{layer2}\n\n{prompt}"
+
+
+# ---------------------------------------------------------------------------
+# MCP tool implementations
+# ---------------------------------------------------------------------------
+
+
+def dispatch_errand(
+    resolved: ResolvedRequest,
+    prompt: str,
+    extra_args: list[str] | None = None,
+) -> dict[str, Any]:
+    """Dispatch an errand session.
+
+    parent_agent_id is RESOLVED upstream by the Phase E router-gate from the
+    caller's X-Argus-Agent-Id header + ancestor-walk + registry lookup; by the
+    time dispatch_errand runs, `resolved.caller_context` carries the validated
+    caller identity and `ancestor_walk.resolve_relationship` has produced the
+    relationship needed for the errand-rule predicate to PASS at the gate.
+
+    parent_agent_id MUST NOT appear in dispatch_errand's argument list —
+    Phase E (argus/permissions/rules.py:16) seals this: "parent_agent_id is
+    NEVER a function parameter — relationship is resolved from CallerContext
+    + ancestor_walk + registry lookups." Passing parent_agent_id as an
+    argument here is a Phase E sealed-contract violation.
+
+    Errand recursion guardrail (ERRAND_RECURSION_DENIED): enforced at
+    argus/permissions/rules.py:103 (errand_rule predicate) via lookup_op at
+    argus/permissions/rules.py:181. Plan §H mandatory line 167.
+    CR-H known risk §H-3 (belt-and-suspenders rationale).
+
+    # TODO(W6-path-a): wire ResolvedRequest construction from MCP request +
+    # RouterGate.check() pass.
+    """
+    # parent_agent_id extracted from CallerContext.caller_session_id —
+    # the caller's session identity = the parent of the errand-to-be-dispatched.
+    # CallerContext sealed at argus/_interfaces.py:577; caller_session_id is
+    # the registry-bound session token verified by HMAC at the gate.
+    parent_agent_id: str = resolved.caller_context["caller_session_id"]
+
+    errand_id = str(uuid.uuid4())
+    dispatched_at_epoch = int(time.time())
+    # ISO-8601 UTC chosen for human-readability in errand pane scroll
+    # (per brief §2.2 dispatched_at format decision — sealed for CR-H verification)
+    dispatched_at_iso = datetime.fromtimestamp(
+        dispatched_at_epoch, tz=timezone.utc
+    ).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    _log.info(
+        "dispatch: dispatching errand %s for parent %s", errand_id, parent_agent_id
+    )
+
+    launch_prompt = _build_launch_prompt(
+        parent_agent_id=parent_agent_id,
+        errand_id=errand_id,
+        dispatched_at=dispatched_at_iso,
+        prompt=prompt,
+    )
+
+    # Write prompt to file; shell reads via $() to safely handle arbitrary
+    # Layer 3 content (special chars, newlines). Pattern mirrors launch-*.sh.
+    workdir = _ERRAND_WORKDIR_BASE / errand_id
+    workdir.mkdir(parents=True, exist_ok=True)
+    prompt_file = workdir / "prompt.txt"
+    prompt_file.write_text(launch_prompt, encoding="utf-8")
+
+    # Launch script reads prompt file into a variable so bash word-splitting
+    # and glob expansion cannot corrupt the three-layer content.
+    extra_str = " ".join(shlex.quote(a) for a in (extra_args or []))
+    launch_sh = workdir / "launch.sh"
+    launch_sh.write_text(
+        "#!/bin/bash\n"
+        f"PROMPT=$(cat {shlex.quote(str(prompt_file))})\n"
+        f'exec claude --model {_CLAUDE_MODEL} {extra_str} "$PROMPT"\n',
+        encoding="utf-8",
+    )
+    launch_sh.chmod(0o755)
+
+    # TODO: Phase D — replace direct tmux subprocess with SPAWN_TMUX_SESSION RPC
+    # when Phase D lands. Per PM-Argus P5 (2026-05-18): Phase D is post-v1.5;
+    # direct tmux subprocess is v1.5 expedient.
+
+    errand_session = _ensure_errand_session(parent_agent_id)
+    errand_id_short = errand_id[:_ERRAND_ID_SHORT_LEN]
+
+    pane_spawned = False
+    try:
+        subprocess.run(
+            [
+                "tmux",
+                "new-window",
+                "-d",
+                "-t",
+                f"{errand_session}:",
+                "-n",
+                errand_id_short,
+                "-c",
+                str(workdir),
+                str(launch_sh),
+            ],
+            check=True,
+        )
+        pane_spawned = True
+        _log.info(
+            "dispatch: spawned errand pane %s:%s", errand_session, errand_id_short
+        )
+    except subprocess.CalledProcessError as exc:
+        _log.error("dispatch: tmux spawn failed for errand %s: %s", errand_id, exc)
+        raise
+
+    try:
+        insert_errand(errand_id, parent_agent_id, dispatched_at_epoch)
+    except Exception as exc:
+        _log.error(
+            "dispatch: registry insert failed for errand %s; killing spawned pane: %s",
+            errand_id,
+            exc,
+        )
+        if pane_spawned:
+            _kill_tmux_window(errand_session, errand_id_short)
+        raise
+
+    _emit_event(
+        "errand_dispatched",
+        {
+            "errand_id": errand_id,
+            "parent_agent_id": parent_agent_id,
+            "dispatched_at": dispatched_at_iso,
+        },
+    )
+
+    return {
+        "errand_id": errand_id,
+        "status": "active",
+        "dispatched_at": dispatched_at_iso,
+    }
+
+
+def kill_errand(resolved: ResolvedRequest, errand_id: str) -> dict[str, Any]:
+    """Kill an active errand and record an autopsy.
+
+    Gated at Phase E router-gate via errand_rule (rules.py:103) +
+    ancestor_walk.resolve_relationship (ancestor_walk.py:147).
+    By the time this runs, resolved.is_primary or resolved.is_direct_parent.
+
+    OS-level kill supplements tmux kill-window: Hermes kill_agent MCP returns
+    ok but does not terminate the underlying process
+    (banked feedback_hermes_kill_agent_op_gap).
+
+    # TODO(W6-path-a): wire ResolvedRequest construction from MCP request +
+    # RouterGate.check() pass.
+    """
+    errand = get_errand(errand_id)
+    if errand is None:
+        raise ValueError(f"errand {errand_id!r} not found in registry")
+
+    parent_id: str = errand["parent_id"]
+    pane_target = _get_pane_target(parent_id, errand_id)
+
+    autopsy_path = _capture_autopsy(pane_target, errand_id)
+    pane_pid = _get_pane_pid(pane_target)
+
+    subprocess.run(
+        ["tmux", "kill-window", "-t", pane_target],
+        capture_output=True,
+    )
+    _log.info("dispatch: killed tmux window %s for errand %s", pane_target, errand_id)
+
+    # kill -9 the process directly; tmux kill-window alone may leave the
+    # claude child running (banked feedback_hermes_kill_agent_op_gap).
+    if pane_pid is not None:
+        subprocess.run(["kill", "-9", str(pane_pid)], capture_output=True)
+
+    now = int(time.time())
+    mark_errand_failed(errand_id, now, str(autopsy_path) if autopsy_path else None)
+
+    killed_at_iso = datetime.fromtimestamp(now, tz=timezone.utc).strftime(
+        "%Y-%m-%dT%H:%M:%SZ"
+    )
+    _emit_event(
+        "errand_failed",
+        {
+            "errand_id": errand_id,
+            "parent_agent_id": parent_id,
+            "killed_at": killed_at_iso,
+        },
+    )
+
+    return {
+        "errand_id": errand_id,
+        "status": "failed",
+        "killed_at": killed_at_iso,
+        "autopsy_path": str(autopsy_path) if autopsy_path else None,
+    }
+
+
+def compact_errand(resolved: ResolvedRequest, errand_id: str) -> dict[str, Any]:
+    """Compact an errand's conversation context via /compact.
+
+    Slash commands are external-only; cannot be self-fired
+    (banked feedback_slash_commands_external_only). This function sends
+    /compact into the errand's tmux pane on its behalf.
+
+    A wake-prompt is sent immediately after /compact to re-engage the errand
+    once CC resumes post-compact (banked feedback_post_compact_wake_prompt_required).
+    No registry status change — errand remains active.
+
+    Gated at Phase E router-gate via errand_rule (rules.py:103) +
+    ancestor_walk.resolve_relationship (ancestor_walk.py:147).
+
+    # TODO(W6-path-a): wire ResolvedRequest construction from MCP request +
+    # RouterGate.check() pass.
+    """
+    errand = get_errand(errand_id)
+    if errand is None:
+        raise ValueError(f"errand {errand_id!r} not found in registry")
+
+    parent_id: str = errand["parent_id"]
+    pane_target = _get_pane_target(parent_id, errand_id)
+
+    # /compact is a CC slash command; must be sent externally via send-keys
+    subprocess.run(
+        ["tmux", "send-keys", "-t", pane_target, "/compact", "Enter"],
+        check=True,
+    )
+    _log.info("dispatch: sent /compact to errand %s pane %s", errand_id, pane_target)
+
+    # Wake-prompt required post-compact so the errand re-engages its task
+    # after CC context is rebuilt (banked feedback_post_compact_wake_prompt_required)
+    wake_prompt = (
+        f"Post-compact wake: you are errand {errand_id}. "
+        f"Continue your task per your Layer 3 user prompt. "
+        f"Re-read your errand instructions (Layer 1) if context was lost."
+    )
+    subprocess.run(
+        ["tmux", "send-keys", "-t", pane_target, wake_prompt, "Enter"],
+        check=True,
+    )
+    _log.info("dispatch: sent wake-prompt to errand %s", errand_id)
+
+    return {"errand_id": errand_id, "status": "active", "compact_requested": True}
