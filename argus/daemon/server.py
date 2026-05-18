@@ -74,7 +74,28 @@ async def _async_main() -> None:
         _app.state.supervisor = _supervisor
         _log.info("Process supervisor started")
 
-        # 3. Signal systemd readiness. Fires AFTER uvicorn has bound the TCP
+        # 3. Wire Phase C exec subsystem into the daemon process.
+        #    Imports are inside lifespan to avoid module-import-time side effects
+        #    and match Phase A's late-binding pattern for heavy subsystems.
+        from argus.daemon import event_stream as _event_stream
+        from argus.exec import interactive_detector as _interactive_detector
+        from argus.exec import queue as _exec_queue
+        from argus.exec.capture import TmuxPipePaneCapture
+        from argus.exec.interactive_detector import PatternInteractiveDetector
+        from argus.exec.signals import ProcessGroupSignaller
+
+        _capture = TmuxPipePaneCapture()
+        _signals = ProcessGroupSignaller()
+        _interactive = PatternInteractiveDetector()
+        _exec_queue.configure(capture=_capture, signals=_signals, interactive=_interactive)
+
+        async def _emit_interactive_blocked(payload: dict) -> None:  # type: ignore[type-arg]
+            await _event_stream.emit("interactive_blocked", payload)
+
+        _interactive_detector.configure(emit_interactive_blocked=_emit_interactive_blocked)
+        _log.info("Phase C exec subsystem wired (queue.configure + interactive_detector.configure)")
+
+        # 4. Signal systemd readiness. Fires AFTER uvicorn has bound the TCP
         #    socket (lifespan startup runs post-bind) and AFTER db + supervisor
         #    are fully initialized above. No-op outside systemd.
         sd_notify("READY=1")

@@ -9,10 +9,17 @@ interface is not supported and would violate the daemon's security boundary.
 
 from __future__ import annotations
 
+import asyncio
+import json
+import re
+from collections.abc import Iterable
 from typing import Any
 
+import mcp.types as mcp_types
 from mcp.server.lowlevel import Server
+from mcp.server.lowlevel.helper_types import ReadResourceContents
 from mcp.server.sse import SseServerTransport
+from pydantic import AnyUrl
 from starlette.applications import Starlette
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.requests import Request
@@ -20,8 +27,15 @@ from starlette.responses import JSONResponse, Response
 from starlette.routing import Mount, Route
 
 from argus._interfaces import Database
+from argus.daemon.event_stream import emit as emit_event
 from argus.daemon.token_issuer import hash_token
 from argus.db import get_db
+from argus.exec import bg_procs as exec_bg_procs
+from argus.exec import output as exec_output
+from argus.exec import queue as exec_queue
+
+# session_id -> last-seen env_hash; used to detect session_env_changed events
+_prev_env_hash: dict[str, str] = {}
 
 
 def _extract_token(request: Request) -> str | None:
@@ -77,6 +91,151 @@ async def create_mcp_server(daemon_port: int = 8765) -> Starlette:
     """
     mcp = Server("argus")
     sse = SseServerTransport("/messages/")
+
+    # ------------------------------------------------------------------
+    # Phase C MCP tools: run_command, cancel_command, tail_command
+    # ------------------------------------------------------------------
+
+    @mcp.list_tools()
+    async def _list_tools() -> list[mcp_types.Tool]:
+        return [
+            mcp_types.Tool(
+                name="run_command",
+                description="Run a command in a session's exec pane and return structured result",
+                inputSchema={
+                    "type": "object",
+                    "properties": {
+                        "session_id": {"type": "string"},
+                        "command": {"type": "string"},
+                        "timeout": {"type": "number"},
+                    },
+                    "required": ["session_id", "command"],
+                },
+            ),
+            mcp_types.Tool(
+                name="cancel_command",
+                description="Cancel an in-flight command by cmd_id (SIGTERM → SIGKILL-after-5s)",
+                inputSchema={
+                    "type": "object",
+                    "properties": {"cmd_id": {"type": "string"}},
+                    "required": ["cmd_id"],
+                },
+            ),
+            mcp_types.Tool(
+                name="tail_command",
+                description="Return the last N lines of a completed command's output",
+                inputSchema={
+                    "type": "object",
+                    "properties": {
+                        "cmd_id": {"type": "string"},
+                        "lines": {"type": "integer", "default": 500},
+                    },
+                    "required": ["cmd_id"],
+                },
+            ),
+        ]
+
+    @mcp.call_tool()
+    async def _call_tool(
+        name: str, arguments: dict[str, Any] | None
+    ) -> dict[str, Any]:
+        args = arguments or {}
+
+        if name == "run_command":
+            session_id: str = args["session_id"]
+            command: str = args["command"]
+            timeout: float | None = args.get("timeout")
+            pending = await exec_queue.enqueue(session_id, command, timeout=timeout)
+            await emit_event("command_started", {
+                "session_id": session_id,
+                "cmd_id": pending.cmd_id,
+                "command": command,
+            })
+            try:
+                result = await pending.future
+            except asyncio.CancelledError:
+                await emit_event("command_canceled", {
+                    "session_id": session_id,
+                    "cmd_id": pending.cmd_id,
+                })
+                raise
+            prev = _prev_env_hash.get(session_id)
+            if prev is not None and prev != result.env_hash:
+                await emit_event("session_env_changed", {
+                    "session_id": session_id,
+                    "prev_env_hash": prev,
+                    "new_env_hash": result.env_hash,
+                })
+            _prev_env_hash[session_id] = result.env_hash
+            await emit_event("command_completed", {
+                "session_id": session_id,
+                "cmd_id": result.cmd_id,
+                "exit_code": result.exit_code,
+                "pwd": result.pwd,
+                "env_hash": result.env_hash,
+                "truncated": result.truncated,
+                "total_lines": result.total_lines,
+            })
+            return {
+                "cmd_id": result.cmd_id,
+                "stdout": result.stdout,
+                "exit_code": result.exit_code,
+                "pwd": result.pwd,
+                "env_hash": result.env_hash,
+                "truncated": result.truncated,
+                "total_lines": result.total_lines,
+            }
+
+        if name == "cancel_command":
+            cmd_id: str = args["cmd_id"]
+            cancelled = await exec_queue.cancel(cmd_id)
+            return {"cancelled": cancelled, "cmd_id": cmd_id}
+
+        if name == "tail_command":
+            cmd_id = args["cmd_id"]
+            lines: int = int(args.get("lines", 500))
+            tail = exec_output.tail_command(cmd_id, lines=lines)
+            return {"cmd_id": cmd_id, "content": tail, "lines_requested": lines}
+
+        raise ValueError(f"Unknown tool: {name}")
+
+    # ------------------------------------------------------------------
+    # Phase C MCP resources: full_output + background_procs
+    # ------------------------------------------------------------------
+
+    @mcp.list_resource_templates()
+    async def _list_resource_templates() -> list[mcp_types.ResourceTemplate]:
+        return [
+            mcp_types.ResourceTemplate(
+                uriTemplate="mcp://commands/{id}/full_output",
+                name="Command full output",
+                description="Complete stdout for a completed command (no 500-line truncation)",
+                mimeType="text/plain",
+            ),
+            mcp_types.ResourceTemplate(
+                uriTemplate="mcp://sessions/{id}/background_procs",
+                name="Session background processes",
+                description="Background processes tracked for a session (pgrep --parent)",
+                mimeType="application/json",
+            ),
+        ]
+
+    @mcp.read_resource()
+    async def _read_resource(uri: AnyUrl) -> Iterable[ReadResourceContents]:
+        uri_str = str(uri)
+        m = re.match(r"mcp://commands/([^/]+)/full_output$", uri_str)
+        if m:
+            full = exec_output.mcp_full_output_resource(m.group(1))
+            return [ReadResourceContents(content=full, mime_type="text/plain")]
+        m = re.match(r"mcp://sessions/([^/]+)/background_procs$", uri_str)
+        if m:
+            procs = exec_bg_procs.get_background_procs(m.group(1))
+            payload = json.dumps([
+                {"pid": p.pid, "start_time": p.start_time, "cmd_summary": p.cmd_summary}
+                for p in procs
+            ])
+            return [ReadResourceContents(content=payload, mime_type="application/json")]
+        raise ValueError(f"Unknown resource URI: {uri_str}")
 
     async def handle_sse(request: Request) -> Response:
         async with sse.connect_sse(

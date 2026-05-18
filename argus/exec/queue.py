@@ -151,6 +151,14 @@ class PendingCommand:
     command: str
     submitted_at: float        # time.monotonic() at enqueue time
     future: asyncio.Future[CommandResult]
+    pane_id: str | None = None  # set by _dispatch after pane creation; used by cancel()
+
+
+# ---------------------------------------------------------------------------
+# Cancel-by-cmd-id registry (W4-introduced; populated by enqueue/cleaned by _dispatch)
+# ---------------------------------------------------------------------------
+
+_pending_by_cmd_id: dict[str, "PendingCommand"] = {}
 
 
 # ---------------------------------------------------------------------------
@@ -180,11 +188,29 @@ async def enqueue(
         submitted_at=time.monotonic(),
         future=future,
     )
+    _pending_by_cmd_id[cmd_id] = pending
     asyncio.create_task(
         _dispatch(pending, _capture, _signals, _interactive, timeout),
         name=f"argus-exec-{session_id[:8]}-{cmd_id[:8]}",
     )
     return pending
+
+
+async def cancel(cmd_id: str) -> bool:
+    """Cancel an in-flight command by cmd_id.
+
+    Returns True if cancellation was initiated, False if cmd_id not found
+    (already completed or never enqueued). Sends SIGTERM → SIGKILL-after-5s
+    to the command's process group via the configured SignalHandler.
+    """
+    pending = _pending_by_cmd_id.get(cmd_id)
+    if pending is None:
+        return False
+    if not pending.future.done():
+        pending.future.cancel()
+        if pending.pane_id is not None:
+            await _signals.cancel(pending.pane_id, cmd_id)
+    return True
 
 
 # ---------------------------------------------------------------------------
@@ -204,10 +230,13 @@ async def _dispatch(
       1. Acquire session lock (async with _get_lock)
       2. Lazy-spawn exec pane for session_id
       3. capture.begin(pane_id, cmd_id)             # TODO(W2): wire capture sink
-      4. send_line(pane, open_sentinel)
+      4. send_line(pane, echo open_sentinel)          # echo → stdout; substring-match works
       5. send_line(pane, command)
+      5b. send_line(pane, '_argus_ec=$?')            # save exit code before STATE_ECHO_BLOCK
+      5c. clear preexec_functions so printf output is at line-start for _PWD_RE
       6. send_line(pane, STATE_ECHO_BLOCK)
-      7. send_line(pane, close_sentinel)
+      6b. restore preexec_functions
+      7. send_line(pane, echo end-sentinel with $_argus_ec)  # echo → stdout has digit
       8. concurrent: interactive.watch + capture.end # TODO(W3): wire interactive
       9. parse captured_region -> CommandResult
      10. resolve pending.future
@@ -218,13 +247,14 @@ async def _dispatch(
     lock = _get_lock(pending.session_id)
     async with lock:
         if pending.future.cancelled():
+            _pending_by_cmd_id.pop(pending.cmd_id, None)
             return
 
         pane = get_or_create_pane(pending.session_id)
         pane_id = pane.pane_id
+        pending.pane_id = pane_id
         cmd_id = pending.cmd_id
         open_sentinel = SENTINEL_BEGIN.format(cmd_id=cmd_id)
-        close_sentinel = SENTINEL_END.format(cmd_id=cmd_id)
 
         try:
             # TODO(W2): wire capture sink — begin() attaches tmux pipe-pane
@@ -233,10 +263,14 @@ async def _dispatch(
             if pending.future.cancelled():
                 return
 
-            send_line(pane, open_sentinel)
+            send_line(pane, f'echo "{open_sentinel}"')  # echo → stdout for substring-match
             send_line(pane, pending.command)
+            send_line(pane, '_argus_ec=$?')  # save before STATE_ECHO_BLOCK clobbers $?
+            # Clear preexec_functions so printf output is at line-start (no tmux title escapes)
+            send_line(pane, '__argus_pef=("${preexec_functions[@]}"); preexec_functions=()')
             send_line(pane, STATE_ECHO_BLOCK)
-            send_line(pane, close_sentinel)
+            send_line(pane, 'preexec_functions=("${__argus_pef[@]}")')  # restore hooks
+            send_line(pane, f'echo "__ARGUS_END_{cmd_id}__ exit=$_argus_ec"')
 
             if pending.future.cancelled():
                 # TODO(W3): wire signal escalation — cancel() SIGTERMs process group
@@ -291,3 +325,5 @@ async def _dispatch(
         except Exception as exc:
             if not pending.future.cancelled():
                 pending.future.set_exception(exc)
+        finally:
+            _pending_by_cmd_id.pop(pending.cmd_id, None)
