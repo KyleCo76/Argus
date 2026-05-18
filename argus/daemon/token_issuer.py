@@ -103,7 +103,6 @@ async def register_session(
     session_id = str(uuid.uuid4())
     token_hash = hash_token(plaintext_token)
     now_s = int(time.time())
-    now_ms = int(time.time() * 1000)
 
     async with db.transaction():
         await db.execute(
@@ -119,7 +118,7 @@ async def register_session(
             INSERT INTO audit_log (ts, source, agent_id, event_type, details)
             VALUES (?, 'core', ?, 'session_created', ?)
             """,
-            (now_ms, agent_id, f'{{"session_id": "{session_id}"}}'),
+            (now_s, agent_id, f'{{"session_id": "{session_id}"}}'),
         )
 
     return session_id

@@ -173,7 +173,7 @@ class DenialAuditWriter:
             VALUES (?, ?, ?, ?, ?, ?)
             """,
             (
-                int(time.time() * 1000),
+                int(time.time()),
                 _AUDIT_SOURCE,
                 caller_context["caller_session_id"],
                 caller_context["target_plugin_id"] or None,

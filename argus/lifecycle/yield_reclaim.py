@@ -185,7 +185,7 @@ async def yield_session(
         await db.execute(
             _SQL_INSERT_AUDIT,
             (
-                int(time.time() * 1000),
+                int(time.time()),
                 from_agent_id,
                 "session_yielded",
                 json.dumps(
@@ -266,7 +266,7 @@ async def reclaim_session(
         await db.execute(
             _SQL_INSERT_AUDIT,
             (
-                int(time.time() * 1000),
+                int(time.time()),
                 by_agent_id,
                 "session_reclaimed",
                 json.dumps(

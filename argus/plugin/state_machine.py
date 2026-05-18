@@ -343,5 +343,5 @@ class StateMachine:
             INSERT INTO audit_log (ts, source, agent_id, plugin_id, event_type, details)
             VALUES (?, 'plugin', NULL, ?, ?, ?)
             """,
-            (int(time.time() * 1000), plugin_id, event_type, json.dumps(details)),
+            (int(time.time()), plugin_id, event_type, json.dumps(details)),
         )

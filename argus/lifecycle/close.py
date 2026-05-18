@@ -57,7 +57,7 @@ class AsyncAuditWriter:
             "INSERT INTO audit_log"
             " (ts, source, agent_id, plugin_id, event_type, details)"
             " VALUES (?, ?, ?, NULL, ?, ?)",
-            (int(time.time() * 1000), source, agent_id, event_type, details),
+            (int(time.time()), source, agent_id, event_type, details),
         )
 
 
