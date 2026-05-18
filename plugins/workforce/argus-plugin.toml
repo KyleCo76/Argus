@@ -1,0 +1,32 @@
+[plugin]
+name        = "workforce"
+version     = "1.0.0"
+entrypoint  = ["python", "-m", "plugins.workforce.main"]
+description = "Argus Workforce plugin — errand dispatch, lifecycle management, and session retention"
+
+[permissions]
+required_relationship = ["ancestor_of_target", "primary"]
+
+[lifecycle.dependencies]
+required = ["hermes"]
+
+[[capabilities]]
+type = "tools"
+[capabilities.details]
+tools = ["dispatch_errand", "kill_errand", "compact_errand"]
+
+[[capabilities]]
+type = "resources"
+[capabilities.details]
+uris = ["mcp://errands", "mcp://errands/{id}", "mcp://errands/{id}/output"]
+
+[[capabilities]]
+type = "events"
+[capabilities.details]
+subscribed = ["hermes.message_sent", "session_stalled", "session_closed"]
+published  = ["errand_dispatched", "errand_completed", "errand_failed", "errand_auto_closed"]
+
+[[capabilities]]
+type = "hook_contributions"
+[capabilities.details]
+user_prompt_submit_first_fire = "errand-instruction-injector"
