@@ -953,16 +953,19 @@ class HookContributionAggregator(Protocol):
     async def on_plugin_healthy(
         self,
         plugin_id: str,
-        manifest_hook_contributions: list[HookContributionEntry],
+        manifest_hook_contributions: dict[HookSemantic, list[HookContributionEntry]],
     ) -> None:
         """Called by the state machine when a plugin transitions to
         healthy. The aggregator stores the plugin's contributions, sorts
         the aggregate per event_key, and emits HOOK_CONTRIBUTIONS_UPDATED
         for every affected event_key.
 
-        manifest_hook_contributions is the list extracted from the
-        plugin's manifest HookContributionsCapability.details (exact
-        details shape sealed by joint memo)."""
+        manifest_hook_contributions is the mapping from each CC hook
+        event_key (HookSemantic Literal from Phase B) to its list of
+        HookContributionEntry items extracted from the plugin's manifest
+        HookContributionsCapability.details. The HookContributionEntry
+        TypedDict itself carries no event_key field; the dict key here
+        is the source of truth for event-key association."""
         ...
 
     async def on_plugin_unhealthy(
