@@ -59,9 +59,19 @@ async def _async_main() -> None:
 
     app = await create_mcp_server(daemon_port=port)
 
+    # Phase B/W3: register hook event POST endpoint on the Starlette app
+    # (route-mount only; no async startup needed). Endpoint is X-Argus-Token
+    # validated via shared middleware; bounded asyncio.Queue receives events.
+    from argus.hooks.post_endpoint import register_hook_endpoint
+
+    register_hook_endpoint(app)
+    _log.info("Hook event endpoint registered at POST /hooks/event")
+
     @asynccontextmanager
     async def lifespan(_app: Starlette) -> AsyncIterator[None]:
         global _supervisor
+        _state_observer = None
+        _drift_detector = None
 
         # 1. Open SQLite database — first call applies all pending migrations
         #    from argus/db/migrations/ (core) and argus/plugin/migrations/ (a2).
@@ -95,7 +105,36 @@ async def _async_main() -> None:
         _interactive_detector.configure(emit_interactive_blocked=_emit_interactive_blocked)
         _log.info("Phase C exec subsystem wired (queue.configure + interactive_detector.configure)")
 
-        # 4. Signal systemd readiness. Fires AFTER uvicorn has bound the TCP
+        # 4. Wire Phase B state-observer + drift-detector. observer consumes
+        #    the hook event queue + ps -t correlation; drift_detector scans
+        #    operator settings.json + re-injects on drift. Both subsystem
+        #    factories are async; both return references held for shutdown.
+        from argus.claim.manager import ClaimManager
+        from argus.state.classifier import PaneClassifier
+        from argus.state.drift_detector import start_drift_detector
+        from argus.state.observer import start_state_observer
+
+        _db = await get_db()
+        _claim_manager = ClaimManager(_db)
+        _classifier = PaneClassifier()
+        _state_observer = await start_state_observer(
+            db=_db, claim_manager=_claim_manager, classifier=_classifier,
+        )
+        _argus_project_dir = Path(
+            os.environ.get("ARGUS_PROJECT_DIR", str(Path(__file__).resolve().parents[2])),
+        )
+        _settings_path = Path(
+            os.environ.get("ARGUS_SETTINGS_PATH", str(Path.home() / ".claude" / "settings.json")),
+        )
+        _drift_detector = await start_drift_detector(
+            db=_db, settings_path=_settings_path, argus_project_dir=_argus_project_dir,
+        )
+        _log.info(
+            "Phase B state-observer + drift-detector wired (project=%s, settings=%s)",
+            _argus_project_dir, _settings_path,
+        )
+
+        # 5. Signal systemd readiness. Fires AFTER uvicorn has bound the TCP
         #    socket (lifespan startup runs post-bind) and AFTER db + supervisor
         #    are fully initialized above. No-op outside systemd.
         sd_notify("READY=1")
@@ -106,6 +145,10 @@ async def _async_main() -> None:
         finally:
             _log.info("Argus daemon shutting down")
             sd_notify("STOPPING=1")
+            if _drift_detector is not None:
+                await _drift_detector.stop()
+            if _state_observer is not None:
+                await _state_observer.stop()
             if _supervisor is not None:
                 await _supervisor.stop()
             # Database singleton closes with the process; aiosqlite + SQLite
