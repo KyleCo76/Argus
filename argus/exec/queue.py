@@ -14,11 +14,14 @@ them; W2's capture.py imports them for sentinel-bracketed region extraction.
 from __future__ import annotations
 
 import asyncio
+import re
 import time
 import uuid
 from dataclasses import dataclass
 from typing import Protocol
 
+from argus.exec.bg_procs import refresh_session
+from argus.exec.output import record_full_output, truncate
 from argus.exec.pane import get_or_create_pane, send_line
 from argus.exec.state_echo import STATE_ECHO_BLOCK, parse_state_echo
 
@@ -259,17 +262,27 @@ async def _dispatch(
             if pending.future.cancelled():
                 return
 
+            refresh_session(pending.session_id, pane_id)
+
             state = parse_state_echo(captured_region)
-            # Stub result: W2's output.py provides truncation + line-count;
-            # exit_code extraction from the close_sentinel region is W2's concern.
+
+            exit_match = re.search(
+                rf"__ARGUS_END_{re.escape(cmd_id)}__ exit=(\d+)",
+                captured_region,
+            )
+            exit_code: int | None = int(exit_match.group(1)) if exit_match else None
+
+            record_full_output(cmd_id, captured_region)
+            bounded = truncate(captured_region)
+
             result = CommandResult(
                 cmd_id=cmd_id,
-                stdout=captured_region,
-                exit_code=None,          # TODO(W2): extract from close_sentinel region
+                stdout=bounded.stdout,
+                exit_code=exit_code,
                 pwd=state.pwd,
                 env_hash=state.env_hash,
-                truncated=False,         # TODO(W2): output.py sets when 500-line bound applied
-                total_lines=captured_region.count("\n"),
+                truncated=bounded.truncated,
+                total_lines=bounded.total_lines,
             )
 
             if not pending.future.cancelled():
