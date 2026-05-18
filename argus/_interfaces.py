@@ -29,7 +29,7 @@ Sections:
 """
 
 import os
-from collections.abc import Callable, Coroutine, Sequence
+from collections.abc import Awaitable, Callable, Coroutine, Sequence
 from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass
 from datetime import datetime
@@ -1152,4 +1152,72 @@ class InboxState(Protocol):
     ) -> int:
         """Replace internal state for agent_id with the Hermes-authoritative
         snapshot and return the drift count (0 = no drift; ≥1 = drift)."""
+        ...
+
+
+# ----------------------------------------------------------------------------
+# AdminSocketClient Protocol (Hermes admin REP socket consumer)
+# ----------------------------------------------------------------------------
+
+
+class AdminSocketClient(Protocol):
+    """ZMQ REQ client connecting to Hermes orchestrator-daemon admin
+    socket at ipc:///run/orchestrator/admin.ipc. Polls existing
+    `audit-query` + `agent-list` admin RPCs at a 1-5s cadence; emits
+    typed events through registered callbacks.
+
+    Concrete: argus/hermes/admin_socket_client.py (G.1 deliverable).
+
+    Sealed invariants (do NOT relax):
+      - Reconnect-with-backoff: 1s → 2s → 4s → ... cap 30s; NEVER gives
+        up (per plan §G mandatory).
+      - One REQ socket + one asyncio task per client instance.
+      - Callbacks are async (`async def callback(event_kind, event_data)`);
+        per-callback exceptions are logged WARN + dropped (cooperative).
+      - Event kinds emitted: 'audit:MESSAGE_SENT', 'audit:MESSAGE_READ',
+        'audit:AGENT_REGISTERED', 'audit:AGENT_UNREGISTERED',
+        'admin_socket:disconnected', 'admin_socket:reconnected'.
+      - Client-side dedupe via trace_id (bounded set); per-agent
+        timestamp cursor advances on each processed record.
+    """
+
+    def register_callback(
+        self,
+        callback: Callable[[str, dict[str, Any]], Awaitable[None]],
+    ) -> None:
+        """Register an event callback. Idempotent on same reference.
+        Callback receives (event_kind, event_data); see concrete module
+        docstring for event_kind enumeration."""
+        ...
+
+    def unregister_callback(
+        self,
+        callback: Callable[[str, dict[str, Any]], Awaitable[None]],
+    ) -> None:
+        """Remove a previously-registered callback. Idempotent on
+        missing."""
+        ...
+
+    async def start(self) -> None:
+        """Start the polling task. Idempotent on double-start. Does NOT
+        raise on initial connection failure — backoff handles it."""
+        ...
+
+    async def stop(self) -> None:
+        """Stop the polling task; close socket + context. Idempotent."""
+        ...
+
+    async def pull_inbox_snapshot(
+        self,
+        agent_id: str,
+    ) -> InboxStateRecord:
+        """Pull a D19-shape inbox snapshot for agent_id via Hermes's
+        `agent-queue` admin RPC. Lock-protected internally via G1's
+        _socket_lock; callers just await without external locking.
+        Raises ZMQError / asyncio.TimeoutError on transient socket failure —
+        G4 caller skips the agent for this tick on such errors.
+
+        Hermes-side stub: `unread`, `last_sent_at`, `last_read_at` default
+        to (0, None, None) until PM-Hermes agent-queue extension PR lands;
+        `recent_msg_ids` is fully populated from current handler."""
         ...
