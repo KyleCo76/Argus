@@ -1022,3 +1022,134 @@ class HookContributionConsumer(Protocol):
         the consumer replaces its prior plugin-contributions state for
         this event_key with the new entries[]."""
         ...
+
+
+# ============================================================================
+# Phase G-owned section: Hermes consumer integration contracts
+# ============================================================================
+# Sealed: 2026-05-18 by tl-hermes-integration (post-PM-Argus bootstrap-ack).
+# Locks the Phase G contract surface that implementation workers (G2
+# inbox_state / G1 admin_socket_client / G3 event_rebroadcast / G4
+# reconciliation) consume. Changes require tl-hermes-integration
+# coordination with pm-argus before re-staging.
+#
+# Cross-phase notes:
+#   - InboxState is daemon-internal-only in v1. The MCP resource handler
+#     (mcp://sessions/{agent_id}/inbox) is wired by PM-Argus's path-a
+#     follow-up post-G land; the handler reads via get_state but does
+#     NOT export the aggregator instance outside the daemon process.
+#   - Permission-gating on the inbox MCP resource is a Phase E STUB
+#     (returns True). When E lands, the gate call-site in mcp_server.py
+#     replaces the stub with router_gate.check() — matches F's
+#     _OpenRouterGate pattern (sealed at F.2 / commit 02932ff).
+#   - v1 Argus is a CONSUMER, not a mediator. send_message remains a
+#     Hermes-native MCP tool on the per-session Hermes sidecar; Argus
+#     does NOT proxy outgoing messages. No outgoing-Hermes code path
+#     in any Phase G module. CR-G item 7 verifies this structurally.
+#
+# Sealed implementation invariants on every concrete implementation:
+#   - InboxState aggregator methods are synchronous (no `async def`);
+#     callers are on the single daemon event loop and cooperative
+#     safety is sufficient.
+#   - `unread` is floored at 0 on decrement (handles MESSAGE_READ
+#     arriving before its MESSAGE_SENT — mid-stream-start case).
+#   - recent_msg_ids is FIFO-capped (cap defined in the concrete module);
+#     the Protocol does NOT specify cap value to allow future tuning
+#     without Protocol churn.
+#   - Hermes is canonical on reconcile conflict; the aggregator does
+#     NOT push back.
+
+
+# ----------------------------------------------------------------------------
+# InboxStateRecord TypedDict (D19 shape)
+# ----------------------------------------------------------------------------
+
+
+class InboxStateRecord(TypedDict):
+    """The D19-sealed inbox-state shape exposed by the
+    mcp://sessions/{agent_id}/inbox resource. All timestamps are Unix
+    epoch seconds (float). JSON-serializable for direct MCP resource
+    return.
+
+    Fields:
+      - unread: count of MESSAGE_SENT events targeting this agent minus
+        MESSAGE_READ events originated by this agent (floored at 0).
+      - last_sent_at: Unix timestamp of the most recent MESSAGE_SENT
+        targeting this agent, or None if no MESSAGE_SENT seen.
+      - last_read_at: Unix timestamp of the most recent MESSAGE_READ
+        originated by this agent, or None if no MESSAGE_READ seen.
+      - recent_msg_ids: FIFO-capped list of msg_ids most recently sent
+        to this agent (cap defined in the concrete aggregator module).
+    """
+
+    unread: int
+    last_sent_at: float | None
+    last_read_at: float | None
+    recent_msg_ids: list[str]
+
+
+# ----------------------------------------------------------------------------
+# InboxState Protocol (per-agent inbox state aggregator)
+# ----------------------------------------------------------------------------
+
+
+class InboxState(Protocol):
+    """Per-agent inbox state aggregator. Argus consumes Hermes admin-
+    socket events (MESSAGE_SENT, MESSAGE_READ) and aggregates the D19
+    shape per agent_id for MCP-resource exposure.
+
+    Concrete: argus/hermes/inbox_state.py (G.2 deliverable).
+
+    Reconciled every 60s by argus/hermes/reconciliation.py (G.4) against
+    Hermes's authoritative snapshot via the extended `agent-queue` admin
+    RPC (Hermes-side coordination scope — extends current agent-queue
+    response with `unread`, `last_sent_at`, `last_read_at` fields).
+
+    Sealed invariants:
+      - Methods are synchronous; callers are on the single daemon event
+        loop.
+      - unread is floored at 0.
+      - recent_msg_ids is FIFO-capped (cap defined in the concrete
+        module).
+      - get_state for an unknown agent returns a zero-state record (NOT
+        None); the MCP resource handler always gets a well-formed shape.
+      - reconcile replaces internal state with the snapshot (Hermes is
+        canonical) and returns the drift count.
+    """
+
+    def record_message_sent(
+        self,
+        target: str,
+        msg_id: str,
+        sender: str,
+        at: float,
+    ) -> None:
+        """Called by G3 event_rebroadcast on inbound MESSAGE_SENT events.
+        Updates target's unread/last_sent_at/recent_msg_ids."""
+        ...
+
+    def record_message_read(
+        self,
+        reader: str,
+        msg_id: str,
+        read_at: float,
+    ) -> None:
+        """Called by G3 event_rebroadcast on inbound MESSAGE_READ events.
+        `reader` is the originator (agent who called read_message — the
+        recipient who read). Decrements reader's unread (floored at 0);
+        updates reader's last_read_at."""
+        ...
+
+    def get_state(self, agent_id: str) -> InboxStateRecord:
+        """Return the D19-shape inbox state for agent_id. Unknown agent
+        returns a fresh zero-state record (NOT None)."""
+        ...
+
+    def reconcile(
+        self,
+        agent_id: str,
+        snapshot: InboxStateRecord,
+    ) -> int:
+        """Replace internal state for agent_id with the Hermes-authoritative
+        snapshot and return the drift count (0 = no drift; ≥1 = drift)."""
+        ...
