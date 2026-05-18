@@ -19,9 +19,15 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+import sqlite3
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from argus.hermes.inbox_state import InboxStateAggregatorImpl
+    from argus.permissions.router_gate import RouterGate
 
 import uvicorn
 from starlette.applications import Starlette
@@ -37,6 +43,26 @@ DEFAULT_PORT: int = 8765
 
 _supervisor: ProcessSupervisor | None = None
 """Module-level singleton set during lifespan startup; available for a2 plugin-system access."""
+
+_ROUTER_GATE: RouterGate | None = None
+"""Phase E RouterGate singleton; set in lifespan; accessed via get_router_gate()."""
+
+_INBOX_STATE: InboxStateAggregatorImpl | None = None
+"""Phase E InboxState singleton; set in lifespan; accessed via get_inbox_state()."""
+
+
+def get_router_gate() -> RouterGate:
+    """Return the Phase E RouterGate singleton. Raises if lifespan not started."""
+    if _ROUTER_GATE is None:
+        raise RuntimeError("RouterGate not initialized; lifespan not started")
+    return _ROUTER_GATE
+
+
+def get_inbox_state() -> InboxStateAggregatorImpl:
+    """Return the Phase E InboxStateAggregatorImpl singleton. Raises if lifespan not started."""
+    if _INBOX_STATE is None:
+        raise RuntimeError("InboxState not initialized; lifespan not started")
+    return _INBOX_STATE
 
 
 def _resolve_db_path() -> Path:
@@ -74,10 +100,12 @@ async def _async_main() -> None:
 
     @asynccontextmanager
     async def lifespan(_app: Starlette) -> AsyncIterator[None]:
-        global _supervisor
+        global _supervisor, _ROUTER_GATE, _INBOX_STATE
         _state_observer = None
         _drift_detector = None
         _plugin_supervisor = None
+        _audit_writer = None
+        _parent_lookup_conn: sqlite3.Connection | None = None
 
         # 1. Open SQLite database — first call applies all pending migrations
         #    from argus/db/migrations/ (core) and argus/plugin/migrations/ (a2).
@@ -176,6 +204,83 @@ async def _async_main() -> None:
         await _plugin_supervisor.discover_and_start_all()
         _log.info("Phase F plugin supervisor started (Phase A.a2 + F composition)")
 
+        # === Phase E lifespan composition (cross-session permissions) ===
+        # Imports are lazy to match Phase F pattern + avoid module-load side effects.
+        from argus._interfaces import CallerContext as _CallerContext
+        from argus.daemon.install import ensure_hmac_key
+        from argus.hermes.inbox_state import create_inbox_state_aggregator
+        from argus.permissions.caller_context import load_hmac_key
+        from argus.permissions.denial import DenialAuditWriter
+        from argus.permissions.router_gate import RouterGate
+
+        # 1. Ensure HMAC key file exists (idempotent; generates on first boot).
+        ensure_hmac_key()
+
+        # 2. Load HMAC key bytes; fail-fast if missing / wrong-mode / short.
+        _hmac_key = load_hmac_key()
+
+        # 3. Construct DenialAuditWriter (sync sqlite3; long-lived).
+        _audit_writer = DenialAuditWriter(db_path=db_path)
+
+        # 4. Sync sqlite3 connection for ParentIdLookup + primary_session_id_provider.
+        _parent_lookup_conn = sqlite3.connect(
+            str(db_path),
+            isolation_level=None,
+            check_same_thread=False,
+        )
+
+        def _parent_id_lookup(agent_id: str) -> str | None:
+            cur = _parent_lookup_conn.execute(
+                "SELECT parent_agent_id FROM claimed_sessions "
+                "WHERE claimed_by_agent_id = ? AND status = 'active' LIMIT 1",
+                (agent_id,),
+            )
+            row = cur.fetchone()
+            return row[0] if row and row[0] is not None else None
+
+        # 5. Primary CC session id provider.
+        def _primary_session_id_provider() -> str | None:
+            cur = _parent_lookup_conn.execute(
+                "SELECT claimed_by_agent_id FROM claimed_sessions "
+                "WHERE claim_type = 'root' AND status = 'active' LIMIT 1",
+            )
+            row = cur.fetchone()
+            return row[0] if row else None
+
+        # 6. Claim-ids lookup — v1.5 reserved; no current predicate consumes.
+        def _claim_ids_lookup(agent_id: str) -> frozenset[str]:
+            return frozenset()  # v1.5 reserved per W3 brief
+
+        # 7. Break-glass verifier — Phase D scope; v1 returns False always.
+        def _break_glass_verifier(_ctx: _CallerContext) -> bool:
+            return False  # Phase D scope
+
+        # 8. Construct RouterGate with all 6 injected dependencies.
+        _router_gate = RouterGate(
+            hmac_key=_hmac_key,
+            parent_id_lookup=_parent_id_lookup,
+            primary_session_id_provider=_primary_session_id_provider,
+            claim_ids_lookup=_claim_ids_lookup,
+            break_glass_verifier=_break_glass_verifier,
+            audit_writer=_audit_writer,
+        )
+
+        # 9. Inject concrete RouterGate into the already-created aggregator
+        #    (aggregator was created before lifespan for mcp_server closure;
+        #    direct attribute injection is the v1 wiring approach).
+        aggregator._router_gate = _router_gate  # type: ignore[attr-defined]
+
+        # 10. Create InboxStateAggregatorImpl for Phase E inbox resource handler.
+        _inbox_state_impl = create_inbox_state_aggregator()
+
+        # 11. Expose singletons for mcp_server.py via get_router_gate() / get_inbox_state().
+        _ROUTER_GATE = _router_gate
+        _INBOX_STATE = _inbox_state_impl
+
+        _log.info(
+            "Phase E permissions wired (RouterGate + DenialAuditWriter + ParentIdLookup)"
+        )
+
         # 5. Signal systemd readiness. Fires AFTER uvicorn has bound the TCP
         #    socket (lifespan startup runs post-bind) and AFTER db + supervisor
         #    are fully initialized above. No-op outside systemd.
@@ -195,6 +300,11 @@ async def _async_main() -> None:
                 await _state_observer.stop()
             if _supervisor is not None:
                 await _supervisor.stop()
+            # Phase E cleanup: close audit writer + parent lookup connection.
+            if _audit_writer is not None:
+                _audit_writer.close()
+            if _parent_lookup_conn is not None:
+                _parent_lookup_conn.close()
             # Database singleton closes with the process; aiosqlite + SQLite
             # WAL mode is safe on process exit without an explicit close().
 

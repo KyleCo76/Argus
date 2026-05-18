@@ -239,6 +239,17 @@ async def create_mcp_server(
                 description="Background processes tracked for a session (pgrep --parent)",
                 mimeType="application/json",
             ),
+            # Phase E: inbox state resource — gated by RouterGate.check()
+            mcp_types.ResourceTemplate(
+                uriTemplate="mcp://sessions/{agent_id}/inbox",
+                name="Agent inbox state",
+                description=(
+                    "Hermes inbox state for an agent: unread count, "
+                    "last_sent_at, last_read_at, recent_msg_ids. "
+                    "Gated by Phase E cross-session read permission."
+                ),
+                mimeType="application/json",
+            ),
         ]
         # Phase F: include plugin-contributed prefixed resources as templates
         if aggregator is not None:
@@ -280,6 +291,53 @@ async def create_mcp_server(
                 for p in procs
             ])
             return [ReadResourceContents(content=payload, mime_type="application/json")]
+
+        # Phase E: inbox state resource — gated by RouterGate.check() with
+        # op_name='mcp_resource_sessions_read' (W2 OP_RULE_REGISTRY registration).
+        # Lazy import avoids circular dep (server.py imports mcp_server.py).
+        m = re.match(r"mcp://sessions/([^/]+)/inbox$", uri_str)
+        if m:
+            _agent_id = m.group(1)
+            from argus.daemon import server as _server_mod  # noqa: PLC0415
+            from argus.permissions.denial import (  # noqa: PLC0415
+                PermissionDenied,
+                format_denial_error,
+            )
+            _gate = _server_mod.get_router_gate()
+            _inbox = _server_mod.get_inbox_state()
+            _caller_ctx: CallerContext = {
+                "caller_session_id": "<unknown>",
+                "caller_role": "unknown",
+                "target_plugin_id": "",
+                "issued_at": time.time(),
+                "hmac_signature": "",
+            }
+            if not _gate.check(_caller_ctx, "mcp_resource_sessions_read"):
+                _denial = PermissionDenied(
+                    sub_code="READ_NOT_PERMITTED",
+                    message=(
+                        f"mcp://sessions/{_agent_id}/inbox: "
+                        "read permission denied"
+                    ),
+                    caller_session_id=_caller_ctx["caller_session_id"],
+                    target_agent_id=_agent_id,
+                    op_name="mcp_resource_sessions_read",
+                    rule_class="read",
+                )
+                return [
+                    ReadResourceContents(
+                        content=json.dumps(format_denial_error(_denial)),
+                        mime_type="application/json",
+                    )
+                ]
+            _state = _inbox.get_state(_agent_id)
+            return [
+                ReadResourceContents(
+                    content=json.dumps(_state),
+                    mime_type="application/json",
+                )
+            ]
+
         raise ValueError(f"Unknown resource URI: {uri_str}")
 
     async def handle_sse(request: Request) -> Response:

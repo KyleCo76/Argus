@@ -501,16 +501,22 @@ def _unprefix_resource_uri(prefixed_uri: str) -> tuple[str, str] | None:
 
 
 def create_aggregator(router_gate: RouterGate | None = None) -> PluginAggregatorImpl:
-    """Construct a PluginAggregatorImpl with the given RouterGate. If None,
-    uses _OpenRouterGate (Phase F default; opens all permissions). Phase E
-    rewires the daemon factory to inject the concrete RouterGate.
+    """Construct a PluginAggregatorImpl with the given RouterGate.
 
-    The daemon's startup (path-a follow-up commit) creates a single
-    PluginAggregatorImpl instance via this factory and passes it to:
-      - The supervisor's lifecycle hooks (for on_plugin_healthy /
-        on_plugin_unhealthy callback wiring after state transitions)
-      - The MCP surface (mcp_server.py's _list_tools / _call_tool / etc.
-        handlers for the query/dispatch path)
+    If router_gate is None, defaults to the _OpenRouterGate stub (returns
+    True always). The daemon-side production caller (argus/daemon/server.py
+    Phase E composition) injects a concrete
+    argus.permissions.router_gate.RouterGate instance — the None default
+    is reserved for test fixtures (CR-F item 10's CounterRouterGate test
+    fixture pattern uses None-default semantics).
+
+    Args:
+      router_gate: optional RouterGate Protocol implementation. None →
+        _OpenRouterGate stub.
+
+    Returns:
+      A PluginAggregatorImpl wired with the chosen gate.
     """
-    gate: RouterGate = router_gate if router_gate is not None else _OpenRouterGate()
-    return PluginAggregatorImpl(gate)
+    if router_gate is None:
+        router_gate = _OpenRouterGate()
+    return PluginAggregatorImpl(router_gate)
