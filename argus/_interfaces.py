@@ -32,9 +32,11 @@ import os
 from collections.abc import Callable, Coroutine, Sequence
 from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass
-from typing import Any, Final, Protocol, TypedDict
+from datetime import datetime
+from typing import Annotated, Any, Final, Literal, Protocol, TypedDict, Union
 
 import aiosqlite
+from pydantic import BaseModel, ConfigDict, Discriminator, Field
 
 # ============================================================================
 # a1-owned section: process supervisor + database
@@ -322,3 +324,150 @@ SPAWNING_TIMEOUT_MAX_SECONDS: Final[int] = 60
 #    a2 state machine fires spawning → failed_backoff and calls
 #    a1.supervisor.kill(handle); restart-with-backoff (1s → 2s → 4s cap 5min,
 #    max 5/min → disabled) is owned by the state machine, not the supervisor.
+
+
+# ============================================================================
+# Phase B-owned section: state events + once-per-transition contract
+# ============================================================================
+# Sealed: 2026-05-17 by tl-sessions (post-approval by pm-argus). Locks the
+# event-schema cross-surface contract for Phase B implementation workers
+# (State-Observer, Hook-Injector, Drift-Detector) and downstream Phase D
+# (TL-Lifecycle / Stalled-Detection) consumers. Changes require tl-sessions
+# coordination with pm-argus before re-staging.
+#
+# Inviolable #2 (Stalled event emits ONCE per state transition; Kyle Note #1)
+# is enforced at the schema level via SessionStalledEvent.transition_id —
+# consumers deduplicate on (agent_id, transition_id); detector (Phase D)
+# generates a stable ID for each stalled span and emits exactly once per span.
+#
+# Inviolable #4 (state_diverged fires only on >5s disagreement) is enforced
+# at the schema level via StateDivergedEvent.divergence_duration_s ≥ 5.0.
+
+
+# ----------------------------------------------------------------------------
+# State event type aliases (used as Pydantic Literal narrowers)
+# ----------------------------------------------------------------------------
+
+
+PsLiveness = Literal["alive", "dead", "zombie"]
+"""ps -t pane_tty observation states (per inviolable #4 hybrid authority)."""
+
+
+HookSemantic = Literal[
+    "PreToolUse",
+    "PostToolUse",
+    "Stop",
+    "UserPromptSubmit",
+    "Notification",
+    "TodoWrite",
+]
+"""CC hook event keys (semantic state per inviolable #4 hybrid authority)."""
+
+
+EventSource = Literal["ps-t", "hook", "drift-scan", "reconciliation"]
+"""Provenance discriminator: which subsystem observed/emitted this event."""
+
+
+# ----------------------------------------------------------------------------
+# Discriminated state-event variants
+# ----------------------------------------------------------------------------
+
+
+class StateDivergedEvent(BaseModel):
+    """Hybrid-authority disagreement: ps -t liveness vs hook semantic disagree
+    for >5s. Per inviolable #4.
+
+    Emitted by State-Observer when its disagreement-tracking window crosses
+    5 seconds. Once emitted, the observer does NOT re-emit for the same
+    contiguous divergence — a new event requires the states to re-agree at
+    some point and then diverge again.
+    """
+
+    model_config = ConfigDict(strict=True, extra="forbid")
+    event_type: Literal["state_diverged"]
+    agent_id: str
+    pane_tty: str
+    observed_at: datetime
+    source: EventSource
+    ps_liveness: PsLiveness
+    hook_semantic: HookSemantic
+    divergence_started_at: datetime
+    divergence_duration_s: float = Field(ge=5.0)
+    """Seconds the divergence has persisted at observed_at. Must be >=5.0 per
+    inviolable #4 (Pydantic ge=5.0 enforces at validation time)."""
+
+
+class HooksDriftedEvent(BaseModel):
+    """Drift-Detector observed Argus matcher groups missing from a claimed
+    session's .claude/settings.json. Emitted alongside re-injection so the
+    supervisor sees the recovery happen.
+
+    `missing_matcher_groups` lists the CC hook event keys whose Argus entry
+    was absent (e.g., user manually deleted "PreToolUse" matcher group from
+    settings). Non-empty by definition — if no matcher groups are missing,
+    no event is emitted.
+    """
+
+    model_config = ConfigDict(strict=True, extra="forbid")
+    event_type: Literal["hooks_drifted"]
+    agent_id: str
+    pane_tty: str | None
+    observed_at: datetime
+    source: EventSource
+    missing_matcher_groups: list[str] = Field(min_length=1)
+    """CC hook event keys (e.g., ['PreToolUse', 'Stop']) whose Argus
+    matcher-group entry was absent. Non-empty by definition."""
+    reinjected: bool
+    """True if re-injection completed at observed_at; False if this is a
+    scan-only emission (e.g., dry-run mode)."""
+    reinjected_at: datetime | None
+    """Timestamp re-injection completed; None if reinjected=False."""
+
+
+class SessionStalledEvent(BaseModel):
+    """Session-stalled signal. SCHEMA-ONLY CONTRACT in Phase B; detector
+    ships in Phase D per plan §B guidance line 273.
+
+    Inviolable #2 (Kyle Note #1) enforcement: consumers deduplicate on
+    (agent_id, transition_id). Detector generates a stable transition_id at
+    the moment the session enters the stalled state and emits EXACTLY ONE
+    SessionStalledEvent with that transition_id. If the session leaves
+    stalled (e.g., UserPromptSubmit fires) and later re-enters stalled, the
+    detector generates a NEW transition_id and emits ONE new event. No
+    re-firing within a contiguous stalled span.
+    """
+
+    model_config = ConfigDict(strict=True, extra="forbid")
+    event_type: Literal["session_stalled"]
+    agent_id: str
+    pane_tty: str | None
+    observed_at: datetime
+    source: EventSource
+    stalled_started_at: datetime
+    threshold_used_s: int = Field(gt=0)
+    """Role-configurable threshold used by the detector to fire (PM / TL /
+    Specialist / Worker default 60s; CEO off; Errand N/A). Recorded for
+    audit transparency; detector reads role from registry."""
+    transition_id: str = Field(min_length=1)
+    """Stable identifier for this stalled span. Consumers deduplicate on
+    (agent_id, transition_id) to honor inviolable #2 (once per transition)."""
+    role: str
+    """Agent role at observation time (e.g., 'tl', 'worker'). Recorded for
+    audit; detector may apply different thresholds per role."""
+
+
+# ----------------------------------------------------------------------------
+# Discriminated union — single source of truth for state event deserialization
+# ----------------------------------------------------------------------------
+
+
+StateEvent = Annotated[
+    Union[StateDivergedEvent, HooksDriftedEvent, SessionStalledEvent],
+    Discriminator("event_type"),
+]
+"""Discriminated union over all Phase B state events.
+
+Use with `pydantic.TypeAdapter(StateEvent)` for deserialization from JSON
+payloads stored in `session_state_events.payload` (see migration
+0002_session_state.sql).
+"""
