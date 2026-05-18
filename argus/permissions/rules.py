@@ -1,0 +1,186 @@
+"""Five sealed permission rule classes — Phase E core.
+
+The router gate (W3) dispatches each MCP request through the op-type →
+rule-class registry below. Each rule class is a sync predicate over a
+resolved caller-context (caller_context + relationship + is_primary +
+target_agent_id + claim_ids). Returns True to allow, False to deny.
+
+Sealed invariants (do NOT relax without TL + PM coordination):
+  - 5 rule classes ONLY. No 6th class. No merging.
+  - Op-type → rule-class dispatch table SEALED (OP_RULE_REGISTRY below).
+  - Each predicate is sync, side-effect-free, constant-time on the happy
+    path (no I/O; consumes pre-resolved relationship from W1's ancestor
+    walk).
+  - Rule predicate sub-codes match the table at §4 of the worker brief —
+    these are part of the MCP error contract surfaced to callers.
+  - `parent_agent_id` is NEVER a function parameter — relationship is
+    derived from caller_session_id + target_agent_id; the gate's W3
+    layer infers the chain via registry walk + W1's ancestor_walk.
+"""
+
+from __future__ import annotations
+
+import logging
+from dataclasses import dataclass
+from typing import Callable, Final, Literal
+
+from argus._interfaces import CallerContext
+from argus.permissions.ancestor_walk import Relationship
+
+_log = logging.getLogger(__name__)
+
+# ----------------------------------------------------------------------------
+# Rule class identifiers (sealed; matches plan §Phase-E lines 565-570)
+# ----------------------------------------------------------------------------
+
+RuleClass = Literal["read", "action", "errand", "admin", "break_glass"]
+
+
+# ----------------------------------------------------------------------------
+# Sub-code enum (sealed; matches §4 brief table; surfaced to callers)
+# ----------------------------------------------------------------------------
+
+PermissionSubCode = Literal[
+    "READ_NOT_PERMITTED",
+    "ACTION_REQUIRES_ANCESTOR_OR_PRIMARY",
+    "ERRAND_REQUIRES_DIRECT_PARENT_OR_PRIMARY",
+    "ADMIN_REQUIRES_PRIMARY",
+    "BREAK_GLASS_REQUIRES_TOKEN",
+]
+
+
+# ----------------------------------------------------------------------------
+# Resolved request shape — what the gate passes into each predicate
+# ----------------------------------------------------------------------------
+
+@dataclass(frozen=True, slots=True)
+class ResolvedRequest:
+    """Everything a rule predicate needs to decide. Built by W3 from the
+    raw CallerContext + ancestor_walk + registry lookups.
+
+    Fields:
+      - caller_context: F's sealed wire-shape CallerContext (immutable).
+      - target_agent_id: the session id the caller wants to act on/read.
+        For non-session-targeted ops (admin, break-glass), this may be
+        the caller's own session id or a sentinel value.
+      - relationship: caller↔target relationship resolved by W1's
+        ancestor_walk.resolve_relationship().
+      - is_primary: True iff caller is the daemon's primary CC session.
+        Resolved by W3 from registry (W3 sets the bit; W2 consumes it).
+      - is_direct_parent: True iff caller is target's IMMEDIATE parent
+        (relationship == 'ancestor' AND target's parent_id == caller).
+        Resolved by W3.
+      - break_glass_token_present: True iff the request carries a valid
+        break-glass token (W3 verifies; W2 consumes the bit).
+    """
+
+    caller_context: CallerContext
+    target_agent_id: str
+    relationship: Relationship
+    is_primary: bool
+    is_direct_parent: bool
+    break_glass_token_present: bool
+
+
+# ----------------------------------------------------------------------------
+# Rule predicates (5 SEALED classes — each takes ResolvedRequest → bool)
+# ----------------------------------------------------------------------------
+
+def read_rule(req: ResolvedRequest) -> bool:
+    """Read ops: ancestor OR peer OR primary."""
+    return (
+        req.is_primary
+        or req.relationship in ("ancestor", "self")
+        or req.relationship == "peer"
+    )
+
+
+def action_rule(req: ResolvedRequest) -> bool:
+    """Action ops: ancestor OR primary. Peers DENIED (deliberate guardrail)."""
+    return req.is_primary or req.relationship in ("ancestor", "self")
+
+
+def errand_rule(req: ResolvedRequest) -> bool:
+    """Errand-targeted ops: direct parent OR primary. Siblings + grandparents
+    + peer-read all DENIED."""
+    return req.is_primary or req.is_direct_parent or req.relationship == "self"
+
+
+def admin_rule(req: ResolvedRequest) -> bool:
+    """Admin / lifecycle-sensitive ops: primary-only."""
+    return req.is_primary
+
+
+def break_glass_rule(req: ResolvedRequest) -> bool:
+    """Break-glass: token-auth bypasses agent-hierarchy entirely. Audit
+    log records every use (W3's denial path is bypassed when token is
+    present + valid, so the AUDIT record on success is W3's responsibility;
+    if the token is missing/invalid, this predicate returns False and
+    the standard denial path fires)."""
+    return req.break_glass_token_present
+
+
+# ----------------------------------------------------------------------------
+# Op-type → (rule_predicate, sub_code) registry (SEALED dispatch table)
+# ----------------------------------------------------------------------------
+
+RulePredicate = Callable[[ResolvedRequest], bool]
+
+OP_RULE_REGISTRY: Final[
+    dict[str, tuple[RulePredicate, PermissionSubCode, RuleClass]]
+] = {
+    # ── Read ops ──────────────────────────────────────────────────────────
+    "get_session_state": (read_rule, "READ_NOT_PERMITTED", "read"),
+    "tail_command": (read_rule, "READ_NOT_PERMITTED", "read"),
+    "mcp_resource_sessions_read": (read_rule, "READ_NOT_PERMITTED", "read"),
+    # ── Action ops ────────────────────────────────────────────────────────
+    "close_session": (action_rule, "ACTION_REQUIRES_ANCESTOR_OR_PRIMARY", "action"),
+    "interrupt_session": (action_rule, "ACTION_REQUIRES_ANCESTOR_OR_PRIMARY", "action"),
+    "compact_session": (action_rule, "ACTION_REQUIRES_ANCESTOR_OR_PRIMARY", "action"),
+    "run_command": (action_rule, "ACTION_REQUIRES_ANCESTOR_OR_PRIMARY", "action"),
+    "yield_session": (action_rule, "ACTION_REQUIRES_ANCESTOR_OR_PRIMARY", "action"),
+    # ── Errand ops ────────────────────────────────────────────────────────
+    "kill_errand": (
+        errand_rule,
+        "ERRAND_REQUIRES_DIRECT_PARENT_OR_PRIMARY",
+        "errand",
+    ),
+    "compact_errand": (
+        errand_rule,
+        "ERRAND_REQUIRES_DIRECT_PARENT_OR_PRIMARY",
+        "errand",
+    ),
+    "tail_errand_output": (
+        errand_rule,
+        "ERRAND_REQUIRES_DIRECT_PARENT_OR_PRIMARY",
+        "errand",
+    ),
+    # ── Admin ops ─────────────────────────────────────────────────────────
+    "heartbeat": (admin_rule, "ADMIN_REQUIRES_PRIMARY", "admin"),
+    "yield_session__primary": (admin_rule, "ADMIN_REQUIRES_PRIMARY", "admin"),
+    "claim_session": (admin_rule, "ADMIN_REQUIRES_PRIMARY", "admin"),
+    # ── Break-glass ops ───────────────────────────────────────────────────
+    "reclaim_session": (break_glass_rule, "BREAK_GLASS_REQUIRES_TOKEN", "break_glass"),
+    "force_release_primary": (
+        break_glass_rule,
+        "BREAK_GLASS_REQUIRES_TOKEN",
+        "break_glass",
+    ),
+}
+"""Sealed op-type → (predicate, sub_code, rule_class) dispatch.
+
+W3 looks up ops by name; unknown op names get a default-deny via the
+fallback in W3 (NOT in this module — registry-miss is W3's concern).
+
+yield_session disambiguation: "yield_session" maps to action_rule (the
+normal session-yield path, accessible to ancestors + primary). The admin
+primary-yield variant uses the key "yield_session__primary" (admin_rule,
+primary-only). W3 selects the key based on caller context at dispatch."""
+
+
+def lookup_op(op_name: str) -> tuple[RulePredicate, PermissionSubCode, RuleClass] | None:
+    """Return the dispatch tuple for op_name, or None if not registered.
+
+    W3 handles None as default-deny (unknown op → denied with a
+    `UNKNOWN_OP` sub-code; that sub-code lives in W3, not W2)."""
+    return OP_RULE_REGISTRY.get(op_name)
