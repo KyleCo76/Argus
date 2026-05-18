@@ -23,7 +23,7 @@ import zmq
 import zmq.asyncio
 from pydantic import TypeAdapter
 
-from argus._interfaces import ARGUS_CONTROL_SOCK_PATH_TEMPLATE
+from argus._interfaces import ARGUS_CONTROL_SOCK_PATH_TEMPLATE, EventBus, MiddlewareChain
 from argus.plugin.control_plane_messages import (
     ClaimSessionMessage,
     ClaimSessionResponse,
@@ -33,6 +33,7 @@ from argus.plugin.control_plane_messages import (
     EventBroadcastMessage,
     HealthCheckMessage,
     HealthCheckResponse,
+    MiddlewareInvokeMessage,
     MiddlewareInvokeResponse,
     MiddlewareRegisterMessage,
     MiddlewareRegisterResponse,
@@ -79,6 +80,8 @@ class ControlPlaneServer:
         lifecycle_handler: LifecycleHandler,
         *,
         sock_path_template: str = ARGUS_CONTROL_SOCK_PATH_TEMPLATE,
+        event_bus: EventBus | None = None,
+        middleware_chain: MiddlewareChain | None = None,
     ) -> None:
         self._plugin_name = plugin_name
         self._lifecycle_handler = lifecycle_handler
@@ -89,6 +92,10 @@ class ControlPlaneServer:
         self._pending: dict[str, asyncio.Future[Any]] = {}
         # Identity of the connected plugin DEALER; set on first inbound frame.
         self._client_identity: bytes | None = None
+        # Phase F path-a wiring (None until supervisor passes; both optional
+        # to preserve backward-compat with existing test fixtures + paths).
+        self._event_bus = event_bus
+        self._middleware_chain = middleware_chain
 
     async def start(self) -> None:
         """Bind UDS, start the dispatch loop as a background asyncio task."""
@@ -178,6 +185,39 @@ class ControlPlaneServer:
         )
         await self._send_to(self._client_identity, msg)
 
+    async def send_middleware_invoke(
+        self,
+        middleware_id: str,
+        request_ctx: dict[str, Any],
+        *,
+        timeout_seconds: float = 2.0,
+    ) -> dict[str, Any]:
+        """Send MIDDLEWARE_INVOKE to the plugin; await MIDDLEWARE_REPLY within
+        timeout. Returns dict with keys {result: dict | None, error: str | None}
+        matching MiddlewareReplyMessage shape.
+
+        Phase F MiddlewareChainImpl's per-plugin invoke callback (registered via
+        middleware_chain.register_plugin_callback during plugin healthy transition)
+        closes over this method to dispatch chain positions.
+
+        On asyncio.TimeoutError: re-raises so MiddlewareChainImpl.invoke_chain
+        catches + WARN-skips the position per sealed invariant.
+        """
+        correlation_id = str(uuid.uuid4())
+        msg = MiddlewareInvokeMessage(
+            type="MIDDLEWARE_INVOKE",
+            correlation_id=correlation_id,
+            middleware_id=middleware_id,
+            request_ctx=request_ctx,
+        )
+        result = await self._send_request(msg, correlation_id, timeout_seconds=timeout_seconds)
+        if isinstance(result, MiddlewareReplyMessage):
+            return {"result": result.result, "error": result.error}
+        raise RuntimeError(
+            f"control_plane: send_middleware_invoke got non-MiddlewareReplyMessage:"
+            f" {type(result).__name__}"
+        )
+
     # ------------------------------------------------------------------
     # Private helpers
     # ------------------------------------------------------------------
@@ -253,7 +293,8 @@ class ControlPlaneServer:
         # Resolve pending daemon-initiated request futures first.
         if isinstance(
             msg,
-            (HealthCheckResponse, DrainResponse, ShutdownResponse, MiddlewareInvokeResponse),
+            (HealthCheckResponse, DrainResponse, ShutdownResponse, MiddlewareInvokeResponse,
+             MiddlewareReplyMessage),
         ):
             fut = self._pending.pop(msg.correlation_id, None)
             if fut is not None and not fut.done():
@@ -274,10 +315,13 @@ class ControlPlaneServer:
             )
 
         elif isinstance(msg, SubscribeEventMessage):
-            log.info(
-                "control_plane: stubbed message type %s received; not implemented in v1",
-                msg.type,
-            )
+            if self._event_bus is not None:
+                self._event_bus.subscribe(self._plugin_name, msg.event_topic)
+            else:
+                log.info(
+                    "control_plane: SUBSCRIBE_EVENT received but no event_bus wired;"
+                    " stubbed response (Phase F path-a wiring not active)",
+                )
             await self._send_to(
                 identity,
                 SubscribeEventResponse(
@@ -287,10 +331,18 @@ class ControlPlaneServer:
             )
 
         elif isinstance(msg, MiddlewareRegisterMessage):
-            log.info(
-                "control_plane: stubbed message type %s received; not implemented in v1",
-                msg.type,
-            )
+            if self._middleware_chain is not None:
+                self._middleware_chain.register_middleware(
+                    plugin_id=self._plugin_name,
+                    middleware_id=msg.middleware_id,
+                    priority=msg.priority,
+                    capability_filters=msg.capability_filters,
+                )
+            else:
+                log.info(
+                    "control_plane: MIDDLEWARE_REGISTER received but no middleware_chain"
+                    " wired; stubbed response (Phase F path-a wiring not active)",
+                )
             await self._send_to(
                 identity,
                 MiddlewareRegisterResponse(

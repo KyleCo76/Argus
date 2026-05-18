@@ -36,15 +36,83 @@ from argus._interfaces import (
     ARGUS_CONTROL_SOCK_ENV,
     ARGUS_CONTROL_SOCK_PATH_TEMPLATE,
     Database,
+    EventBus,
     ExitInfo,
+    HookContributionAggregator,
+    HookContributionEntry,
+    HookSemantic,
+    MiddlewareChain,
+    PluginAggregator,
     ProcessHandle,
     ProcessSupervisor,
 )
-from argus.plugin.control_plane import ControlPlaneServer
+from argus.plugin.control_plane import ControlPlaneServer, LifecycleHandler
 from argus.plugin.manifest import PluginManifest, load_manifest
 from argus.plugin.state_machine import PluginState, StateMachine
 
 log = logging.getLogger(__name__)
+
+
+class _LifecycleChainHandler:
+    """Wraps state_machine.on_register to also fire Phase F lifecycle callbacks.
+
+    Path-a-wiring artifact: bridges Phase A.a2 sealed state_machine to Phase F
+    surfaces without modifying state_machine.py (sealed).
+
+    Composition order on on_register (SPAWNING→HEALTHY trigger):
+      1. state_machine.on_register (Phase A invariant; MUST complete first)
+      2. event_bus.register_plugin_callback + middleware_chain.register_plugin_callback
+      3. aggregator.on_plugin_healthy(plugin_id, client_session=None)
+      4. hook_aggregator.on_plugin_healthy(plugin_id, manifest_details)
+    """
+
+    def __init__(
+        self,
+        state_machine: StateMachine,
+        *,
+        get_control_plane_server: Callable[[str], "ControlPlaneServer | None"],
+        get_manifest_hook_contributions: Callable[
+            [str], "dict[HookSemantic, list[HookContributionEntry]] | None"
+        ],
+        aggregator: "PluginAggregator | None",
+        event_bus: "EventBus | None",
+        middleware_chain: "MiddlewareChain | None",
+        hook_aggregator: "HookContributionAggregator | None",
+    ) -> None:
+        self._state_machine = state_machine
+        self._get_control_plane_server = get_control_plane_server
+        self._get_manifest_hook_contributions = get_manifest_hook_contributions
+        self._aggregator = aggregator
+        self._event_bus = event_bus
+        self._middleware_chain = middleware_chain
+        self._hook_aggregator = hook_aggregator
+
+    async def on_register(self, plugin_name: str, pid: int, started_at: float) -> None:
+        await self._state_machine.on_register(plugin_name, pid, started_at)
+        await self._fire_phase_f_on_healthy(plugin_name)
+
+    async def _fire_phase_f_on_healthy(self, plugin_id: str) -> None:
+        cps = self._get_control_plane_server(plugin_id)
+
+        if self._event_bus is not None and cps is not None:
+            async def _event_cb(_pid: str, topic: str, data: dict[str, Any]) -> None:
+                await cps.broadcast_event(topic, data)
+            self._event_bus.register_plugin_callback(plugin_id, _event_cb)  # type: ignore[attr-defined]
+
+        if self._middleware_chain is not None and cps is not None:
+            async def _mw_cb(
+                _pid: str, mid: str, ctx: dict[str, Any], timeout: float
+            ) -> dict[str, Any]:
+                return await cps.send_middleware_invoke(mid, ctx, timeout_seconds=timeout)
+            self._middleware_chain.register_plugin_callback(plugin_id, _mw_cb)  # type: ignore[attr-defined]
+
+        if self._aggregator is not None:
+            await self._aggregator.on_plugin_healthy(plugin_id, None)  # type: ignore[arg-type]
+
+        if self._hook_aggregator is not None:
+            details = self._get_manifest_hook_contributions(plugin_id)
+            if details:
+                await self._hook_aggregator.on_plugin_healthy(plugin_id, details)
 
 
 class PluginSupervisor:
@@ -68,6 +136,11 @@ class PluginSupervisor:
         *,
         plugins_dir: str | os.PathLike[str] = "/etc/argus/plugins.d",
         sock_path_template: str = ARGUS_CONTROL_SOCK_PATH_TEMPLATE,
+        # Phase F path-a wiring (None means not wired; lifecycle callbacks no-op).
+        aggregator: PluginAggregator | None = None,
+        event_bus: EventBus | None = None,
+        middleware_chain: MiddlewareChain | None = None,
+        hook_aggregator: HookContributionAggregator | None = None,
     ) -> None:
         self._process_supervisor = process_supervisor
         self._state_machine = state_machine
@@ -77,6 +150,25 @@ class PluginSupervisor:
         # Keyed by plugin_id (== manifest.plugin.name)
         self._manifests: dict[str, PluginManifest] = {}
         self._plugin_servers: dict[str, tuple[ControlPlaneServer, ProcessHandle]] = {}
+        # Phase F surfaces (None = not wired)
+        self._aggregator = aggregator
+        self._event_bus = event_bus
+        self._middleware_chain = middleware_chain
+        self._hook_aggregator = hook_aggregator
+        # Build lifecycle handler — Phase F surfaces wired or passthrough
+        if any(s is not None for s in (aggregator, event_bus, middleware_chain, hook_aggregator)):
+            _handler: LifecycleHandler = _LifecycleChainHandler(
+                state_machine=state_machine,
+                get_control_plane_server=self._get_control_plane_server,
+                get_manifest_hook_contributions=self._get_manifest_hook_contributions,
+                aggregator=aggregator,
+                event_bus=event_bus,
+                middleware_chain=middleware_chain,
+                hook_aggregator=hook_aggregator,
+            )
+        else:
+            _handler = state_machine
+        self._lifecycle_handler: LifecycleHandler = _handler
 
     # =========================================================================
     # Public lifecycle
@@ -219,6 +311,23 @@ class PluginSupervisor:
     # Private helpers
     # =========================================================================
 
+    def _get_control_plane_server(self, plugin_id: str) -> "ControlPlaneServer | None":
+        """Lookup helper for the lifecycle chain handler."""
+        pair = self._plugin_servers.get(plugin_id)
+        return pair[0] if pair is not None else None
+
+    def _get_manifest_hook_contributions(
+        self, plugin_id: str
+    ) -> "dict[HookSemantic, list[HookContributionEntry]] | None":
+        """Extract HookContributionsCapability.details for plugin's manifest."""
+        manifest = self._manifests.get(plugin_id)
+        if manifest is None:
+            return None
+        for cap in manifest.capabilities:
+            if cap.type == "hook_contributions":
+                return cap.details  # type: ignore[return-value]
+        return None
+
     async def _spawn_one(
         self,
         plugin_id: str,
@@ -247,8 +356,10 @@ class PluginSupervisor:
         # 2-3. Create ControlPlaneServer and bind UDS
         server = ControlPlaneServer(
             manifest.plugin.name,
-            lifecycle_handler=self._state_machine,
+            lifecycle_handler=self._lifecycle_handler,
             sock_path_template=self._sock_path_template,
+            event_bus=self._event_bus,
+            middleware_chain=self._middleware_chain,
         )
         await server.start()
 
@@ -315,13 +426,25 @@ class PluginSupervisor:
             #    HEALTHY/SPAWNING→FAILED_BACKOFF; stale states are no-ops)
             await self._state_machine.on_exit(plugin_id, exit_info)
 
-            # 2. Close the UDS (server for this run is done regardless)
+            # 2. Phase F lifecycle cleanup (each no-op if surface is None)
+            if self._aggregator is not None:
+                await self._aggregator.on_plugin_unhealthy(plugin_id)
+            if self._event_bus is not None:
+                self._event_bus.unsubscribe(plugin_id)
+                self._event_bus.unregister_plugin_callback(plugin_id)  # type: ignore[attr-defined]
+            if self._middleware_chain is not None:
+                self._middleware_chain.unregister_middleware(plugin_id)
+                self._middleware_chain.unregister_plugin_callback(plugin_id)  # type: ignore[attr-defined]
+            if self._hook_aggregator is not None:
+                await self._hook_aggregator.on_plugin_unhealthy(plugin_id)
+
+            # 3. Close the UDS (server for this run is done regardless)
             await server.stop()
 
-            # 3. Remove from tracking so _plugin_servers is consistent
+            # 4. Remove from tracking so _plugin_servers is consistent
             self._plugin_servers.pop(plugin_id, None)
 
-            # 4. Schedule restart if state_machine says we should
+            # 5. Schedule restart if state_machine says we should
             should_restart, delay = self._state_machine.restart_eligible(plugin_id)
             if should_restart and delay is not None:
                 asyncio.create_task(

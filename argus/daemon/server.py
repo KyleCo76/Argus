@@ -57,7 +57,12 @@ async def _async_main() -> None:
 
     _log.info("Starting Argus daemon on 127.0.0.1:%d (db: %s)", port, db_path)
 
-    app = await create_mcp_server(daemon_port=port)
+    # Phase F: aggregator created here so create_mcp_server handlers close over it;
+    # also passed to PluginSupervisor in lifespan for plugin lifecycle callbacks.
+    from argus.plugin.aggregator import create_aggregator
+    aggregator = create_aggregator()
+
+    app = await create_mcp_server(daemon_port=port, aggregator=aggregator)
 
     # Phase B/W3: register hook event POST endpoint on the Starlette app
     # (route-mount only; no async startup needed). Endpoint is X-Argus-Token
@@ -72,6 +77,7 @@ async def _async_main() -> None:
         global _supervisor
         _state_observer = None
         _drift_detector = None
+        _plugin_supervisor = None
 
         # 1. Open SQLite database — first call applies all pending migrations
         #    from argus/db/migrations/ (core) and argus/plugin/migrations/ (a2).
@@ -126,13 +132,49 @@ async def _async_main() -> None:
         _settings_path = Path(
             os.environ.get("ARGUS_SETTINGS_PATH", str(Path.home() / ".claude" / "settings.json")),
         )
+        # === Phase F path-a wiring (composition) ===
+        from argus.hooks.injector import start_plugin_contribution_consumer
+        from argus.plugin.events import create_event_bus
+        from argus.plugin.hook_contributions import create_hook_contribution_aggregator
+        from argus.plugin.middleware import create_middleware_chain
+        from argus.plugin.state_machine import StateMachine
+        from argus.plugin.supervisor import PluginSupervisor
+
+        _event_bus = create_event_bus()
+        _middleware_chain = create_middleware_chain()
+        _hook_aggregator = create_hook_contribution_aggregator(
+            argus_project_dir=_argus_project_dir
+        )
+        _plugin_contribution_consumer = start_plugin_contribution_consumer(
+            settings_path=_settings_path,
+            argus_project_dir=_argus_project_dir,
+        )
+        _hook_aggregator.register_consumer(_plugin_contribution_consumer)
+        _log.info("Phase F event_bus + middleware_chain + hook_aggregator wired")
+
         _drift_detector = await start_drift_detector(
-            db=_db, settings_path=_settings_path, argus_project_dir=_argus_project_dir,
+            db=_db,
+            settings_path=_settings_path,
+            argus_project_dir=_argus_project_dir,
+            plugin_snapshot_provider=_plugin_contribution_consumer.get_state_snapshot,
         )
         _log.info(
             "Phase B state-observer + drift-detector wired (project=%s, settings=%s)",
             _argus_project_dir, _settings_path,
         )
+
+        _state_machine = StateMachine(_db)
+        _plugin_supervisor = PluginSupervisor(
+            process_supervisor=_supervisor,  # type: ignore[arg-type]
+            state_machine=_state_machine,
+            db=_db,
+            aggregator=aggregator,
+            event_bus=_event_bus,
+            middleware_chain=_middleware_chain,
+            hook_aggregator=_hook_aggregator,
+        )
+        await _plugin_supervisor.discover_and_start_all()
+        _log.info("Phase F plugin supervisor started (Phase A.a2 + F composition)")
 
         # 5. Signal systemd readiness. Fires AFTER uvicorn has bound the TCP
         #    socket (lifespan startup runs post-bind) and AFTER db + supervisor
@@ -145,6 +187,8 @@ async def _async_main() -> None:
         finally:
             _log.info("Argus daemon shutting down")
             sd_notify("STOPPING=1")
+            if _plugin_supervisor is not None:
+                await _plugin_supervisor.shutdown_all()
             if _drift_detector is not None:
                 await _drift_detector.stop()
             if _state_observer is not None:

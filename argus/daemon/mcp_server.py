@@ -12,6 +12,7 @@ from __future__ import annotations
 import asyncio
 import json
 import re
+import time
 from collections.abc import Iterable
 from typing import Any
 
@@ -26,13 +27,14 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 from starlette.routing import Mount, Route
 
-from argus._interfaces import Database
+from argus._interfaces import PLUGIN_TOOL_NAME_PREFIX_SEP, CallerContext, Database
 from argus.daemon.event_stream import emit as emit_event
 from argus.daemon.token_issuer import hash_token
 from argus.db import get_db
 from argus.exec import bg_procs as exec_bg_procs
 from argus.exec import output as exec_output
 from argus.exec import queue as exec_queue
+from argus.plugin.aggregator import PluginAggregatorImpl, _unprefix_resource_uri
 
 # session_id -> last-seen env_hash; used to detect session_env_changed events
 _prev_env_hash: dict[str, str] = {}
@@ -83,7 +85,11 @@ class XArgusTokenAuthMiddleware(BaseHTTPMiddleware):
         return await call_next(request)
 
 
-async def create_mcp_server(daemon_port: int = 8765) -> Starlette:
+async def create_mcp_server(
+    daemon_port: int = 8765,
+    *,
+    aggregator: PluginAggregatorImpl | None = None,
+) -> Starlette:
     """Return the Starlette ASGI app with mcp.server.lowlevel.Server wired in.
 
     The caller (W4's argus/daemon/server.py at startup) passes the returned
@@ -98,7 +104,7 @@ async def create_mcp_server(daemon_port: int = 8765) -> Starlette:
 
     @mcp.list_tools()
     async def _list_tools() -> list[mcp_types.Tool]:
-        return [
+        static_tools = [
             mcp_types.Tool(
                 name="run_command",
                 description="Run a command in a session's exec pane and return structured result",
@@ -134,12 +140,27 @@ async def create_mcp_server(daemon_port: int = 8765) -> Starlette:
                 },
             ),
         ]
+        # Phase F: include plugin-contributed prefixed tools
+        if aggregator is not None:
+            static_tools.extend(aggregator.list_prefixed_tools())
+        return static_tools
 
     @mcp.call_tool()
     async def _call_tool(
         name: str, arguments: dict[str, Any] | None
     ) -> dict[str, Any]:
         args = arguments or {}
+
+        # Phase F: aggregator dispatch for prefixed plugin tools
+        if aggregator is not None and aggregator.is_prefixed_tool_name(name):
+            caller_context: CallerContext = {
+                "caller_session_id": "<unknown>",
+                "caller_role": "unknown",
+                "target_plugin_id": name.partition(PLUGIN_TOOL_NAME_PREFIX_SEP)[0],
+                "issued_at": time.time(),
+                "hmac_signature": "",
+            }
+            return await aggregator.dispatch_tool_call(name, args, caller_context)
 
         if name == "run_command":
             session_id: str = args["session_id"]
@@ -205,7 +226,7 @@ async def create_mcp_server(daemon_port: int = 8765) -> Starlette:
 
     @mcp.list_resource_templates()
     async def _list_resource_templates() -> list[mcp_types.ResourceTemplate]:
-        return [
+        static_templates = [
             mcp_types.ResourceTemplate(
                 uriTemplate="mcp://commands/{id}/full_output",
                 name="Command full output",
@@ -219,10 +240,34 @@ async def create_mcp_server(daemon_port: int = 8765) -> Starlette:
                 mimeType="application/json",
             ),
         ]
+        # Phase F: include plugin-contributed prefixed resources as templates
+        if aggregator is not None:
+            for res in aggregator.list_prefixed_resources():
+                static_templates.append(
+                    mcp_types.ResourceTemplate(
+                        uriTemplate=str(res.uri),
+                        name=res.name or "",
+                        description=res.description,
+                        mimeType=res.mimeType,
+                    )
+                )
+        return static_templates
 
     @mcp.read_resource()
     async def _read_resource(uri: AnyUrl) -> Iterable[ReadResourceContents]:
         uri_str = str(uri)
+
+        # Phase F: route prefixed plugin resource URIs through aggregator
+        if aggregator is not None and aggregator.is_prefixed_resource_uri(uri_str):
+            unprefixed = _unprefix_resource_uri(uri_str)
+            if unprefixed is not None:
+                plugin_id, path = unprefixed
+                session = aggregator._sessions.get(plugin_id)
+                if session is not None:
+                    result = await session.read_resource(AnyUrl(path))
+                    return result.contents  # type: ignore[return-value]
+            raise ValueError(f"Plugin resource unavailable: {uri_str!r}")
+
         m = re.match(r"mcp://commands/([^/]+)/full_output$", uri_str)
         if m:
             full = exec_output.mcp_full_output_resource(m.group(1))
