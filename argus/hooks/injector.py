@@ -16,11 +16,16 @@ writer via control-plane RPC, NEVER by direct write.
 from __future__ import annotations
 
 import json
+import logging
 import os
 import tempfile
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
+
+from argus._interfaces import HookContributionEntry, HookSemantic
+
+_log = logging.getLogger(__name__)
 
 # The 6 CC hook event keys Argus injects matcher groups for.
 # Order matches inviolable #4 (hook semantic discriminator).
@@ -77,6 +82,10 @@ class DriftReport:
 
     settings_path: Path
     missing_matcher_groups: list[str]  # hook event keys lacking Argus group
+    missing_plugin_groups: dict[str, list[str]] = field(default_factory=dict)
+    """event_key → list of plugin_ids whose contribution is missing for that
+    event_key. Compared against the snapshot of expected plugin contributions
+    passed in. Empty when no plugin snapshot provided OR no drift detected."""
 
 
 def _is_argus_command(command: str, argus_project_dir: Path) -> bool:
@@ -84,6 +93,41 @@ def _is_argus_command(command: str, argus_project_dir: Path) -> bool:
     `${argus_project_dir}/hooks/argus-`."""
     prefix = str(argus_project_dir / "hooks" / "argus-")
     return command.startswith(prefix)
+
+
+def _is_plugin_command(
+    command: str,
+    argus_project_dir: Path,
+    plugin_id: str | None = None,
+) -> bool:
+    """Per memo §2(d): plugin script paths conform to
+    `${argus_project_dir}/hooks/argus-${plugin_id}-${script_label}.sh`.
+
+    Returns True iff the command path matches the plugin sub-namespace.
+    If plugin_id is None, matches ANY plugin (i.e., command starts with
+    `${argus_project_dir}/hooks/argus-` AND contains another `-` after the
+    plugin_id segment, distinguishing from canonical argus-pre-tool-use.sh
+    etc. which have known suffixes).
+
+    Strict implementation note: detect plugin commands by EXCLUSION against
+    the canonical 6-script set rather than positive `argus-<id>-` matching
+    (more robust against plugin_id strings that overlap canonical labels).
+    """
+    prefix = str(argus_project_dir / "hooks" / "argus-")
+    if not command.startswith(prefix):
+        return False
+    # Subtract canonical Argus scripts (the 6 in ARGUS_HOOK_EVENT_KEYS map)
+    canonical_paths = {
+        str(argus_project_dir / "hooks" / fname)
+        for fname in _SCRIPT_FILENAME_BY_EVENT_KEY.values()
+    }
+    if command in canonical_paths:
+        return False
+    if plugin_id is not None:
+        # Targeted match: must start with `argus-<plugin_id>-`
+        targeted_prefix = str(argus_project_dir / "hooks" / f"argus-{plugin_id}-")
+        return command.startswith(targeted_prefix)
+    return True
 
 
 def _group_has_argus_command(group: dict[str, Any], argus_project_dir: Path) -> bool:
@@ -94,6 +138,18 @@ def _group_has_argus_command(group: dict[str, Any], argus_project_dir: Path) -> 
         return False
     return any(
         isinstance(h, dict) and _is_argus_command(h.get("command", ""), argus_project_dir)
+        for h in hooks
+    )
+
+
+def _group_has_plugin_command(group: dict[str, Any], argus_project_dir: Path) -> bool:
+    """True iff the matcher group contains at least one hook command matching
+    a plugin sub-namespace path (via _is_plugin_command with plugin_id=None)."""
+    hooks = group.get("hooks", [])
+    if not isinstance(hooks, list):
+        return False
+    return any(
+        isinstance(h, dict) and _is_plugin_command(h.get("command", ""), argus_project_dir)
         for h in hooks
     )
 
@@ -146,11 +202,35 @@ def _atomic_write_json(settings_path: Path, data: dict[str, Any]) -> None:
     os.replace(tmp_path, settings_path)
 
 
-def inject_hooks(settings_path: Path, argus_project_dir: Path) -> InjectResult:
+def inject_hooks(
+    settings_path: Path,
+    argus_project_dir: Path,
+    *,
+    plugin_entries_by_event_key: dict[str, list[HookContributionEntry]] | None = None,
+) -> InjectResult:
     """Read settings.json (or treat as empty), merge in Argus matcher groups
     for all 6 event keys, atomic-write back. User-defined matcher groups are
     preserved verbatim; pre-existing Argus matcher groups (identified by
     command path prefix) are REPLACED with fresh canonical entries.
+
+    If `plugin_entries_by_event_key` is provided (Phase F integration), plugin
+    matcher groups are interleaved per joint memo §2(c):
+
+        hooks_section[event_key] = (
+            user_groups
+            + plugin_groups_sorted_by_priority_then_plugin_id
+            + [canonical_argus_matcher_group]
+        )
+
+    plugin_entries_by_event_key is keyed by event_key (one of
+    ARGUS_HOOK_EVENT_KEYS); the value is a list of HookContributionEntry
+    ALREADY SORTED ascending by (priority, plugin_id) by F's aggregator
+    (per memo §2(e) — consumer trusts input order; do NOT re-sort).
+
+    Pre-existing plugin matcher groups in the file (identified via
+    _is_plugin_command path-prefix check) are REPLACED by the new entries.
+    User-defined matcher groups (NOT matching _is_argus_command OR
+    _is_plugin_command) are preserved verbatim.
 
     Returns InjectResult summarizing changes."""
     data = _read_settings_or_empty(settings_path)
@@ -172,19 +252,36 @@ def inject_hooks(settings_path: Path, argus_project_dir: Path) -> InjectResult:
                 f"{settings_path}: hooks[{event_key!r}] must be a JSON array"
             )
 
+        # Partition into 3 buckets: argus canonical / plugin-contributed / user-defined
         argus_groups = [
             g for g in groups
             if isinstance(g, dict) and _group_has_argus_command(g, argus_project_dir)
         ]
         user_groups = [
             g for g in groups
-            if not (isinstance(g, dict) and _group_has_argus_command(g, argus_project_dir))
+            if not (isinstance(g, dict) and (
+                _group_has_argus_command(g, argus_project_dir)
+                or _group_has_plugin_command(g, argus_project_dir)
+            ))
         ]
 
         was_present = len(argus_groups) > 0
-        hooks_section[event_key] = user_groups + [
-            _argus_matcher_group_for(event_key, argus_project_dir)
-        ]
+
+        # Build new plugin groups from incoming entries (already sorted by F)
+        new_plugin_groups: list[dict[str, Any]] = []
+        if plugin_entries_by_event_key is not None:
+            for entry in plugin_entries_by_event_key.get(event_key, []):
+                new_plugin_groups.append({
+                    "matcher": entry["matcher"],
+                    "hooks": list(entry["hooks"]),  # defensive copy
+                })
+
+        # Final layout per memo §2(c): [user-groups, plugin-groups, canonical-Argus-group]
+        hooks_section[event_key] = (
+            user_groups
+            + new_plugin_groups
+            + [_argus_matcher_group_for(event_key, argus_project_dir)]
+        )
 
         if was_present:
             refreshed_event_keys.append(event_key)
@@ -206,6 +303,9 @@ def inject_hooks(settings_path: Path, argus_project_dir: Path) -> InjectResult:
 def remove_hooks(settings_path: Path, argus_project_dir: Path) -> RemovalResult:
     """Remove all Argus matcher groups from settings.json. User-defined groups
     are preserved. Empty hooks keys are cleaned up after removal.
+
+    Also removes plugin-contributed matcher groups (identified by
+    _group_has_plugin_command). User-defined groups are always preserved.
 
     Returns RemovalResult summarising what was removed."""
     data = _read_settings_or_empty(settings_path)
@@ -231,7 +331,10 @@ def remove_hooks(settings_path: Path, argus_project_dir: Path) -> RemovalResult:
 
         user_groups = [
             g for g in groups
-            if not (isinstance(g, dict) and _group_has_argus_command(g, argus_project_dir))
+            if not (isinstance(g, dict) and (
+                _group_has_argus_command(g, argus_project_dir)
+                or _group_has_plugin_command(g, argus_project_dir)
+            ))
         ]
 
         if len(user_groups) < len(groups):
@@ -255,11 +358,24 @@ def remove_hooks(settings_path: Path, argus_project_dir: Path) -> RemovalResult:
     )
 
 
-def scan_for_drift(settings_path: Path, argus_project_dir: Path) -> DriftReport:
+def scan_for_drift(
+    settings_path: Path,
+    argus_project_dir: Path,
+    *,
+    plugin_snapshot: dict[str, list[HookContributionEntry]] | None = None,
+) -> DriftReport:
     """Check settings.json for missing Argus matcher groups. Returns a
     DriftReport listing event keys whose Argus group is absent.
 
-    Non-dict hooks section is treated as fully drifted (all 6 keys missing)."""
+    Non-dict hooks section is treated as fully drifted (all 6 keys missing).
+
+    If plugin_snapshot is provided, scan also detects MISSING plugin groups
+    per the snapshot expectation. For each event_key in plugin_snapshot, for
+    each HookContributionEntry's plugin_id: verify that at least one matcher
+    group in settings.json has a hook command matching the plugin's expected
+    sub-namespace prefix (per _is_plugin_command with plugin_id targeted).
+    Missing plugin contributions accumulate in DriftReport.missing_plugin_groups.
+    """
     data = _read_settings_or_empty(settings_path)
 
     raw_hooks = data.get("hooks", {})
@@ -280,7 +396,105 @@ def scan_for_drift(settings_path: Path, argus_project_dir: Path) -> DriftReport:
         if not has_argus:
             missing_matcher_groups.append(event_key)
 
+    missing_plugin_groups: dict[str, list[str]] = {}
+    if plugin_snapshot is not None:
+        for event_key, expected_entries in plugin_snapshot.items():
+            groups = hooks_section.get(event_key, [])
+            if not isinstance(groups, list):
+                missing_plugin_groups[event_key] = [e["plugin_id"] for e in expected_entries]
+                continue
+            missing_for_key: list[str] = []
+            for entry in expected_entries:
+                plugin_id = entry["plugin_id"]
+                present = any(
+                    isinstance(g, dict) and any(
+                        isinstance(h, dict)
+                        and _is_plugin_command(
+                            h.get("command", ""), argus_project_dir, plugin_id=plugin_id
+                        )
+                        for h in g.get("hooks", [])
+                    )
+                    for g in groups
+                )
+                if not present:
+                    missing_for_key.append(plugin_id)
+            if missing_for_key:
+                missing_plugin_groups[event_key] = missing_for_key
+
     return DriftReport(
         settings_path=settings_path,
         missing_matcher_groups=missing_matcher_groups,
+        missing_plugin_groups=missing_plugin_groups,
+    )
+
+
+class _PluginContributionConsumer:
+    """v1 consumer of F.4's HookContributionAggregator. Implements
+    HookContributionConsumer Protocol (argus._interfaces:984).
+
+    Maintains in-memory state of current plugin contributions per event_key
+    across all healthy plugins. On each on_contributions_updated() call,
+    replaces state for that event_key and calls inject_hooks for the full
+    merged write.
+
+    Single-task asyncio discipline: state mutation + inject_hooks call are
+    atomic from asyncio's perspective (inject_hooks is synchronous; no await
+    between mutation and call). No lock needed.
+
+    v2 optimization opportunity (per memo §2(g) CONCUR notes): debounce
+    multiple emits within ~100ms window into single inject_hooks call.
+    v1 ships per-emit; correct + idempotent + wasteful in multi-key plugin
+    transitions; acceptable since transitions are rare.
+    """
+
+    def __init__(
+        self,
+        *,
+        settings_path: Path,
+        argus_project_dir: Path,
+    ) -> None:
+        self._settings_path = settings_path
+        self._argus_project_dir = argus_project_dir
+        self._state: dict[str, list[HookContributionEntry]] = {}
+
+    async def on_contributions_updated(
+        self,
+        plugin_id: str,
+        event_key: HookSemantic,
+        entries: list[HookContributionEntry],
+    ) -> None:
+        """Per Protocol: entries[] is the FULL sorted aggregate for event_key
+        across ALL currently-healthy plugins (NOT a delta). Replace prior
+        state for event_key and re-inject."""
+        self._state[event_key] = entries
+        # inject_hooks is synchronous; safe in asyncio context (fast local I/O)
+        inject_hooks(
+            self._settings_path,
+            self._argus_project_dir,
+            plugin_entries_by_event_key=dict(self._state),
+        )
+        _log.info(
+            "plugin contributions updated: plugin_id=%s event_key=%s entry_count=%d",
+            plugin_id, event_key, len(entries),
+        )
+
+    def get_state_snapshot(self) -> dict[str, list[HookContributionEntry]]:
+        """Return a copy of current state (event_key → entries). Used by
+        Drift-Detector via dependency injection to get current plugin
+        contributions for drift scan + re-injection."""
+        return dict(self._state)
+
+
+def start_plugin_contribution_consumer(
+    *,
+    settings_path: Path,
+    argus_project_dir: Path,
+) -> _PluginContributionConsumer:
+    """Factory: build a _PluginContributionConsumer. Caller (daemon lifespan)
+    holds the returned reference, registers it with F.4's
+    HookContributionAggregator via aggregator.register_consumer(consumer),
+    and passes consumer.get_state_snapshot to drift_detector's constructor."""
+    return _PluginContributionConsumer(
+        settings_path=settings_path,
+        argus_project_dir=argus_project_dir,
     )

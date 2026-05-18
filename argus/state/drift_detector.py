@@ -10,10 +10,11 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from collections.abc import Callable
 from datetime import datetime, timezone
 from pathlib import Path
 
-from argus._interfaces import Database, HooksDriftedEvent
+from argus._interfaces import Database, HookContributionEntry, HooksDriftedEvent
 from argus.hooks.injector import inject_hooks, scan_for_drift
 
 log = logging.getLogger(__name__)
@@ -40,6 +41,13 @@ class DriftDetector:
                      (caller resolves; e.g., $HOME/.claude/settings.json)
       argus_project_dir: Path — argus install root (where hooks/argus-*.sh lives)
       scan_interval_s: float = 60.0 — seconds between scans (v1 default)
+      plugin_snapshot_provider: optional zero-arg callable returning the current
+                                plugin contributions snapshot per event_key.
+                                Provided by daemon lifespan as
+                                consumer.get_state_snapshot where consumer is the
+                                _PluginContributionConsumer instance registered with
+                                F.4's HookContributionAggregator. If None, drift
+                                detector is plugin-unaware (v1 backward-compat default).
     """
 
     def __init__(
@@ -49,11 +57,15 @@ class DriftDetector:
         settings_path: Path,
         argus_project_dir: Path,
         scan_interval_s: float = 60.0,
+        plugin_snapshot_provider: (
+            Callable[[], dict[str, list[HookContributionEntry]]] | None
+        ) = None,
     ) -> None:
         self._db = db
         self._settings_path = settings_path
         self._argus_project_dir = argus_project_dir
         self._scan_interval_s = scan_interval_s
+        self._plugin_snapshot_provider = plugin_snapshot_provider
         self._stopped = False
         self._task: asyncio.Task[None] | None = None
 
@@ -84,11 +96,35 @@ class DriftDetector:
             await asyncio.sleep(self._scan_interval_s)
 
     async def _scan_once(self) -> None:
-        report = scan_for_drift(self._settings_path, self._argus_project_dir)
-        if not report.missing_matcher_groups:
+        plugin_snapshot: dict[str, list[HookContributionEntry]] | None = None
+        if self._plugin_snapshot_provider is not None:
+            plugin_snapshot = self._plugin_snapshot_provider()
+
+        report = scan_for_drift(
+            self._settings_path,
+            self._argus_project_dir,
+            plugin_snapshot=plugin_snapshot,
+        )
+
+        canonical_drift = bool(report.missing_matcher_groups)
+        plugin_drift = bool(report.missing_plugin_groups)
+        if not (canonical_drift or plugin_drift):
             return
 
-        inject_hooks(self._settings_path, self._argus_project_dir)
+        inject_hooks(
+            self._settings_path,
+            self._argus_project_dir,
+            plugin_entries_by_event_key=plugin_snapshot,
+        )
+
+        if plugin_drift:
+            log.warning(
+                "plugin hook groups drifted + re-injected; missing plugins per event: %s",
+                report.missing_plugin_groups,
+            )
+
+        if not canonical_drift:
+            return
 
         now = datetime.now(timezone.utc)
         event = HooksDriftedEvent(
@@ -131,18 +167,27 @@ async def start_drift_detector(
     settings_path: Path,
     argus_project_dir: Path,
     scan_interval_s: float = 60.0,
+    plugin_snapshot_provider: Callable[[], dict[str, list[HookContributionEntry]]] | None = None,
 ) -> DriftDetector:
     """Factory: build + start a DriftDetector. Caller (server.py lifespan)
     holds the returned reference for stop() at shutdown.
 
     settings_path + argus_project_dir caller-resolved (server.py lifespan
     reads from env vars or defaults; outside this module's concern).
+
+    plugin_snapshot_provider (optional, default None): a zero-arg callable
+    returning the current plugin contributions snapshot per event_key.
+    Provided by daemon lifespan as `consumer.get_state_snapshot` where
+    consumer is the _PluginContributionConsumer instance registered with
+    F.4's HookContributionAggregator. If None, drift detector is plugin-
+    unaware (v1 backward-compat default).
     """
     detector = DriftDetector(
         db=db,
         settings_path=settings_path,
         argus_project_dir=argus_project_dir,
         scan_interval_s=scan_interval_s,
+        plugin_snapshot_provider=plugin_snapshot_provider,
     )
     await detector.start()
     return detector
