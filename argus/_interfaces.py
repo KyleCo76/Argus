@@ -471,3 +471,555 @@ Use with `pydantic.TypeAdapter(StateEvent)` for deserialization from JSON
 payloads stored in `session_state_events.payload` (see migration
 0002_session_state.sql).
 """
+
+
+# ============================================================================
+# Phase F-owned section: plugin extension contracts (aggregator + events +
+# middleware + hook contributions + Phase E router-gate stub)
+# ============================================================================
+# Sealed: 2026-05-18 by tl-plugin-foundation (post-approval by pm-argus).
+# Locks the Phase F contract surface that implementation workers (F.2
+# aggregator / F.3 events+middleware / F.4 hook_contributions) consume.
+# Changes require tl-plugin-foundation coordination with pm-argus before
+# re-staging.
+#
+# Cross-phase notes:
+#   - HOOK_CONTRIBUTIONS_UPDATED is IN-PROCESS F→B (both modules live in the
+#     same daemon Starlette process); NOT a control-plane wire RPC.
+#     argus/plugin/control_plane_messages.py is sealed at Phase A.a2 and
+#     is NOT extended by Phase F.
+#   - HookContributionEntry shape is PROVISIONAL until joint design memo
+#     between tl-plugin-foundation + tl-sessions seals event_key enum, entries
+#     shape, merge semantics, Option B path-prefix discipline for plugin
+#     scripts, priority-sort responsibility, and injector.py API extension
+#     (memo path: comms/2026-05-18-tl-plugin-foundation-tl-sessions-hook-
+#     contributions-schema-memo.md). F.4 worker consumes the sealed memo
+#     output; F.1 lands the TypedDict skeleton.
+#   - RouterGate is a STUB contract for Phase E (Cross-Session Permissions),
+#     not yet built. F's aggregator threads every prefixed-tool dispatch
+#     through RouterGate.check(); the stub implementation returns True
+#     (open). CR-F item 10's permission-bypass CI test wires through the
+#     stub so when E lands the test exercises the real boundary.
+#
+# Sealed implementation invariants on every concrete implementation:
+#   - PluginAggregator is SDK-client-per-plugin via mcp.client.session.
+#     ClientSession (CEO-approved Phase 2→3 sealed decision) — NOT a shallow
+#     byte-router. Tools/resources discovered via list_tools / list_resources;
+#     prefixed name = `${plugin_name}_${tool_name}` matching CC's
+#     `mcp__<server>__<tool>` convention.
+#   - Plugins NEVER have ambient authority — every prefixed-tool dispatch
+#     calls RouterGate.check(caller_context, prefixed_tool_name) BEFORE
+#     forwarding through the client session.
+#   - Plugin disappearance (lifecycle transition out of `healthy`) removes
+#     prefixed tools/resources within one health-check cycle; pending calls
+#     return PLUGIN_UNAVAILABLE.
+#   - Stdio multiplexing safety (drain stderr, PYTHONUNBUFFERED=1, SDK
+#     stdio_client) per Phase A <mandatory>.
+
+
+# ----------------------------------------------------------------------------
+# Plugin tool/resource name-prefixing convention (Category A)
+# ----------------------------------------------------------------------------
+
+
+PLUGIN_TOOL_NAME_PREFIX_SEP: Final[str] = "_"
+"""Separator between plugin name and tool name in the aggregator's re-export.
+
+A plugin's tool `foo` from manifest `[plugin].name = "workforce"` is re-exported
+on the daemon's primary MCP surface as `workforce_foo`. This matches CC's
+existing `mcp__<server>__<tool>` convention so the orchestration layer's
+mental model is consistent. The corresponding CC-side name (added by CC
+client SDK) would be `mcp__argus__workforce_foo` when Argus itself is the
+MCP server CC connects to.
+"""
+
+
+# ----------------------------------------------------------------------------
+# CallerContext — sealed-shape input to RouterGate.check()
+# ----------------------------------------------------------------------------
+
+
+class CallerContext(TypedDict):
+    """Sealed caller-context threaded through every plugin tool invocation.
+
+    The daemon constructs a CallerContext when it receives an MCP tool call
+    bound for a prefixed (`${plugin_name}_${tool_name}`) target. The
+    aggregator passes the CallerContext to RouterGate.check() BEFORE
+    forwarding through the plugin's stored ClientSession. On a True result,
+    the aggregator forwards the call with the verified context attached so
+    the plugin can (optionally) honor it for its own internal logic — but
+    the plugin cannot escalate.
+
+    Phase E (NOT yet built) owns enforcement: HMAC-signing the context at
+    issue time, verifying signature in RouterGate.check(), rejecting on
+    tamper. F.1 lands the shape; E's TL will refine signature fields when
+    E spawns.
+
+    Fields (all REQUIRED):
+      - caller_session_id: stable identifier for the CC session originating
+        the call (registry-bound; from argus/db/migrations/0001 sessions
+        table token_hash lookup at request time).
+      - caller_role: role enum at observation time ('ceo', 'pm', 'tl',
+        'specialist', 'worker', 'errand'); informational; E may apply
+        per-role permission policy.
+      - target_plugin_id: the `${plugin_name}` extracted from the prefixed
+        tool name being dispatched (parsed by the aggregator before the
+        check call).
+      - issued_at: Unix timestamp (seconds, float) when the daemon
+        constructed this context. E may enforce a TTL.
+      - hmac_signature: hex-encoded HMAC-SHA256 of (session_id || role ||
+        target_plugin_id || issued_at) keyed by the daemon's session
+        signing key. PHASE F STUB: aggregator passes the empty string;
+        RouterGate.check() ignores the field. PHASE E: aggregator computes,
+        RouterGate verifies.
+    """
+
+    caller_session_id: str
+    caller_role: str
+    target_plugin_id: str
+    issued_at: float
+    hmac_signature: str
+
+
+# ----------------------------------------------------------------------------
+# RouterGate Protocol (Phase E stub contract — sealed downstream input)
+# ----------------------------------------------------------------------------
+
+
+class RouterGate(Protocol):
+    """Permission gate at the aggregator's call-dispatch boundary.
+
+    F.1 lands this Protocol as the SEALED CONTRACT for Phase E (Cross-
+    Session Permissions). Phase E is NOT yet built; F's aggregator uses
+    a stub implementation that returns True for every check (open
+    permission model). When Phase E spawns, its TL implements this Protocol
+    in argus/permissions/router_gate.py with HMAC verification + per-role
+    policy + tamper rejection.
+
+    CR-F item 10 (permission-bypass CI test) verifies the stub call-path:
+    a stub plugin tool is dispatched; the test asserts RouterGate.check()
+    is invoked exactly once per prefixed dispatch with the correct
+    CallerContext fields. When E lands, the same test asserts denial on
+    tampered context.
+
+    Sealed invariants on every concrete implementation:
+      - check() is the SINGLE HOT PATH — every prefixed-tool invocation.
+        Implementations MUST be sync (no async I/O), constant-time on the
+        happy path, and side-effect-free (no logging on success — only on
+        denial, for audit).
+      - check() is called BEFORE the aggregator forwards through the
+        plugin's stored ClientSession. On False, the aggregator does NOT
+        forward; the caller receives a PERMISSION_DENIED error.
+      - check() is called with the EXACT CallerContext the daemon
+        constructed at request entry — implementations MUST NOT mutate the
+        context (forwarding-fidelity invariant; CR-F risk #3).
+    """
+
+    def check(
+        self,
+        caller_context: CallerContext,
+        prefixed_tool_name: str,
+    ) -> bool:
+        """Return True if the call should be forwarded; False to deny.
+
+        Args:
+          caller_context: sealed-shape per CallerContext TypedDict;
+            HMAC-signed by the daemon at request entry (Phase E enforces
+            signature; F stub ignores).
+          prefixed_tool_name: full prefixed name like `workforce_dispatch`
+            (the `${plugin_name}_${tool_name}` form). Implementations may
+            split on PLUGIN_TOOL_NAME_PREFIX_SEP for per-plugin or per-tool
+            policy.
+
+        Returns:
+          True to allow forwarding; False to deny (aggregator emits
+          PERMISSION_DENIED).
+        """
+        ...
+
+
+# ----------------------------------------------------------------------------
+# PluginAggregator Protocol (Category A — SDK-client-per-plugin)
+# ----------------------------------------------------------------------------
+
+
+class PluginAggregator(Protocol):
+    """SDK-client-per-plugin aggregator. Re-exports plugin MCP tools/resources
+    on the daemon's primary MCP surface.
+
+    Concrete: argus/plugin/aggregator.py (F.2 deliverable).
+
+    Sealed invariants:
+      - Opens `mcp.client.session.ClientSession` per healthy plugin via the
+        plugin's stdio (or socket per manifest). NOT a shallow byte-router
+        (CEO-approved Phase 2→3 sealed decision).
+      - On healthy transition: calls list_tools() + list_resources() on the
+        plugin's session; registers prefixed tools/resources on the
+        daemon's MCP surface.
+      - On transition out of healthy: removes prefixed tools/resources
+        within one health-check cycle; pending in-flight calls return
+        PLUGIN_UNAVAILABLE.
+      - Every dispatch call passes through RouterGate.check() BEFORE
+        forwarding through the stored ClientSession. On deny, returns
+        PERMISSION_DENIED without forwarding.
+      - Stdio multiplexing safety: relies on SDK `stdio_client`; drains
+        plugin stderr; sets PYTHONUNBUFFERED=1 in plugin env (already done
+        by argus._interfaces.PluginSpawnEnv at supervisor spawn time).
+    """
+
+    async def on_plugin_healthy(
+        self,
+        plugin_id: str,
+        client_session: Any,  # mcp.client.session.ClientSession; opaque, no SDK import here
+    ) -> None:
+        """Called by the state machine when a plugin transitions to healthy.
+
+        The aggregator stores the client_session, calls list_tools() and
+        list_resources(), and registers prefixed tools/resources on the
+        daemon's MCP surface. plugin_id is the manifest [plugin].name field.
+
+        client_session is typed Any here to avoid importing
+        mcp.client.session in this contract module — the concrete
+        aggregator imports the real type and shadows the annotation.
+        """
+        ...
+
+    async def on_plugin_unhealthy(
+        self,
+        plugin_id: str,
+    ) -> None:
+        """Called by the state machine when a plugin transitions OUT of
+        healthy (to draining / failed_backoff / disabled).
+
+        The aggregator removes the plugin's prefixed tools/resources from
+        the daemon's MCP surface within one health-check cycle. Pending
+        in-flight calls into this plugin's prefixed names complete with
+        PLUGIN_UNAVAILABLE (the aggregator's dispatch path checks the
+        stored session map on each call).
+        """
+        ...
+
+    async def dispatch_tool_call(
+        self,
+        prefixed_tool_name: str,
+        arguments: dict[str, Any],
+        caller_context: CallerContext,
+    ) -> dict[str, Any]:
+        """Dispatch an MCP tool call to the originating plugin via stored
+        ClientSession. Single hot path; RouterGate.check() enforced before
+        forwarding.
+
+        On RouterGate denial: returns a structured PERMISSION_DENIED error
+        envelope (shape per MCP SDK conventions); does NOT forward.
+
+        On plugin-unavailable (transition-out happened while call was in
+        flight): returns PLUGIN_UNAVAILABLE error envelope.
+
+        On plugin-side error: forwards the error envelope from the plugin's
+        ClientSession verbatim (no error transformation in v1).
+
+        prefixed_tool_name is the `${plugin_id}_${tool}` form; the
+        aggregator splits on PLUGIN_TOOL_NAME_PREFIX_SEP to identify the
+        target plugin.
+        """
+        ...
+
+
+# ----------------------------------------------------------------------------
+# EventBus Protocol (Category B — lifecycle event pub/sub)
+# ----------------------------------------------------------------------------
+
+
+class EventBus(Protocol):
+    """Lifecycle event pub/sub for plugins. Argus publishes events on the
+    control plane; plugins subscribe to topics they care about.
+
+    Concrete: argus/plugin/events.py (F.3 deliverable).
+
+    Wire protocol: SUBSCRIBE_EVENT (plugin → daemon, registers a topic),
+    EVENT_BROADCAST (daemon → plugin, fan-out). Wire-message schemas
+    already exist in argus/plugin/control_plane_messages.py as Phase A.a2
+    stubs; F.3 implements handlers in argus/plugin/control_plane.py.
+
+    Stateless from Argus's perspective — a plugin crash + restart needs to
+    re-subscribe (no replay buffer in v1).
+
+    Sealed invariants:
+      - subscribe() is idempotent on (plugin_id, event_topic).
+      - broadcast() fans out to ALL subscribers matching event_topic; ordering
+        across subscribers is unspecified (fan-out is concurrent).
+      - Slow subscribers do NOT stall siblings — fan-out is per-subscriber
+        with independent control-plane send buffers; backpressure on one
+        subscriber drops events for that subscriber (with WARN log), never
+        blocks others.
+      - Topic naming convention: dotted-lowercase strings matching the
+        existing state-event vocabulary where applicable (e.g.,
+        'session_started', 'session_stalled', 'state_diverged',
+        'primary_lost', 'errand_dispatched'). Plugins may subscribe to
+        topics they invent; the daemon does NOT validate topic names
+        against an enum.
+    """
+
+    def subscribe(
+        self,
+        plugin_id: str,
+        event_topic: str,
+    ) -> None:
+        """Register plugin_id as a subscriber for event_topic. Idempotent —
+        repeat calls do NOT duplicate subscriptions. The plugin must have an
+        open control-plane connection; broadcast() targets only currently-
+        connected subscribers."""
+        ...
+
+    def unsubscribe(
+        self,
+        plugin_id: str,
+        event_topic: str | None = None,
+    ) -> None:
+        """Remove plugin_id's subscriptions. If event_topic is None, removes
+        ALL subscriptions for the plugin (typically called on plugin
+        transition out of healthy). Idempotent on missing subscriptions."""
+        ...
+
+    async def broadcast(
+        self,
+        event_topic: str,
+        event_data: dict[str, Any],
+    ) -> None:
+        """Fan out an event to all current subscribers of event_topic.
+        Concurrent dispatch; per-subscriber backpressure on slow consumers
+        (drop with WARN, do NOT block fan-out). event_data is JSON-
+        serializable; the daemon adds the broadcast timestamp at send."""
+        ...
+
+
+# ----------------------------------------------------------------------------
+# MiddlewareChain Protocol (Category C — request/reply middleware)
+# ----------------------------------------------------------------------------
+
+
+class MiddlewareChain(Protocol):
+    """Plugin-registered middleware that intercepts MCP tool calls before/
+    after dispatch. Chain ordering: manifest `lifecycle.priority` (lower
+    runs earlier) then registration order (tie-breaker).
+
+    Concrete: argus/plugin/middleware.py (F.3 deliverable).
+
+    Wire protocol: MIDDLEWARE_REGISTER (plugin → daemon, declares middleware
+    with priority + capability_filters), MIDDLEWARE_INVOKE (daemon → plugin,
+    delivers request to a middleware position), MIDDLEWARE_REPLY (plugin →
+    daemon, returns result/error/short-circuit signal). Wire-message
+    schemas already exist in argus/plugin/control_plane_messages.py as
+    Phase A.a2 stubs; F.3 implements handlers.
+
+    Sealed invariants:
+      - Per-middleware INVOKE has its own independent timeout (default 2s);
+        a slow middleware blocks its OWN chain position but cannot stall
+        siblings or the chain as a whole — on timeout, the chain skips the
+        slow middleware with WARN log and continues.
+      - Middleware can observe (read request/response), mutate (modify
+        request before forward, modify response before return), or
+        short-circuit (return a response without forwarding through the
+        chain tail). Short-circuit is signaled by MIDDLEWARE_REPLY with a
+        `result` populated and `error=None`; the chain returns that result
+        immediately without invoking remaining middleware.
+      - capability_filters narrows which tool dispatches the middleware
+        sees — e.g., a middleware that only observes `workforce_*` tools
+        would register with filters `["workforce_*"]`. Empty filters list
+        = match all dispatches.
+    """
+
+    def register_middleware(
+        self,
+        plugin_id: str,
+        middleware_id: str,
+        priority: int,
+        capability_filters: list[str],
+    ) -> None:
+        """Register a middleware position in the chain. priority is the
+        manifest lifecycle.priority (0–100; 50 default; lower runs earlier);
+        registration order breaks priority ties. middleware_id is the
+        plugin's per-middleware identifier (plugins may register multiple
+        middleware positions). Idempotent on (plugin_id, middleware_id)."""
+        ...
+
+    def unregister_middleware(
+        self,
+        plugin_id: str,
+        middleware_id: str | None = None,
+    ) -> None:
+        """Remove a middleware. If middleware_id is None, removes ALL
+        middleware for the plugin (typically called on plugin transition
+        out of healthy). Idempotent on missing registrations."""
+        ...
+
+    async def invoke_chain(
+        self,
+        prefixed_tool_name: str,
+        request_ctx: dict[str, Any],
+    ) -> dict[str, Any]:
+        """Walk the registered chain for a given tool dispatch. Returns the
+        final response after all matching middleware have run (or the
+        short-circuit response if any middleware short-circuited). Per-
+        middleware INVOKE has independent timeout; chain continues past
+        timeouts."""
+        ...
+
+
+# ----------------------------------------------------------------------------
+# HookContributionEntry — PROVISIONAL shape (joint memo seals before F.4)
+# ----------------------------------------------------------------------------
+
+
+class HookContributionEntry(TypedDict, total=False):
+    """Single hook-contribution entry produced by F's hook_contributions.py
+    aggregator and consumed by B's Hook-Injector (or a wrapper around it).
+
+    PROVISIONAL SHAPE — sealed by joint design memo
+    `comms/2026-05-18-tl-plugin-foundation-tl-sessions-hook-contributions-
+    schema-memo.md` BEFORE F.4 (argus/plugin/hook_contributions.py) worker
+    dispatch. F.4 worker MUST update this TypedDict if memo seals
+    additional fields.
+
+    Open joint-memo questions (DO NOT RESOLVE IN F.1):
+      (a) event_key enum scope — the 6 sealed CC keys only, or broader?
+      (b) entries shape — full matcher groups {matcher, hooks[]} or flat
+          hook-commands with implicit matcher=""?
+      (c) merge semantics — additive separate matcher groups vs merged
+          into canonical Argus group vs sorted-replacement?
+      (d) Option B path-prefix discipline for plugin scripts (CR-F risk
+          #2 recommends ${plugin_name} sub-namespacing).
+      (e) priority-sort responsibility — F sorts via lifecycle.priority
+          before RPC, or B sorts on receive?
+      (f) injector.py API extension shape — new param vs new function.
+
+    Fields below are the HIGH-CONFIDENCE subset that the memo is unlikely
+    to remove (only extend):
+
+    Fields (currently total=False; memo may promote to required):
+      - plugin_id: source plugin's manifest [plugin].name.
+      - priority: source plugin's manifest [lifecycle].priority (0–100;
+        used as sort key; lower runs earlier in the merged settings.json
+        matcher group ordering).
+      - command: absolute filesystem path to the plugin-provided shell
+        script that CC will invoke on the hook event. Must conform to
+        Option B path-prefix discipline (final discipline sealed by memo).
+      - matcher: CC matcher string (typically "" = match all tools; future
+        memos may extend with tool-name patterns).
+    """
+
+    plugin_id: str
+    priority: int
+    command: str
+    matcher: str
+
+
+# ----------------------------------------------------------------------------
+# HookContributionAggregator Protocol (Category F — manifest aggregation)
+# ----------------------------------------------------------------------------
+
+
+class HookContributionAggregator(Protocol):
+    """Collects hook_contributions from manifest across all healthy plugins;
+    sorts by lifecycle.priority; emits HOOK_CONTRIBUTIONS_UPDATED to B's
+    Hook-Injector consumer in-process.
+
+    Concrete: argus/plugin/hook_contributions.py (F.4 deliverable; gated on
+    joint memo seal).
+
+    Sealed invariants:
+      - In-process emit only (NOT a control-plane wire RPC); the consumer
+        is the daemon-local HookContributionConsumer. F.4 worker wires F's
+        aggregator to B's injector.py via a small adapter (function or
+        thin wrapper class implementing HookContributionConsumer) — exact
+        shape sealed by joint memo.
+      - Recompute happens on:
+          (1) plugin transition INTO healthy (new contributions land)
+          (2) plugin transition OUT of healthy (contributions removed)
+          (3) hot-reload manifest change (F.5 / out-of-scope for v1)
+      - For each event_key, the aggregator builds a sorted list of
+        HookContributionEntry, sorted by (priority, plugin_id) ascending
+        — priority is primary; plugin_id breaks ties deterministically.
+      - emit() is called PER event_key on change; consumer is responsible
+        for idempotent merge into settings.json (B's injector handles
+        atomic temp+rename).
+    """
+
+    def register_consumer(
+        self,
+        consumer: "HookContributionConsumer",
+    ) -> None:
+        """Register the in-process consumer (typically B's Hook-Injector
+        wrapper). Single-consumer model in v1; calling twice REPLACES the
+        previous consumer (no fan-out)."""
+        ...
+
+    async def on_plugin_healthy(
+        self,
+        plugin_id: str,
+        manifest_hook_contributions: list[HookContributionEntry],
+    ) -> None:
+        """Called by the state machine when a plugin transitions to
+        healthy. The aggregator stores the plugin's contributions, sorts
+        the aggregate per event_key, and emits HOOK_CONTRIBUTIONS_UPDATED
+        for every affected event_key.
+
+        manifest_hook_contributions is the list extracted from the
+        plugin's manifest HookContributionsCapability.details (exact
+        details shape sealed by joint memo)."""
+        ...
+
+    async def on_plugin_unhealthy(
+        self,
+        plugin_id: str,
+    ) -> None:
+        """Called by the state machine when a plugin transitions OUT of
+        healthy. The aggregator removes the plugin's contributions, re-sorts
+        the aggregate, and emits HOOK_CONTRIBUTIONS_UPDATED for every
+        affected event_key (entries[] may shrink to empty for some keys)."""
+        ...
+
+
+# ----------------------------------------------------------------------------
+# HookContributionConsumer Protocol (Category F downstream — B's surface)
+# ----------------------------------------------------------------------------
+
+
+class HookContributionConsumer(Protocol):
+    """Downstream consumer of HookContributionAggregator's emit. Implemented
+    by Phase B's Hook-Injector (or a wrapper around it; exact form sealed
+    by joint memo).
+
+    F's hook_contributions.py emits per-event_key updates; the consumer
+    merges into managed-session .claude/settings.json under Option B path
+    prefix. B's injector.py is the SOLE WRITER of settings.json matcher
+    groups — F NEVER writes settings.json directly (inviolable #7).
+
+    Sealed invariants:
+      - on_contributions_updated() is called PER event_key on change; the
+        consumer is responsible for the merge transaction (atomic
+        temp+rename via injector.py's _atomic_write_json).
+      - entries[] is sorted by the aggregator (priority asc, plugin_id
+        tie-breaker); consumer applies in that order.
+      - Empty entries[] means "no plugin contributions for this event_key"
+        — the consumer should clean up plugin matcher groups for this key
+        while preserving Argus canonical + user groups.
+    """
+
+    async def on_contributions_updated(
+        self,
+        plugin_id: str,
+        event_key: HookSemantic,
+        entries: list[HookContributionEntry],
+    ) -> None:
+        """Called by F's HookContributionAggregator when aggregate
+        contributions for an event_key change.
+
+        plugin_id identifies the plugin whose transition triggered the
+        recompute (informational; the consumer may audit-log the trigger
+        source). event_key is one of the 6 sealed CC hook event keys
+        (HookSemantic Literal). entries[] is the full sorted aggregate
+        for event_key across ALL currently-healthy plugins, not a delta —
+        the consumer replaces its prior plugin-contributions state for
+        this event_key with the new entries[]."""
+        ...
