@@ -4,10 +4,10 @@
 Single-invocation (NOT pytest) per Strategy 1 doctrine; mirrors
 verify_phase_c.py + verify_phase_f.py at project root.
 
-11-cell (caller, target, op-type) matrix covering:
+12-cell (caller, target, op-type) matrix covering:
   1. HMAC sign/verify roundtrip
   2. HMAC verify failure path through RouterGate.check() + audit row
-  3. OP_RULE_REGISTRY coverage (all 16 entries)
+  3. OP_RULE_REGISTRY coverage (all 17 entries)
   4. Cycle injection — walk_ancestors truncates + warns
   5. MAX_DEPTH bound — chain >10 truncates + warns
   6. resolve_relationship for all 5 Relationship outcomes
@@ -16,6 +16,7 @@ verify_phase_c.py + verify_phase_f.py at project root.
   9. UNKNOWN_OP default-deny
  10. Migration 0005 applied (PRAGMA table_info asserts parent_agent_id column)
  11. URI→op-name translation (inbox handler calls check() with mcp_resource_sessions_read)
+ 12. dispatch_errand registry + gate semantics (errand CREATE op; errand_rule self-dispatch)
 
 Run: python verify_phase_e.py
 Exits 0 on all-pass, 1 on any failure.
@@ -268,6 +269,7 @@ def test_op_rule_registry_coverage() -> None:
         "kill_errand": (_req(is_direct_parent=True), _req("ancestor")),
         "compact_errand": (_req(is_primary=True), _req("peer")),
         "tail_errand_output": (_req("self"), _req("unrelated")),
+        "dispatch_errand": (_req("self"), _req("ancestor")),
         # Admin ops: allow = primary; deny = ancestor
         "heartbeat": (_req(is_primary=True), _req("ancestor")),
         "yield_session__primary": (_req(is_primary=True), _req("ancestor")),
@@ -277,8 +279,8 @@ def test_op_rule_registry_coverage() -> None:
         "force_release_primary": (_req(break_glass=True), _req(is_primary=True)),
     }
 
-    assert len(OP_RULE_REGISTRY) == 16, (
-        f"OP_RULE_REGISTRY has {len(OP_RULE_REGISTRY)} entries; expected 16"
+    assert len(OP_RULE_REGISTRY) == 17, (
+        f"OP_RULE_REGISTRY has {len(OP_RULE_REGISTRY)} entries; expected 17"
     )
     assert set(OP_RULE_REGISTRY.keys()) == set(test_cases.keys()), (
         "registry key mismatch"
@@ -295,7 +297,7 @@ def test_op_rule_registry_coverage() -> None:
     if failures:
         _fail(f"Cell 3: OP_RULE_REGISTRY coverage — {len(failures)} failures", "; ".join(failures))
     else:
-        _ok("Cell 3: OP_RULE_REGISTRY coverage — all 16 entries (allow+deny) correct")
+        _ok("Cell 3: OP_RULE_REGISTRY coverage — all 17 entries (allow+deny) correct")
 
 
 # ===========================================================================
@@ -665,6 +667,68 @@ def test_uri_to_op_name_translation() -> None:
 
 
 # ===========================================================================
+# Cell 12: dispatch_errand registry + gate semantics
+# ===========================================================================
+
+def test_dispatch_errand_registry() -> None:
+    from argus.permissions.rules import ResolvedRequest, errand_rule, lookup_op
+
+    ctx = _ctx(caller_session_id="test-pm-a", caller_role="pm", target_plugin_id="workforce")
+
+    # Sub-check a: registry entry shape
+    entry = lookup_op("dispatch_errand")
+    if entry is None:
+        _fail("Cell 12a: dispatch_errand missing from OP_RULE_REGISTRY")
+        return
+    predicate, sub_code, rule_class = entry
+    if predicate is not errand_rule:
+        _fail(
+            f"Cell 12a: dispatch_errand predicate is {predicate.__name__!r}, expected 'errand_rule'"
+        )
+        return
+    if sub_code != "ERRAND_REQUIRES_DIRECT_PARENT_OR_PRIMARY":
+        _fail(
+            f"Cell 12a: dispatch_errand sub_code is {sub_code!r},"
+            " expected 'ERRAND_REQUIRES_DIRECT_PARENT_OR_PRIMARY'"
+        )
+        return
+    if rule_class != "errand":
+        _fail(f"Cell 12a: dispatch_errand rule_class is {rule_class!r}, expected 'errand'")
+        return
+
+    # Sub-check b: non-primary self-dispatch allowed (W3 v1 target-self-default)
+    non_primary_self_req = ResolvedRequest(
+        caller_context=ctx,  # type: ignore[arg-type]
+        target_agent_id="test-pm-a",  # self per W3 v1 target-self-default
+        relationship="self",
+        is_primary=False,
+        is_direct_parent=False,
+        break_glass_token_present=False,
+    )
+    if not errand_rule(non_primary_self_req):
+        _fail(
+            "Cell 12b: errand_rule denied non-primary self-dispatch"
+            " — Phase H Workforce architecture broken"
+        )
+        return
+
+    # Sub-check c: primary dispatch allowed
+    primary_req = ResolvedRequest(
+        caller_context=ctx,  # type: ignore[arg-type]
+        target_agent_id="test-ceo",
+        relationship="unrelated",
+        is_primary=True,
+        is_direct_parent=False,
+        break_glass_token_present=False,
+    )
+    if not errand_rule(primary_req):
+        _fail("Cell 12c: errand_rule denied primary dispatch")
+        return
+
+    _ok("Cell 12: dispatch_errand registry + gate semantics — all checks passed")
+
+
+# ===========================================================================
 # main
 # ===========================================================================
 
@@ -765,6 +829,13 @@ def main() -> int:
             _fail(f"Cell 11: assertion error: {exc}")
         except Exception as exc:
             _fail(f"Cell 11: unexpected error: {exc}")
+
+        try:
+            test_dispatch_errand_registry()
+        except AssertionError as exc:
+            _fail(f"Cell 12: assertion error: {exc}")
+        except Exception as exc:
+            _fail(f"Cell 12: unexpected error: {exc}")
 
     total = _PASS + _FAIL
     print()

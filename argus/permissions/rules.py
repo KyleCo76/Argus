@@ -155,6 +155,18 @@ OP_RULE_REGISTRY: Final[
         "ERRAND_REQUIRES_DIRECT_PARENT_OR_PRIMARY",
         "errand",
     ),
+    # Errand CREATE op (Workforce-dispatched at plugins/workforce/dispatch.py:199;
+    # caller's session_id IS the parent of the errand-to-be-dispatched per
+    # dispatch.py:212-227 — parent_agent_id INFERRED from caller's
+    # X-Argus-Agent-Id header, NEVER a tool argument). W3 target-self-default
+    # (router_gate.py:316-334) means relationship='self' at gate-check time;
+    # errand_rule allows self per rules.py:106 → any caller can dispatch own
+    # errand. Primary also allowed per errand_rule line 106.
+    "dispatch_errand": (
+        errand_rule,
+        "ERRAND_REQUIRES_DIRECT_PARENT_OR_PRIMARY",
+        "errand",
+    ),
     # ── Admin ops ─────────────────────────────────────────────────────────
     "heartbeat": (admin_rule, "ADMIN_REQUIRES_PRIMARY", "admin"),
     "yield_session__primary": (admin_rule, "ADMIN_REQUIRES_PRIMARY", "admin"),
@@ -175,7 +187,13 @@ fallback in W3 (NOT in this module — registry-miss is W3's concern).
 yield_session disambiguation: "yield_session" maps to action_rule (the
 normal session-yield path, accessible to ancestors + primary). The admin
 primary-yield variant uses the key "yield_session__primary" (admin_rule,
-primary-only). W3 selects the key based on caller context at dispatch."""
+primary-only). W3 selects the key based on caller context at dispatch.
+
+dispatch_errand semantic: errand CREATE op (Workforce plugin); caller's
+session_id IS the parent of the errand-to-be-dispatched (parent_agent_id
+INFERRED from header per Kyle Note #3, NEVER tool arg). errand_rule
+allows under self-relationship branch (W3 target-self-default at v1) OR
+primary."""
 
 
 def lookup_op(op_name: str) -> tuple[RulePredicate, PermissionSubCode, RuleClass] | None:
