@@ -25,8 +25,3 @@ type = "events"
 [capabilities.details]
 subscribed = ["hermes.message_sent", "session_stalled", "session_closed"]
 published  = ["errand_dispatched", "errand_completed", "errand_failed", "errand_auto_closed"]
-
-[[capabilities]]
-type = "hook_contributions"
-[capabilities.details]
-user_prompt_submit_first_fire = "errand-instruction-injector"
