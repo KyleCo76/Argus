@@ -110,6 +110,7 @@ async def _async_main() -> None:
         _admin_socket_client = None
         _event_rebroadcaster = None
         _reconciliation_task = None
+        _sweeper_task = None
 
         # 1. Open SQLite database — first call applies all pending migrations
         #    from argus/db/migrations/ (core) and argus/plugin/migrations/ (a2).
@@ -195,6 +196,12 @@ async def _async_main() -> None:
             _argus_project_dir, _settings_path,
         )
 
+        # ESCALATION #2 (h-w6): plugins_dir default (/etc/argus/plugins.d) does not
+        # exist locally; workforce plugin is at plugins/workforce/argus-plugin.toml.
+        # ARGUS_PLUGINS_DIR env var override allows CI fixture to set a custom path.
+        _plugins_dir = Path(
+            os.environ.get("ARGUS_PLUGINS_DIR", str(_argus_project_dir / "plugins"))
+        )
         _state_machine = StateMachine(_db)
         _plugin_supervisor = PluginSupervisor(
             process_supervisor=_supervisor,  # type: ignore[arg-type]
@@ -204,6 +211,7 @@ async def _async_main() -> None:
             event_bus=_event_bus,
             middleware_chain=_middleware_chain,
             hook_aggregator=_hook_aggregator,
+            plugins_dir=_plugins_dir,
         )
         await _plugin_supervisor.discover_and_start_all()
         _log.info("Phase F plugin supervisor started (Phase A.a2 + F composition)")
@@ -346,6 +354,63 @@ async def _async_main() -> None:
         # §2c item 2 `if any background task` clause: verified no such task; nothing to
         # start or stop here.
 
+        # === Phase H Workforce plugin composition (W6 path-a wiring) ===
+        # Carve-out authorized per precedent: 53e8d19 (Phase F), 3fdb220 (Phase G),
+        # e45e6a4 (Phase D). Ordering: Phase G admin_socket_client BEFORE this block
+        # (Workforce depends on Hermes-consumer-healthy probe per manifest
+        # dependencies.required=["hermes"]). Phase E RouterGate ALREADY wired
+        # generically: PluginAggregatorImpl.dispatch_tool_call calls RouterGate.check()
+        # before every prefixed tool forward (aggregator.py:356); no per-plugin
+        # Workforce registration needed (§2.2 discovery: GENERIC). Lifecycle managed
+        # by _plugin_supervisor.discover_and_start_all() (§2.1 discovery:
+        # register_plugin/wait_for_healthy don't exist; _LifecycleChainHandler fires
+        # aggregator/hook_aggregator/event_bus callbacks on HEALTHY transition).
+
+        # (H-a) Dispatch module EventBus DI — dispatch.py set_event_bus() hook.
+        # Enables errand-event emission (errand_dispatched/errand_failed) to F.EventBus.
+        from plugins.workforce.dispatch import (
+            set_event_bus as _set_workforce_event_bus,  # noqa: PLC0415
+        )
+        _set_workforce_event_bus(_event_bus)
+        _log.info("Phase H workforce dispatch.set_event_bus wired")
+
+        # (H-b) EventBus topic subscriptions — corrected API vs brief §2.3.
+        # Actual API: event_bus.subscribe(plugin_id, event_topic) — no callback arg
+        # (events.py:101). Brief §2.3 shows wrong callback-based signature.
+        # signals.py (W3 deliverable) not yet landed; subscriptions registered now
+        # so workforce subprocess receives events via ControlPlaneServer post-W3.
+        # Unsubscribe is handled by _LifecycleChainHandler._make_on_exit on plugin exit.
+        _event_bus.subscribe("workforce", "session_stalled")    # Signal A — brief §2.3
+        _event_bus.subscribe("workforce", "hermes.message_sent")  # Signal B — brief §2.3
+        _log.info(
+            "Phase H workforce event_bus subscriptions registered"
+            " (session_stalled, hermes.message_sent)"
+        )
+
+        # (H-c) Hook contribution registration — brief §2.5.
+        # ESCALATION #3: _LifecycleChainHandler._fire_phase_f_on_healthy() calls
+        # hook_aggregator.on_plugin_healthy("workforce", manifest_details) where
+        # manifest_details = {"user_prompt_submit_first_fire": "errand-instruction-
+        # injector"} — non-canonical key WARN-skipped → contributions replaced with
+        # empty. This explicit call registers correct contributions pre-HEALTHY;
+        # lifecycle chain will overwrite asynchronously when workforce registers.
+        # Escalated to tl-workforce for manifest format / lifecycle chain fix.
+        from plugins.workforce.instructions_injector import build_contributions  # noqa: PLC0415
+        _workforce_contributions = build_contributions(argus_project_dir=_argus_project_dir)
+        await _hook_aggregator.on_plugin_healthy("workforce", _workforce_contributions)
+        _log.info("Phase H workforce hook contributions registered (UserPromptSubmit)")
+
+        # (H-d) Retention DB schema init + hourly sweeper background task — brief §2.4.
+        # TODO(v1.6): _init_schema is W5-private; v1.6 should move to W5 lazy-init or
+        # W1 lifecycle entry; v1.5 expedient calls explicitly here per banked
+        # feedback_path_a_pm_authorized_direct_fix pattern (tl-workforce decision #4).
+        from plugins.workforce.retention import _init_schema, run_hourly_sweeper  # noqa: PLC0415
+        _init_schema()
+        _sweeper_task = asyncio.create_task(
+            run_hourly_sweeper(), name="workforce-hourly-sweeper"
+        )
+        _log.info("Phase H workforce retention sweeper task started")
+
         # 5. Signal systemd readiness. Fires AFTER uvicorn has bound the TCP
         #    socket (lifespan startup runs post-bind) and AFTER db + supervisor
         #    are fully initialized above. No-op outside systemd.
@@ -357,6 +422,13 @@ async def _async_main() -> None:
         finally:
             _log.info("Argus daemon shutting down")
             sd_notify("STOPPING=1")
+            # Phase H teardown — sweeper before plugin supervisor (reverse of startup).
+            if _sweeper_task is not None:
+                _sweeper_task.cancel()
+                try:
+                    await asyncio.wait_for(_sweeper_task, timeout=5.0)
+                except (asyncio.CancelledError, asyncio.TimeoutError):
+                    pass  # expected on shutdown; brief §2.4 sealed cancel pattern
             if _plugin_supervisor is not None:
                 await _plugin_supervisor.shutdown_all()
             if _drift_detector is not None:
@@ -367,7 +439,8 @@ async def _async_main() -> None:
                 await _reconciliation_task.stop()
             if _admin_socket_client is not None:
                 await _admin_socket_client.stop()
-            # event_rebroadcaster has no async stop; implicit-cleaned via admin_socket_client.stop
+            # event_rebroadcaster: no stop() — CEO §13 R5 sealed (v1.6 backlog memo §3 R5);
+            # admin_socket_client.stop() drains in-flight on_event callbacks.
             if _state_observer is not None:
                 await _state_observer.stop()
             if _supervisor is not None:
