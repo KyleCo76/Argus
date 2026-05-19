@@ -44,6 +44,7 @@ PermissionSubCode = Literal[
     "READ_NOT_PERMITTED",
     "ACTION_REQUIRES_ANCESTOR_OR_PRIMARY",
     "ERRAND_REQUIRES_DIRECT_PARENT_OR_PRIMARY",
+    "ERRAND_RECURSION_DENIED",
     "ADMIN_REQUIRES_PRIMARY",
     "BREAK_GLASS_REQUIRES_TOKEN",
 ]
@@ -102,7 +103,9 @@ def action_rule(req: ResolvedRequest) -> bool:
 
 def errand_rule(req: ResolvedRequest) -> bool:
     """Errand-targeted ops: direct parent OR primary. Siblings + grandparents
-    + peer-read all DENIED."""
+    + peer-read all DENIED. Errand callers denied (recursion guardrail; CR-H MA1)."""
+    if req.caller_context["caller_role"] == "errand":
+        return False
     return req.is_primary or req.is_direct_parent or req.relationship == "self"
 
 
@@ -160,11 +163,11 @@ OP_RULE_REGISTRY: Final[
     # dispatch.py:212-227 — parent_agent_id INFERRED from caller's
     # X-Argus-Agent-Id header, NEVER a tool argument). W3 target-self-default
     # (router_gate.py:316-334) means relationship='self' at gate-check time;
-    # errand_rule allows self per rules.py:106 → any caller can dispatch own
-    # errand. Primary also allowed per errand_rule line 106.
+    # errand_rule allows self → any non-errand caller can dispatch own errand.
+    # Errand callers denied via recursion guardrail in errand_rule (CR-H MA1).
     "dispatch_errand": (
         errand_rule,
-        "ERRAND_REQUIRES_DIRECT_PARENT_OR_PRIMARY",
+        "ERRAND_RECURSION_DENIED",
         "errand",
     ),
     # ── Admin ops ─────────────────────────────────────────────────────────

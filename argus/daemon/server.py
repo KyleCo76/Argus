@@ -111,6 +111,7 @@ async def _async_main() -> None:
         _event_rebroadcaster = None
         _reconciliation_task = None
         _sweeper_task = None
+        _workforce_signals = None
 
         # 1. Open SQLite database — first call applies all pending migrations
         #    from argus/db/migrations/ (core) and argus/plugin/migrations/ (a2).
@@ -377,8 +378,8 @@ async def _async_main() -> None:
         # (H-b) EventBus topic subscriptions — corrected API vs brief §2.3.
         # Actual API: event_bus.subscribe(plugin_id, event_topic) — no callback arg
         # (events.py:101). Brief §2.3 shows wrong callback-based signature.
-        # signals.py (W3 deliverable) not yet landed; subscriptions registered now
-        # so workforce subprocess receives events via ControlPlaneServer post-W3.
+        # WorkforceSignals (W3) instantiated at (H-e) below; subscriptions
+        # registered here per event_bus.subscribe() API sequence.
         # Unsubscribe is handled by _LifecycleChainHandler._make_on_exit on plugin exit.
         _event_bus.subscribe("workforce", "session_stalled")    # Signal A — brief §2.3
         _event_bus.subscribe("workforce", "hermes.message_sent")  # Signal B — brief §2.3
@@ -386,6 +387,13 @@ async def _async_main() -> None:
             "Phase H workforce event_bus subscriptions registered"
             " (session_stalled, hermes.message_sent)"
         )
+
+        # (H-e) WorkforceSignals instantiation — B1 fix (CEO §13 CR-H REVISE 2026-05-19).
+        # start() calls event_bus.register_plugin_callback so broadcast() delivers events.
+        from plugins.workforce.signals import create_workforce_signals  # noqa: PLC0415
+        _workforce_signals = create_workforce_signals(event_bus=_event_bus)
+        await _workforce_signals.start()
+        _log.info("Phase H WorkforceSignals started (Signal A + Signal B subscribers registered)")
 
         # (H-c) Hook contribution registration — brief §2.5.
         # ESCALATION #3: _LifecycleChainHandler._fire_phase_f_on_healthy() calls
@@ -441,6 +449,8 @@ async def _async_main() -> None:
                 await _admin_socket_client.stop()
             # event_rebroadcaster: no stop() — CEO §13 R5 sealed (v1.6 backlog memo §3 R5);
             # admin_socket_client.stop() drains in-flight on_event callbacks.
+            if _workforce_signals is not None:
+                await _workforce_signals.stop()
             if _state_observer is not None:
                 await _state_observer.stop()
             if _supervisor is not None:

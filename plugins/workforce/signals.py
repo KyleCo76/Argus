@@ -170,11 +170,15 @@ def _atomic_claim(errand_id: str, completed_at: int, signal_used: str) -> bool:
 def _close_session_v15(errand_id: str) -> bool:
     """v1.5 direct tmux close. Phase D close_session RPC not yet built.
 
-    Naming convention: errand tmux window = claude:<errand_id>.
+    Target: <parent_id>-errands:<errand_id[:8]> per dispatch.py _get_pane_target().
     TODO: Phase D — replace with close_session RPC when Phase D ships.
     Belt-and-suspenders kill -9 per banked feedback_hermes_kill_agent_op_gap.
     """
-    target = f"claude:{errand_id}"
+    errand = get_errand(errand_id)
+    if errand is None:
+        _log.warning("close_session_v15: errand %r not in registry; cannot close", errand_id)
+        return False
+    target = f"{errand['parent_id']}-errands:{errand_id[:8]}"
 
     pane_pid: str | None = None
     try:
