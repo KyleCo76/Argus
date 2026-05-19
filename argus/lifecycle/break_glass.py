@@ -24,6 +24,7 @@ from __future__ import annotations
 import ctypes
 import hashlib
 import hmac
+import json
 import logging
 import os
 import secrets
@@ -206,6 +207,10 @@ async def rotate_break_glass(by_agent_id: str) -> tuple[int, bytes]:
 
     await db.execute("BEGIN IMMEDIATE")
     try:
+        prev_row = await db.fetch_one(
+            "SELECT id FROM break_glass_tokens WHERE rotated_out_at IS NULL LIMIT 1"
+        )
+        prev_token_id: int | None = int(prev_row[0]) if prev_row is not None else None
         await db.execute(
             "UPDATE break_glass_tokens SET rotated_out_at = ?"
             " WHERE rotated_out_at IS NULL",
@@ -226,6 +231,25 @@ async def rotate_break_glass(by_agent_id: str) -> tuple[int, bytes]:
         )
         row = await db.fetch_one("SELECT last_insert_rowid()")
         new_row_id = int(row[0])  # type: ignore[index]
+        await db.execute(
+            "INSERT INTO audit_log"
+            " (ts, source, agent_id, plugin_id, event_type, details)"
+            " VALUES (?, 'core', ?, NULL, ?, ?)",
+            (
+                now,
+                by_agent_id,
+                "break_glass_rotated",
+                json.dumps(
+                    {
+                        "by_agent_id": by_agent_id,
+                        "new_token_id": new_row_id,
+                        "prev_token_id": prev_token_id,
+                        "rotation_ts": now,
+                    },
+                    sort_keys=True,
+                ),
+            ),
+        )
         await db.execute("COMMIT")
     except BaseException:
         try:
