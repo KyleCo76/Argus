@@ -45,6 +45,9 @@ def main(argv: list[str] | None = None) -> int:
         sc.register(subparsers)
 
     args = parser.parse_args(argv)
+    from argus.daemon.server import _resolve_db_path  # noqa: PLC0415
+    from argus.lifecycle import break_glass as _break_glass  # noqa: PLC0415
+    _break_glass.configure(str(_resolve_db_path()))
     sc = subcommands[args.subcommand]
     coro: Coroutine[Any, Any, int] = sc.run(args)  # type: ignore[assignment]
     return asyncio.run(coro)

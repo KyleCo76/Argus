@@ -10,6 +10,7 @@ interface is not supported and would violate the daemon's security boundary.
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import json
 import re
 import time
@@ -38,6 +39,14 @@ from argus.plugin.aggregator import PluginAggregatorImpl, _unprefix_resource_uri
 
 # session_id -> last-seen env_hash; used to detect session_env_changed events
 _prev_env_hash: dict[str, str] = {}
+
+# Phase D: authenticated agent_id for the current SSE connection. Set in
+# handle_sse from request.state.argus_agent_id (resolved by XArgusTokenAuthMiddleware).
+# Accessible in _call_tool handlers via contextvars — SSE is one long-lived
+# connection, so the contextvar flows through all tool calls for that connection.
+_caller_agent_id_var: contextvars.ContextVar[str] = contextvars.ContextVar(
+    "argus_caller_agent_id", default="<unknown>"
+)
 
 
 def _extract_token(request: Request) -> str | None:
@@ -139,6 +148,65 @@ async def create_mcp_server(
                     "required": ["cmd_id"],
                 },
             ),
+            # Phase D lifecycle tools
+            mcp_types.Tool(
+                name="close_session",
+                description=(
+                    "Close a session by agent_id. graceful=True issues /exit +"
+                    " waits up to grace_seconds; force=True or timeout escalates"
+                    " to process-group kill."
+                ),
+                inputSchema={
+                    "type": "object",
+                    "properties": {
+                        "agent_id": {"type": "string"},
+                        "graceful": {"type": "boolean", "default": True},
+                        "grace_seconds": {"type": "integer", "default": 10},
+                    },
+                    "required": ["agent_id"],
+                },
+            ),
+            mcp_types.Tool(
+                name="interrupt_session",
+                description=(
+                    "Send Ctrl+C to the CC pane of agent_id."
+                    " Phase C contract: routes to CC pane only, NEVER exec pane."
+                ),
+                inputSchema={
+                    "type": "object",
+                    "properties": {"agent_id": {"type": "string"}},
+                    "required": ["agent_id"],
+                },
+            ),
+            mcp_types.Tool(
+                name="compact_session",
+                description=(
+                    "Send /compact send-keys to agent_id's CC pane with"
+                    " #SEND-KEYS <window-name> tag invariant"
+                    " (CR-D item 3; Sentinel coexistence)."
+                ),
+                inputSchema={
+                    "type": "object",
+                    "properties": {"agent_id": {"type": "string"}},
+                    "required": ["agent_id"],
+                },
+            ),
+            mcp_types.Tool(
+                name="yield_session",
+                description=(
+                    "Primary-auth voluntary yield: transfers primary_lock from"
+                    " caller to to_agent_id. Caller MUST be current primary"
+                    " (auth derived from request X-Argus-Token)."
+                ),
+                inputSchema={
+                    "type": "object",
+                    "properties": {
+                        "from_agent_id": {"type": "string"},
+                        "to_agent_id": {"type": "string"},
+                    },
+                    "required": ["from_agent_id", "to_agent_id"],
+                },
+            ),
         ]
         # Phase F: include plugin-contributed prefixed tools
         if aggregator is not None:
@@ -217,6 +285,103 @@ async def create_mcp_server(
             lines: int = int(args.get("lines", 500))
             tail = exec_output.tail_command(cmd_id, lines=lines)
             return {"cmd_id": cmd_id, "content": tail, "lines_requested": lines}
+
+        # Phase D lifecycle tool dispatch
+        if name == "close_session":
+            from argus.lifecycle.close import AsyncAuditWriter, close_session  # noqa: PLC0415
+            _db = await get_db()
+            try:
+                result = await close_session(
+                    args["agent_id"],
+                    graceful=bool(args.get("graceful", True)),
+                    grace_seconds=int(args.get("grace_seconds", 10)),
+                    audit_writer=AsyncAuditWriter(_db),
+                )
+                return {
+                    "ok": True,
+                    "agent_id": result.agent_id,
+                    "mode": result.mode,
+                    "exit_path": result.exit_path,
+                    "close_ts": result.close_ts,
+                }
+            except (ValueError, RuntimeError) as exc:
+                return {"ok": False, "error": str(exc)}
+
+        if name == "interrupt_session":
+            from argus.lifecycle.close import AsyncAuditWriter  # noqa: PLC0415
+            from argus.lifecycle.interrupt import interrupt_session  # noqa: PLC0415
+            _db = await get_db()
+            try:
+                result = await interrupt_session(
+                    args["agent_id"],
+                    audit_writer=AsyncAuditWriter(_db),
+                )
+                return {
+                    "ok": True,
+                    "agent_id": result.agent_id,
+                    "cc_pane": result.cc_pane,
+                    "interrupted_ts": result.interrupted_ts,
+                }
+            except (ValueError, RuntimeError) as exc:
+                return {"ok": False, "error": str(exc)}
+
+        if name == "compact_session":
+            from argus.lifecycle.close import AsyncAuditWriter  # noqa: PLC0415
+            from argus.lifecycle.compact import CompactTargetError, compact_session  # noqa: PLC0415
+            _db = await get_db()
+            try:
+                result = await compact_session(
+                    args["agent_id"],
+                    audit_writer=AsyncAuditWriter(_db),
+                )
+                return {
+                    "ok": True,
+                    "agent_id": result.agent_id,
+                    "window_name": result.window_name,
+                    "send_keys_tag": result.send_keys_tag,
+                    "compact_ts": result.compact_ts,
+                }
+            except CompactTargetError as exc:
+                return {"ok": False, "error": str(exc)}
+
+        if name == "yield_session":
+            # Auth: contextvar carries the agent_id resolved by XArgusTokenAuthMiddleware
+            # from the X-Argus-Token header at SSE connection time. Look up session UUID
+            # so yield_session can verify caller == primary_agent_id via sessions row.
+            from argus.lifecycle.close import AsyncAuditWriter  # noqa: PLC0415
+            from argus.lifecycle.yield_reclaim import (  # noqa: PLC0415
+                PrimaryAuthRequired,
+                yield_session,
+            )
+            _db = await get_db()
+            _caller_agent_id = _caller_agent_id_var.get()
+            _sess_row = await _db.fetch_one(
+                "SELECT id FROM sessions WHERE agent_id = ? AND status = 'active' LIMIT 1",
+                (_caller_agent_id,),
+            )
+            _caller_session_id = str(_sess_row[0]) if _sess_row is not None else "<unknown>"
+            _caller_ctx: CallerContext = {
+                "caller_session_id": _caller_session_id,
+                "caller_role": "unknown",
+                "target_plugin_id": "",
+                "issued_at": time.time(),
+                "hmac_signature": "",
+            }
+            try:
+                result = await yield_session(
+                    args["from_agent_id"],
+                    args["to_agent_id"],
+                    caller_context=_caller_ctx,
+                    audit_writer=AsyncAuditWriter(_db),
+                )
+                return {
+                    "ok": True,
+                    "from_agent_id": result.from_agent_id,
+                    "to_agent_id": result.to_agent_id,
+                    "yield_ts": result.yield_ts,
+                }
+            except PrimaryAuthRequired as exc:
+                return {"ok": False, "error": str(exc)}
 
         raise ValueError(f"Unknown tool: {name}")
 
@@ -341,12 +506,22 @@ async def create_mcp_server(
         raise ValueError(f"Unknown resource URI: {uri_str}")
 
     async def handle_sse(request: Request) -> Response:
-        async with sse.connect_sse(
-            request.scope, request.receive, request._send
-        ) as streams:
-            await mcp.run(
-                streams[0], streams[1], mcp.create_initialization_options()
-            )
+        # Phase D: bind the auth-resolved agent_id to a contextvar so _call_tool
+        # handlers can read it without direct request access. XArgusTokenAuthMiddleware
+        # sets request.state.argus_agent_id before handle_sse is invoked; all tool
+        # calls within this SSE connection inherit the same context snapshot.
+        _tok = _caller_agent_id_var.set(
+            getattr(request.state, "argus_agent_id", "<unknown>")
+        )
+        try:
+            async with sse.connect_sse(
+                request.scope, request.receive, request._send
+            ) as streams:
+                await mcp.run(
+                    streams[0], streams[1], mcp.create_initialization_options()
+                )
+        finally:
+            _caller_agent_id_var.reset(_tok)
         return Response()
 
     app = Starlette(

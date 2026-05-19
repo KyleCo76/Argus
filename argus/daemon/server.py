@@ -106,6 +106,7 @@ async def _async_main() -> None:
         _plugin_supervisor = None
         _audit_writer = None
         _parent_lookup_conn: sqlite3.Connection | None = None
+        _stalled_detector = None
 
         # 1. Open SQLite database — first call applies all pending migrations
         #    from argus/db/migrations/ (core) and argus/plugin/migrations/ (a2).
@@ -281,6 +282,38 @@ async def _async_main() -> None:
             "Phase E permissions wired (RouterGate + DenialAuditWriter + ParentIdLookup)"
         )
 
+        # === Phase D break-glass + stalled-detector composition ===
+        # (D-a) Configure argus.lifecycle.break_glass for sync verify_break_glass_token.
+        # Required by W2 contract: the synchronous verifier path (used by ctl/reclaim_session
+        # + future in-daemon callers) needs the module-level _db_path set before any call.
+        # See argus/lifecycle/break_glass.py:48-56 (configure docstring) + line 267
+        # (verify_break_glass_token sync impl; returns False if _db_path is None).
+        from argus.lifecycle import break_glass as _break_glass  # noqa: PLC0415
+        _break_glass.configure(str(db_path))
+        _log.info("Phase D break_glass.configure(db_path) applied")
+
+        # (D-b) StalledDetector — Phase D stalled-state machine (CR-D items 4, 5, 6).
+        # v1 wiring: pass _db only; hook_event_lookup / todo_mirror / autopsy_writer use
+        # their Noop defaults from argus.lifecycle.stalled. Real-impl wiring for the
+        # HookEventLookup + TodoMirror Protocols (over Phase B state-observer state) is
+        # a v1.6 follow-up; v1.5 ships with detector running but criteria conjunction
+        # always False — observable via _log + audit_log absence of session_stalled rows
+        # in production. This is INTENTIONAL: shipping the detector wiring without the
+        # real-impl plumbing lets CR-D item 12 close on the wiring shape; once-per-
+        # transition discipline is exercised via verify_phase_d.py with test fakes.
+        from argus.lifecycle.autopsy import StalledAutopsyWriter  # noqa: PLC0415
+        from argus.lifecycle.stalled import StalledDetector  # noqa: PLC0415
+        _autopsy_writer = StalledAutopsyWriter(db=_db)
+        _stalled_detector = StalledDetector(db=_db, autopsy_writer=_autopsy_writer)
+        await _stalled_detector.start()
+        _log.info("Phase D StalledDetector started (Noop hook/todo mirrors; real impls v1.6)")
+
+        # (D-c) primary_lock heartbeat task lifecycle: no daemon-side task. The daemon
+        # is the substrate, not a primary-lock claimant — heartbeat_poke is invoked by
+        # agent sessions via argus-ctl heartbeat (see argus/ctl/heartbeat.py). State-doc
+        # §2c item 2 `if any background task` clause: verified no such task; nothing to
+        # start or stop here.
+
         # 5. Signal systemd readiness. Fires AFTER uvicorn has bound the TCP
         #    socket (lifespan startup runs post-bind) and AFTER db + supervisor
         #    are fully initialized above. No-op outside systemd.
@@ -296,6 +329,8 @@ async def _async_main() -> None:
                 await _plugin_supervisor.shutdown_all()
             if _drift_detector is not None:
                 await _drift_detector.stop()
+            if _stalled_detector is not None:
+                await _stalled_detector.stop()
             if _state_observer is not None:
                 await _state_observer.stop()
             if _supervisor is not None:
