@@ -107,6 +107,9 @@ async def _async_main() -> None:
         _audit_writer = None
         _parent_lookup_conn: sqlite3.Connection | None = None
         _stalled_detector = None
+        _admin_socket_client = None
+        _event_rebroadcaster = None
+        _reconciliation_task = None
 
         # 1. Open SQLite database — first call applies all pending migrations
         #    from argus/db/migrations/ (core) and argus/plugin/migrations/ (a2).
@@ -308,6 +311,35 @@ async def _async_main() -> None:
         await _stalled_detector.start()
         _log.info("Phase D StalledDetector started (Noop hook/todo mirrors; real impls v1.6)")
 
+        # === Phase G Hermes-integration composition (CR-G items 1/4/5/6 path-a) ===
+        from argus.hermes.admin_socket_client import create_admin_socket_client  # noqa: PLC0415
+        from argus.hermes.event_rebroadcast import create_event_rebroadcaster  # noqa: PLC0415
+        from argus.hermes.reconciliation import create_reconciliation_task  # noqa: PLC0415
+
+        # (G-a) Admin socket client — ZMQ REQ poller for Hermes audit-query stream.
+        _admin_socket_client = create_admin_socket_client()
+        _log.info("Phase G admin_socket_client created")
+
+        # (G-b) Event rebroadcaster — translates audit events → F.EventBus.broadcast.
+        _event_rebroadcaster = create_event_rebroadcaster(
+            inbox_state=_inbox_state_impl,
+            event_bus=_event_bus,
+        )
+        _admin_socket_client.register_callback(_event_rebroadcaster.on_event)
+        _log.info("Phase G event_rebroadcaster registered with admin_socket_client")
+
+        # (G-c) Reconciliation task — 60s periodic snapshot poll + drift detection.
+        _reconciliation_task = create_reconciliation_task(
+            admin_client=_admin_socket_client,
+            inbox_state=_inbox_state_impl,
+            event_bus=_event_bus,
+        )
+
+        # (G-d) Start admin_socket_client + reconciliation_task.
+        await _admin_socket_client.start()
+        await _reconciliation_task.start()
+        _log.info("Phase G admin_socket_client + reconciliation_task started")
+
         # (D-c) primary_lock heartbeat task lifecycle: no daemon-side task. The daemon
         # is the substrate, not a primary-lock claimant — heartbeat_poke is invoked by
         # agent sessions via argus-ctl heartbeat (see argus/ctl/heartbeat.py). State-doc
@@ -331,6 +363,11 @@ async def _async_main() -> None:
                 await _drift_detector.stop()
             if _stalled_detector is not None:
                 await _stalled_detector.stop()
+            if _reconciliation_task is not None:
+                await _reconciliation_task.stop()
+            if _admin_socket_client is not None:
+                await _admin_socket_client.stop()
+            # event_rebroadcaster has no async stop; implicit-cleaned via admin_socket_client.stop
             if _state_observer is not None:
                 await _state_observer.stop()
             if _supervisor is not None:
