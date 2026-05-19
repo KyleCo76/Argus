@@ -123,6 +123,32 @@ Estimated: 2-worker scope (1 for signals.py + Sub-TL revision; 1 for backward-co
 
 **v1.5 trigger:** if production observation (first week post-cutover) shows non-trivial spurious-Signal-B incidents, escalate to v2 priority.
 
+### 5.4 Phase G `hermes.message_sent` payload `content` field (v1.5 GAP A workaround)
+
+**Surfaced by:** h-w3-signals-worker bootstrap-ack 2026-05-19 (`comms/2026-05-19-h-w3-signals-worker-bootstrap-ack-status` summary captured in tl-workforce session log).
+
+**Issue:** Phase G `hermes.message_sent` rebroadcast payload (`argus/hermes/event_rebroadcast.py:60-65`) contains `{msg_id, target, sender, at, message_type}` — NO `content` field. Workforce Signal B (per plan §H line 897 + Sub-TL Errand-Instructions §4) was sealed as `content =~ /^complete:/` filter — requires content-level matching that the payload does not support.
+
+**v1.5 expedient:** h-w3 signals.py uses `message_type == "STATUS_REPORT"` as proxy. Combined with banked Hermes direction-enforcement symmetric memory (errand→parent upward = STATUS_REPORT only), this means ANY upward STATUS_REPORT fires Signal B. Sub-TL Errand-Instructions template revised (sha pending) to enforce v1.5 single-message discipline: errands send EXACTLY ONE Hermes message (the `complete:` completion reply); intermediate `progress:`/`status:`/`update:` messages explicitly forbidden in v1.5.
+
+**v2 work-item:** Add `content` field to `argus/hermes/event_rebroadcast.py` `_translate_audit_event_to_payload()` output. Update Workforce `signals.py` Signal B filter to use content-based `^complete:` regex match. Update Sub-TL Errand-Instructions template §4.1 to remove the v1.5 single-message-discipline narrowing (restore optional progress messages). Estimated: 1 Phase G addendum worker + 1 Sub-TL revival + 1 small Workforce signals.py worker; ~2-3hr wall-clock total.
+
+### 5.5 Phase F.4 `_LifecycleChainHandler` manifest format mismatch with plan §H line 891 (v1.5 GAP B workaround)
+
+**Surfaced by:** h-w6-path-a-wiring-worker bootstrap-ack 2026-05-19 (`comms/2026-05-19-h-w6-path-a-wiring-bootstrap-ack.md` §5.3).
+
+**Issue:** Plan §H line 891 sealed Workforce manifest spec includes `hook_contributions.user_prompt_submit_first_fire = "errand-instruction-injector"`. Phase F.4 `_LifecycleChainHandler._get_manifest_hook_contributions()` returns this `cap.details` AS-IS, expecting `dict[HookSemantic, list[HookContributionEntry]]` schema. `"user_prompt_submit_first_fire"` is NOT a CANONICAL_EVENT_KEY (HookSemantic = PreToolUse/PostToolUse/Stop/UserPromptSubmit/Notification/TodoWrite per h-w4 finding at `_interfaces.py:356`). → WARN-skip → `filtered = {}` → workforce contributions REPLACED WITH EMPTY by lifecycle chain after W6's pre-yield registration.
+
+**v1.5 expedient (PM-Argus Option 2 2026-05-19):** h-w1-revival worker removed the malformed `[[capabilities]] type = "hook_contributions"` block from `plugins/workforce/argus-plugin.toml`. With no manifest declaration, lifecycle chain has nothing to overwrite. W6's pre-yield `await hook_aggregator.on_plugin_healthy("workforce", build_contributions(_argus_project_dir))` becomes authoritative. CR-H item 5 passes. Plan §H line 891 spec deviated.
+
+**v2 work-item — two paths:**
+
+(a) **Revise plan §H line 891 spec to match Phase F.4 actual schema.** Update the manifest spec to use the `dict[HookSemantic, list[HookContributionEntry]]` shape — e.g., `hook_contributions = { UserPromptSubmit = [{ plugin_id = "workforce", priority = 50, matcher = "", hooks = [{ type = "command", command = "${argus_project_dir}/hooks/argus-workforce-errand-instructions.sh" }] }] }`. Re-add the manifest block at v2 with the corrected shape. Restore declarative spec for hook contributions.
+
+(b) **Modify Phase F.4 `_LifecycleChainHandler` to support plan §H spec format.** Treat the `details` dict as a sealed alias mapping (`user_prompt_submit_first_fire` → `UserPromptSubmit`-with-priority-0); programmatically construct the `HookContributionEntry` from the identifier. Preserves plan §H spec as authored.
+
+Either path is small (~30-60min worker). v2 design picks one based on preference for declarative-spec-richness (a) vs sealed-spec-preservation (b). v1.5 ships with manifest-block-removed expedient; v2 cleanup restores the declarative hook contribution declaration.
+
 ### 5.3 OP_RULE_REGISTRY `dispatch_errand` entry (RESOLVED in flight)
 
 **Surfaced by:** h-w2 dispatch worker bootstrap-ack (`comms/2026-05-18-h-w2-dispatch-worker-bootstrap-ack.md` §C1).
