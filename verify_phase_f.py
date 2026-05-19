@@ -264,6 +264,118 @@ async def test_hook_contributions_aggregation_and_option_b_validation() -> None:
 
 
 # ============================================================================
+# Test case — CR-F item 10 bypass-attempt (plan mandate: argus-plan.md:688,736)
+# ============================================================================
+
+
+async def test_aggregator_bypass_attempt_denied() -> None:
+    """Concrete RouterGate + HMAC-signed mismatched caller_ctx → PERMISSION_DENIED.
+
+    Plan mandate CR-F item 10: argus-plan.md:688,736 — CI must include a
+    permission-bypass test (attempt to call a plugin tool with mismatched
+    caller-context; assert PERMISSION_DENIED). Exercises the full
+    PluginAggregatorImpl.dispatch_tool_call path with a concrete RouterGate
+    (NOT the mock _CounterRouterGate). The caller is HMAC-signed so the
+    HMAC gate passes; but the caller is non-primary and invokes an
+    admin-class op (heartbeat requires is_primary=True) → scope mismatch
+    → concrete RouterGate denies → PERMISSION_DENIED envelope returned;
+    plugin session NOT reached.
+
+    Distinct from existing test_dispatch_returns_permission_denied_on_gate_false
+    which uses a mock gate: this cell wires the concrete RouterGate end-to-end.
+    """
+    import json
+    import secrets
+    import sqlite3
+    import tempfile
+    from pathlib import Path
+
+    from argus.permissions.caller_context import sign_caller_context
+    from argus.permissions.denial import DenialAuditWriter
+    from argus.permissions.router_gate import RouterGate
+
+    test_key = secrets.token_bytes(32)
+    result: dict[str, Any] = {}
+    rows: list[Any] = []
+
+    with tempfile.TemporaryDirectory() as tmpdir:
+        db_path = Path(tmpdir) / "bypass_test.db"
+
+        _setup = sqlite3.connect(str(db_path), isolation_level=None)
+        _setup.execute(
+            "CREATE TABLE audit_log ("
+            "id INTEGER PRIMARY KEY AUTOINCREMENT, "
+            "ts INTEGER NOT NULL, "
+            "source TEXT NOT NULL, "
+            "agent_id TEXT, "
+            "plugin_id TEXT, "
+            "event_type TEXT NOT NULL, "
+            "details TEXT)"
+        )
+        _setup.close()
+
+        audit = DenialAuditWriter(db_path=db_path)
+        try:
+            gate = RouterGate(
+                hmac_key=test_key,
+                parent_id_lookup=lambda _: None,
+                primary_session_id_provider=lambda: None,
+                claim_ids_lookup=lambda _: frozenset(),
+                break_glass_verifier=lambda _: False,
+                audit_writer=audit,
+            )
+
+            # Sign with test_key so HMAC passes; caller is non-primary and
+            # non-ancestor of target → "heartbeat" admin rule denies (primary-only).
+            ctx: CallerContext = _make_caller_context(plugin_id="workforce")
+            ctx["hmac_signature"] = sign_caller_context(ctx, test_key)  # type: ignore[arg-type]
+
+            agg = PluginAggregatorImpl(gate)
+
+            class _MockSession:
+                async def call_tool(self, _name: str, _args: dict[str, Any]) -> Any:
+                    raise AssertionError("plugin session reached despite gate denial")
+
+            agg._sessions["workforce"] = _MockSession()  # type: ignore[assignment]
+
+            result = await agg.dispatch_tool_call("workforce_heartbeat", {}, ctx)
+
+            _chk = sqlite3.connect(str(db_path))
+            rows = _chk.execute(
+                "SELECT details FROM audit_log"
+                " WHERE event_type='permission_denied' ORDER BY id DESC LIMIT 1"
+            ).fetchall()
+            _chk.close()
+        finally:
+            audit.close()
+
+    # Sub-assertion 1: PERMISSION_DENIED envelope present
+    assert "error" in result, f"expected error envelope, got {result!r}"
+    # Sub-assertion 2: correct error code (not PLUGIN_UNAVAILABLE or other)
+    assert result["error"]["code"] == _PERMISSION_DENIED_CODE, (
+        f"expected {_PERMISSION_DENIED_CODE!r}, got {result['error']['code']!r}"
+    )
+    # Sub-assertion 3: denied tool name preserved in denial message
+    assert "workforce_heartbeat" in result["error"]["message"], (
+        f"tool name not in denial message: {result['error']['message']!r}"
+    )
+    # Sub-assertion 4: audit confirms scope-mismatch path, NOT HMAC failure
+    assert rows, "expected audit_log row for permission_denied event"
+    audit_sub_code = json.loads(rows[0][0]).get("sub_code", "")
+    assert audit_sub_code != "HMAC_VERIFY_FAILED", (
+        f"denial must be scope-mismatch, not HMAC failure; got sub_code={audit_sub_code!r}"
+    )
+    assert audit_sub_code == "ADMIN_REQUIRES_PRIMARY", (
+        f"expected ADMIN_REQUIRES_PRIMARY sub_code for heartbeat; got {audit_sub_code!r}"
+    )
+    print(
+        "PASS: bypass-attempt — concrete RouterGate + HMAC-signed non-primary caller"
+        " denied on admin-class op (workforce_heartbeat); PERMISSION_DENIED returned,"
+        " ADMIN_REQUIRES_PRIMARY sub_code confirmed in audit log (scope-mismatch, not HMAC)"
+    )
+
+
+# ============================================================================
 # main
 # ============================================================================
 
@@ -279,6 +391,7 @@ async def main() -> int:
         await test_event_bus_subscribe_and_broadcast()
         await test_middleware_chain_ordering_and_timeout()
         await test_hook_contributions_aggregation_and_option_b_validation()
+        await test_aggregator_bypass_attempt_denied()
     except AssertionError as exc:
         print(f"FAIL: {exc}")
         return 1
