@@ -97,6 +97,7 @@ async def _emit_primary_lost(
     agent_id: str,
     last_heartbeat: int,
     auto_release_reason: str,
+    by_agent_id: str | None = None,
 ) -> None:
     """Insert primary_lost audit row. Called from within an active transaction."""
     db = await get_db()
@@ -104,6 +105,7 @@ async def _emit_primary_lost(
         {
             "agent_id": agent_id,
             "auto_release_reason": auto_release_reason,
+            "by_agent_id": by_agent_id,
             "last_heartbeat": last_heartbeat,
         },
         sort_keys=True,
@@ -317,6 +319,7 @@ async def force_release_primary(by_agent_id: str) -> tuple[bool, str]:
             agent_id=old_agent_id,
             last_heartbeat=old_last_heartbeat,
             auto_release_reason="force_release",
+            by_agent_id=by_agent_id,
         )
         _log.info(
             "force_release_primary: %r force-released by %r", old_agent_id, by_agent_id
