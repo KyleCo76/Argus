@@ -109,6 +109,16 @@ def errand_rule(req: ResolvedRequest) -> bool:
     return req.is_primary or req.is_direct_parent or req.relationship == "self"
 
 
+def crew_errand_rule(req: ResolvedRequest) -> bool:
+    """Crew/Crewmate lifecycle ops: deny {errand, crew, crewmate} callers
+    (recursion guardrail, R-I-3 default-DENY, pm-argus 2026-05-20).
+    Direct parent or primary allowed. errand_rule is NOT extended so that
+    dispatch_errand remains accessible to crew/crewmate callers (R-I-3)."""
+    if req.caller_context["caller_role"] in {"errand", "crew", "crewmate"}:
+        return False
+    return req.is_primary or req.is_direct_parent or req.relationship == "self"
+
+
 def admin_rule(req: ResolvedRequest) -> bool:
     """Admin / lifecycle-sensitive ops: primary-only."""
     return req.is_primary
@@ -168,6 +178,31 @@ OP_RULE_REGISTRY: Final[
     "dispatch_errand": (
         errand_rule,
         "ERRAND_RECURSION_DENIED",
+        "errand",
+    ),
+    # ── Crew/Crewmate ops (reuse "errand" rule_class; sealed 5-class invariant) ─
+    # Spawn ops: deny {errand, crew, crewmate} — recursion guardrail (R-I-3).
+    "create_crew": (crew_errand_rule, "ERRAND_RECURSION_DENIED", "errand"),
+    "spawn_crewmate": (crew_errand_rule, "ERRAND_RECURSION_DENIED", "errand"),
+    # Target ops: direct-parent or primary; same role-deny set (R-I-3).
+    "clear_crewmate": (
+        crew_errand_rule,
+        "ERRAND_REQUIRES_DIRECT_PARENT_OR_PRIMARY",
+        "errand",
+    ),
+    "kill_crewmate": (
+        crew_errand_rule,
+        "ERRAND_REQUIRES_DIRECT_PARENT_OR_PRIMARY",
+        "errand",
+    ),
+    "dismiss_crew": (
+        crew_errand_rule,
+        "ERRAND_REQUIRES_DIRECT_PARENT_OR_PRIMARY",
+        "errand",
+    ),
+    "kill_crew": (
+        crew_errand_rule,
+        "ERRAND_REQUIRES_DIRECT_PARENT_OR_PRIMARY",
         "errand",
     ),
     # ── Admin ops ─────────────────────────────────────────────────────────
