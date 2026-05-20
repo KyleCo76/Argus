@@ -55,6 +55,12 @@ _AUTOPSY_DIR: Path = Path("~/.argus/plugins/workforce/autopsies").expanduser()
 _CLAUDE_MODEL: str = "sonnet"
 _ERRAND_ID_SHORT_LEN: int = 8
 
+# Layer 1 referent for Crewmate persistent-worker sessions (v2 Phase I)
+_CREWMATE_INSTRUCTIONS_PATH: Path = Path(
+    "/home/claude/Projects/kyle-projects/argus/instructions/crewmate-instructions.md"
+)
+_CREWMATE_WORKDIR_BASE: Path = Path("~/.argus/plugins/workforce/crewmates").expanduser()
+
 # ---------------------------------------------------------------------------
 # Module-level event bus — injected by W6 path-a wiring via set_event_bus()
 # ---------------------------------------------------------------------------
@@ -99,8 +105,24 @@ def _ensure_errand_session(parent_agent_id: str) -> str:
     return session
 
 
+def _ensure_crews_session(parent_id: str) -> str:
+    """Create the <parent>-crews tmux session if missing; return session name."""
+    session = f"{parent_id}-crews"
+    if not _tmux_session_exists(session):
+        subprocess.run(
+            ["tmux", "new-session", "-d", "-s", session, "-x", "188", "-y", "51"],
+            check=True,
+        )
+        _log.info("dispatch: created tmux session %r", session)
+    return session
+
+
 def _get_pane_target(parent_id: str, errand_id: str) -> str:
     return f"{parent_id}-errands:{errand_id[:_ERRAND_ID_SHORT_LEN]}"
+
+
+def _get_crewmate_pane_target(parent_id: str, crewmate_id: str) -> str:
+    return f"{parent_id}-crews:{crewmate_id[:_ERRAND_ID_SHORT_LEN]}"
 
 
 def _get_pane_pid(pane_target: str) -> int | None:
@@ -183,6 +205,35 @@ def _build_launch_prompt(
         f"=== ARGUS LAUNCH CONTEXT ===\n"
         f"parent_agent_id: {parent_agent_id}\n"
         f"errand_id: {errand_id}\n"
+        f"dispatched_at: {dispatched_at}\n"
+        f"=== END LAUNCH CONTEXT ==="
+    )
+
+    # Layer 3: user prompt verbatim
+    return f"{layer1}\n\n{layer2}\n\n{prompt}"
+
+
+def _build_crewmate_launch_prompt(
+    parent_agent_id: str,
+    crew_id: str,
+    crewmate_id: str,
+    dispatched_at: str,
+    prompt: str,
+) -> str:
+    """Construct the three-layer launch prompt for a Crewmate session.
+
+    Layer 1: @<abs-path> CC memory-include reference (crewmate template).
+    Layer 2: ARGUS LAUNCH CONTEXT block with 4 fields (sealed marker strings).
+    Layer 3: user prompt verbatim — no transformation, escaping, or reformatting.
+    """
+    layer1 = f"@{_CREWMATE_INSTRUCTIONS_PATH}"
+
+    # Layer 2 sealed marker strings — DO NOT paraphrase or reorder fields
+    layer2 = (
+        f"=== ARGUS LAUNCH CONTEXT ===\n"
+        f"parent_agent_id: {parent_agent_id}\n"
+        f"crew_id: {crew_id}\n"
+        f"crewmate_id: {crewmate_id}\n"
         f"dispatched_at: {dispatched_at}\n"
         f"=== END LAUNCH CONTEXT ==="
     )
@@ -430,3 +481,90 @@ def compact_errand(resolved: ResolvedRequest, errand_id: str) -> dict[str, Any]:
     _log.info("dispatch: sent wake-prompt to errand %s", errand_id)
 
     return {"errand_id": errand_id, "status": "active", "compact_requested": True}
+
+
+def spawn_crewmate_session(
+    parent_agent_id: str,
+    crew_id: str,
+    crewmate_id: str,
+    prompt: str,
+    extra_args: list[str] | None = None,
+) -> dict[str, Any]:
+    """Spawn a crewmate tmux session for a persistent worker.
+
+    Called by crews_tools.py spawn_crewmate after registry insertion via
+    insert_crewmate. Does NOT call insert_crewmate — registry insertion
+    happens at the tool layer, not here.
+    """
+    dispatched_at_epoch = int(time.time())
+    dispatched_at_iso = datetime.fromtimestamp(
+        dispatched_at_epoch, tz=timezone.utc
+    ).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    _log.info(
+        "dispatch: spawning crewmate %s for parent %s (crew %s)",
+        crewmate_id,
+        parent_agent_id,
+        crew_id,
+    )
+
+    launch_prompt = _build_crewmate_launch_prompt(
+        parent_agent_id=parent_agent_id,
+        crew_id=crew_id,
+        crewmate_id=crewmate_id,
+        dispatched_at=dispatched_at_iso,
+        prompt=prompt,
+    )
+
+    workdir = _CREWMATE_WORKDIR_BASE / crewmate_id
+    workdir.mkdir(parents=True, exist_ok=True)
+    prompt_file = workdir / "prompt.txt"
+    prompt_file.write_text(launch_prompt, encoding="utf-8")
+
+    extra_str = " ".join(shlex.quote(a) for a in (extra_args or []))
+    launch_sh = workdir / "launch.sh"
+    launch_sh.write_text(
+        "#!/bin/bash\n"
+        f"PROMPT=$(cat {shlex.quote(str(prompt_file))})\n"
+        f'exec claude --model {_CLAUDE_MODEL} {extra_str} "$PROMPT"\n',
+        encoding="utf-8",
+    )
+    launch_sh.chmod(0o755)
+
+    crews_session = _ensure_crews_session(parent_agent_id)
+    crewmate_id_short = crewmate_id[:_ERRAND_ID_SHORT_LEN]
+
+    subprocess.run(
+        [
+            "tmux",
+            "new-window",
+            "-d",
+            "-t",
+            f"{crews_session}:",
+            "-n",
+            crewmate_id_short,
+            "-c",
+            str(workdir),
+            str(launch_sh),
+        ],
+        check=True,
+    )
+    _log.info(
+        "dispatch: spawned crewmate pane %s:%s", crews_session, crewmate_id_short
+    )
+
+    _emit_event(
+        "crewmate_spawned",
+        {
+            "crewmate_id": crewmate_id,
+            "crew_id": crew_id,
+            "parent_agent_id": parent_agent_id,
+            "dispatched_at": dispatched_at_iso,
+        },
+    )
+
+    return {
+        "crewmate_id": crewmate_id,
+        "status": "active",
+        "dispatched_at": dispatched_at_iso,
+    }
