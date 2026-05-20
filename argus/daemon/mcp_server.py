@@ -13,8 +13,10 @@ import asyncio
 import contextvars
 import json
 import re
+import sqlite3
 import time
 from collections.abc import Iterable
+from pathlib import Path
 from typing import Any
 
 import mcp.types as mcp_types
@@ -47,6 +49,24 @@ _prev_env_hash: dict[str, str] = {}
 _caller_agent_id_var: contextvars.ContextVar[str] = contextvars.ContextVar(
     "argus_caller_agent_id", default="<unknown>"
 )
+
+_ERRAND_DB_PATH = Path("~/.argus/plugins/workforce/errands.db").expanduser()
+
+
+def _resolve_caller_role(agent_id: str) -> str:
+    """Return 'errand' if agent_id is an active errand session; 'unknown' otherwise."""
+    if not _ERRAND_DB_PATH.exists():
+        return "unknown"
+    try:
+        with sqlite3.connect(_ERRAND_DB_PATH) as _conn:
+            _row = _conn.execute(
+                "SELECT errand_id FROM errands"
+                " WHERE errand_id = ? AND status = 'active' LIMIT 1",
+                (agent_id,),
+            ).fetchone()
+        return "errand" if _row is not None else "unknown"
+    except Exception:
+        return "unknown"
 
 
 def _extract_token(request: Request) -> str | None:
@@ -223,7 +243,7 @@ async def create_mcp_server(
         if aggregator is not None and aggregator.is_prefixed_tool_name(name):
             caller_context: CallerContext = {
                 "caller_session_id": "<unknown>",
-                "caller_role": "unknown",
+                "caller_role": _resolve_caller_role(_caller_agent_id_var.get()),
                 "target_plugin_id": name.partition(PLUGIN_TOOL_NAME_PREFIX_SEP)[0],
                 "issued_at": time.time(),
                 "hmac_signature": "",
@@ -362,7 +382,7 @@ async def create_mcp_server(
             _caller_session_id = str(_sess_row[0]) if _sess_row is not None else "<unknown>"
             _caller_ctx: CallerContext = {
                 "caller_session_id": _caller_session_id,
-                "caller_role": "unknown",
+                "caller_role": _resolve_caller_role(_caller_agent_id),
                 "target_plugin_id": "",
                 "issued_at": time.time(),
                 "hmac_signature": "",
@@ -472,7 +492,7 @@ async def create_mcp_server(
             _inbox = _server_mod.get_inbox_state()
             _caller_ctx: CallerContext = {
                 "caller_session_id": "<unknown>",
-                "caller_role": "unknown",
+                "caller_role": _resolve_caller_role(_caller_agent_id_var.get()),
                 "target_plugin_id": "",
                 "issued_at": time.time(),
                 "hmac_signature": "",
