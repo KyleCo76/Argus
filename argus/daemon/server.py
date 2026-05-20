@@ -396,17 +396,32 @@ async def _async_main() -> None:
         _log.info("Phase H WorkforceSignals started (Signal A + Signal B subscribers registered)")
 
         # (H-c) Hook contribution registration — brief §2.5.
-        # ESCALATION #3: _LifecycleChainHandler._fire_phase_f_on_healthy() calls
-        # hook_aggregator.on_plugin_healthy("workforce", manifest_details) where
-        # manifest_details = {"user_prompt_submit_first_fire": "errand-instruction-
-        # injector"} — non-canonical key WARN-skipped → contributions replaced with
-        # empty. This explicit call registers correct contributions pre-HEALTHY;
-        # lifecycle chain will overwrite asynchronously when workforce registers.
-        # Escalated to tl-workforce for manifest format / lifecycle chain fix.
-        from plugins.workforce.instructions_injector import build_contributions  # noqa: PLC0415
-        _workforce_contributions = build_contributions(argus_project_dir=_argus_project_dir)
+        # V2 Phase I: merges Errand + Crewmate Layer 1 hook contributions.
+        # Both injectors emit {UserPromptSubmit: [HookContributionEntry]}; merged
+        # into a single on_plugin_healthy call to avoid overwrite semantics.
+        # Per banked path-a precedent (v2-memo §5.5 lifecycle chain): explicit
+        # pre-yield registration remains v1.5 expedient; v2-cleanup item.
+        from plugins.workforce.crewmate_instructions_injector import (  # noqa: PLC0415
+            build_contributions as build_crewmate_contributions,
+        )
+        from plugins.workforce.instructions_injector import (  # noqa: PLC0415
+            build_contributions as build_errand_contributions,
+        )
+
+        _errand_contribs = build_errand_contributions(argus_project_dir=_argus_project_dir)
+        _crewmate_contribs = build_crewmate_contributions(argus_project_dir=_argus_project_dir)
+
+        # Merge: both contribute to UserPromptSubmit; concatenate the entry lists.
+        # Other HookSemantic keys (if either dict grows them in v2.X) merged as union.
+        _workforce_contributions: dict = {}
+        for _src in (_errand_contribs, _crewmate_contribs):
+            for _semantic, _entries in _src.items():
+                _workforce_contributions.setdefault(_semantic, []).extend(_entries)
+
         await _hook_aggregator.on_plugin_healthy("workforce", _workforce_contributions)
-        _log.info("Phase H workforce hook contributions registered (UserPromptSubmit)")
+        _log.info(
+            "Phase H workforce hook contributions registered (UserPromptSubmit; errand + crewmate)"
+        )
 
         # (H-d) Retention DB schema init + hourly sweeper background task — brief §2.4.
         # TODO(v1.6): _init_schema is W5-private; v1.6 should move to W5 lazy-init or
