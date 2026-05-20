@@ -69,11 +69,11 @@ async def cri_02_crewmate_persists_across_clear() -> CellResult:
     Skeleton: check clear_crewmate callable resolves in crews module.
     """
     try:
-        import plugins.workforce.crews as _crews
+        import plugins.workforce.crews_tools as _crews_tools
     except ImportError:
-        print("SKIP: CR-I 02 — crews.py not yet committed (wave-2 dependency)")
+        print("SKIP: CR-I 02 — crews_tools.py not yet committed (wave-2 dependency)")
         return "SKIP"
-    if not hasattr(_crews, "clear_crewmate"):
+    if not hasattr(_crews_tools, "clear_crewmate"):
         print("SKIP: CR-I 02 — clear_crewmate not yet committed (wave-2 dependency)")
         return "SKIP"
     # TODO(wave-2-followup): full clear_crewmate exercise
@@ -151,11 +151,11 @@ async def cri_05_dismiss_crew_cascades_crewmates() -> CellResult:
     TODO(wave-2): exercise dismiss_crew → assert all child crewmates closed.
     """
     try:
-        import plugins.workforce.crews as _crews
+        import plugins.workforce.crews_tools as _crews_tools
     except ImportError:
-        print("SKIP: CR-I 05 — crews.py not yet committed (wave-2 dependency)")
+        print("SKIP: CR-I 05 — crews_tools.py not yet committed (wave-2 dependency)")
         return "SKIP"
-    if not hasattr(_crews, "dismiss_crew"):
+    if not hasattr(_crews_tools, "dismiss_crew"):
         print("SKIP: CR-I 05 — dismiss_crew not yet committed (wave-2 dependency)")
         return "SKIP"
     # TODO(wave-2-followup): full dismiss_crew cascade exercise
@@ -174,11 +174,11 @@ async def cri_06_kill_crew_force_cascade() -> CellResult:
     TODO(wave-2): exercise kill_crew → assert force-close + cascade fires.
     """
     try:
-        import plugins.workforce.crews as _crews
+        import plugins.workforce.crews_tools as _crews_tools
     except ImportError:
-        print("SKIP: CR-I 06 — crews.py not yet committed (wave-2 dependency)")
+        print("SKIP: CR-I 06 — crews_tools.py not yet committed (wave-2 dependency)")
         return "SKIP"
-    if not hasattr(_crews, "kill_crew"):
+    if not hasattr(_crews_tools, "kill_crew"):
         print("SKIP: CR-I 06 — kill_crew not yet committed (wave-2 dependency)")
         return "SKIP"
     # TODO(wave-2-followup): full kill_crew cascade exercise
@@ -197,11 +197,11 @@ async def cri_07_kill_crewmate_isolated() -> CellResult:
     TODO(wave-2): exercise kill_crewmate → assert isolation (Crew + siblings intact).
     """
     try:
-        import plugins.workforce.crews as _crews
+        import plugins.workforce.crews_tools as _crews_tools
     except ImportError:
-        print("SKIP: CR-I 07 — crews.py not yet committed (wave-2 dependency)")
+        print("SKIP: CR-I 07 — crews_tools.py not yet committed (wave-2 dependency)")
         return "SKIP"
-    if not hasattr(_crews, "kill_crewmate"):
+    if not hasattr(_crews_tools, "kill_crewmate"):
         print("SKIP: CR-I 07 — kill_crewmate not yet committed (wave-2 dependency)")
         return "SKIP"
     # TODO(wave-2-followup): full kill_crewmate isolation exercise
@@ -313,11 +313,11 @@ async def cri_11_parent_exit_cascade() -> CellResult:
     TODO(wave-2): exercise parent-exit → assert dismiss_crew cascade fires for all Crews.
     """
     try:
-        import plugins.workforce.crews as _crews
+        import plugins.workforce.crews_tools as _crews_tools
     except ImportError:
-        print("SKIP: CR-I 11 — crews.py not yet committed (wave-2 dependency)")
+        print("SKIP: CR-I 11 — crews_tools.py not yet committed (wave-2 dependency)")
         return "SKIP"
-    if not hasattr(_crews, "dismiss_crew"):
+    if not hasattr(_crews_tools, "dismiss_crew"):
         print("SKIP: CR-I 11 — dismiss_crew not yet committed (wave-2 dependency)")
         return "SKIP"
     # TODO(wave-2-followup): full parent-exit cascade exercise
