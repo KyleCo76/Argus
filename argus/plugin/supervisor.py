@@ -29,6 +29,7 @@ import asyncio
 import logging
 import os
 import pathlib
+import sys
 from collections.abc import Callable, Coroutine
 from typing import Any
 
@@ -367,12 +368,22 @@ class PluginSupervisor:
         )
         await server.start()
 
-        # 4. Build env: base env + plugin overrides; sealed entries win on collision
+        # 4. Build env: base env + plugin overrides; sealed entries win on collision.
+        # Prepend the daemon's Python bin directory to PATH so plugin subprocesses can
+        # resolve "python" (from manifest entrypoint) via the same interpreter regardless
+        # of whether the daemon was launched from an activated venv or by absolute path.
+        _python_bin = str(pathlib.Path(sys.executable).parent)
+        _base_path = os.environ.get("PATH", "")
         env: dict[str, str] = {
             **os.environ,
             **manifest.plugin.env,
             ARGUS_CONTROL_SOCK_ENV: sock_path,
             "PYTHONUNBUFFERED": "1",
+            "PATH": (
+                _python_bin + os.pathsep + _base_path
+                if _python_bin not in _base_path.split(os.pathsep)
+                else _base_path
+            ),
         }
 
         # 5 + 7. Drive state to SPAWNING BEFORE yielding to spawn.

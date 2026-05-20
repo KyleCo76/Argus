@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 from pathlib import Path
 from typing import Any
 
@@ -84,7 +85,12 @@ def _build_server() -> Server:
 
 
 async def _probe_hermes() -> bool:
-    """One-shot ZMQ probe to ADMIN_ENDPOINT using the REQ/recv pattern.
+    """ZMQ probe to Hermes admin socket with up to 3 attempts (1 s delay between).
+
+    Endpoint resolved from ORCHESTRATOR_ADMIN_SOCKET env var (set explicitly by
+    supervisor._spawn_one()) falling back to the ADMIN_ENDPOINT constant. Retries
+    absorb transient unavailability at daemon startup (e.g. Hermes socket not yet
+    accepting connections when the subprocess first spawns).
 
     AdminSocketClient Protocol exposes no public is_healthy(); this probe
     uses the public ADMIN_ENDPOINT constant and mirrors _send_admin() from
@@ -102,25 +108,29 @@ async def _probe_hermes() -> bool:
     # self-recovering. CR-H item 2 (daemon-down → failed_backoff) verified correct
     # with this probe. See: comms/2026-05-18-tl-workforce-h-w1-aggregate-up-status-
     # report.md §2 for full escalation analysis.
-    ctx = zmq.asyncio.Context()
-    sock: zmq.asyncio.Socket | None = None
-    try:
-        sock = ctx.socket(zmq.REQ)
-        sock.setsockopt(zmq.LINGER, 0)
-        sock.connect(ADMIN_ENDPOINT)
-        await sock.send_json({"command": "agent-list"})
-        resp = await asyncio.wait_for(sock.recv_json(), timeout=3.0)
-        return isinstance(resp, dict)
-    except Exception as exc:
-        _log.debug("workforce: Hermes probe failed: %s", exc)
-        return False
-    finally:
-        if sock is not None:
-            try:
-                sock.close(linger=0)
-            except Exception:
-                pass
-        ctx.destroy(linger=0)
+    endpoint: str = os.environ.get("ORCHESTRATOR_ADMIN_SOCKET") or ADMIN_ENDPOINT
+    for attempt in range(3):
+        if attempt > 0:
+            await asyncio.sleep(1.0)
+        ctx = zmq.asyncio.Context()
+        sock: zmq.asyncio.Socket | None = None
+        try:
+            sock = ctx.socket(zmq.REQ)
+            sock.setsockopt(zmq.LINGER, 0)
+            sock.connect(endpoint)
+            await sock.send_json({"command": "agent-list"})
+            resp = await asyncio.wait_for(sock.recv_json(), timeout=3.0)
+            return isinstance(resp, dict)
+        except Exception as exc:
+            _log.debug("workforce: Hermes probe attempt %d/3 failed: %s", attempt + 1, exc)
+        finally:
+            if sock is not None:
+                try:
+                    sock.close(linger=0)
+                except Exception:
+                    pass
+            ctx.destroy(linger=0)
+    return False
 
 
 async def _lifecycle_init() -> PluginState:
