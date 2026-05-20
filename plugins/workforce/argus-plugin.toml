@@ -21,6 +21,11 @@ type = "resources"
 uris = ["mcp://errands", "mcp://errands/{id}", "mcp://errands/{id}/output"]
 
 [[capabilities]]
+type = "resources"
+[capabilities.details]
+uris = ["mcp://crews", "mcp://crews/{name}", "mcp://crews/{name}/crewmates"]
+
+[[capabilities]]
 type = "events"
 [capabilities.details]
 subscribed = ["hermes.message_sent", "session_stalled", "session_closed"]
