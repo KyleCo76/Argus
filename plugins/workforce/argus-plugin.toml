@@ -8,6 +8,7 @@ description = "Argus Workforce plugin — errand dispatch, lifecycle management,
 required_relationship = ["ancestor_of_target", "primary"]
 
 [lifecycle.dependencies]
+required = ["hermes"]
 
 [[capabilities]]
 type = "tools"

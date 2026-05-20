@@ -52,6 +52,10 @@ from argus.plugin.state_machine import PluginState, StateMachine
 
 log = logging.getLogger(__name__)
 
+# External daemon names that may appear in plugin `dependencies.required` declarations
+# but are NOT Argus plugins; the supervisor skips these in topo_sort instead of raising.
+_EXTERNAL_DAEMON_DEPS: frozenset[str] = frozenset({"hermes"})
+
 
 class _LifecycleChainHandler:
     """Wraps state_machine.on_register to also fire Phase F lifecycle callbacks.
@@ -553,6 +557,13 @@ class PluginSupervisor:
 
         for pid, manifest in manifests.items():
             for dep_name in manifest.lifecycle.dependencies.required:
+                if dep_name in _EXTERNAL_DAEMON_DEPS:
+                    log.warning(
+                        "plugin %s declared external-daemon dep %s; skipping in topo_sort",
+                        pid,
+                        dep_name,
+                    )
+                    continue
                 if dep_name not in manifests:
                     raise ValueError(
                         f"Plugin {pid!r} requires unknown plugin {dep_name!r}"
