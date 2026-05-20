@@ -59,8 +59,10 @@ the same shape without breakage):
 
   hermes.message_sent: {
     msg_id: str, target: str, sender: str, at: float,
-    message_type: str | None
+    message_type: str | None, content: str
   }
+  content: first ≤1024 chars of message body (Unicode ellipsis appended
+  on truncation); empty string if audit payload omits content field.
   hermes.message_read: {
     msg_id: str, reader: str, sender: str | None,
     read_at: float, message_type: str | None
@@ -104,6 +106,26 @@ from typing import Any
 from argus._interfaces import EventBus, InboxState
 
 _log = logging.getLogger(__name__)
+
+_CONTENT_MAX = 1024
+
+
+def _extract_content(payload: dict[str, Any]) -> str:
+    """Return first ≤1024 chars of message body from a MESSAGE_SENT payload.
+
+    Handles str and bytes; appends '…' on truncation; returns '' on absence.
+    """
+    raw = payload.get("content", "")
+    if isinstance(raw, (bytes, bytearray)):
+        try:
+            raw = raw.decode("utf-8", errors="replace")
+        except Exception:
+            return ""
+    if not isinstance(raw, str):
+        return ""
+    if len(raw) > _CONTENT_MAX:
+        return raw[:_CONTENT_MAX] + "…"
+    return raw
 
 
 # ============================================================================
@@ -211,6 +233,7 @@ class EventRebroadcasterImpl:
         message_type = payload.get("message_type")
         target = payload.get("target")
         msg_id = payload.get("msg_id")
+        content = _extract_content(payload)
 
         if target == "*":
             for t in payload.get("broadcast_targets", []):
@@ -225,6 +248,7 @@ class EventRebroadcasterImpl:
                         "sender": sender,
                         "at": ts,
                         "message_type": message_type,
+                        "content": content,
                     },
                 )
             return
@@ -244,6 +268,7 @@ class EventRebroadcasterImpl:
                 "sender": sender,
                 "at": ts,
                 "message_type": message_type,
+                "content": content,
             },
         )
 

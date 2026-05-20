@@ -1,7 +1,7 @@
 """Workforce Signals — dual-close triggers for errands (Phase H).
 
 Signal A: session_stalled from Phase B (threshold_used_s >= 30; errands-only).
-Signal B: hermes.message_sent from Phase G (STATUS_REPORT from errand to parent).
+Signal B: hermes.message_sent from Phase G (content.startswith("complete:") from errand to parent).
 
 First-to-fire-wins: atomic SQLite UPDATE WHERE status='active' (W5
 mark_errand_completed lacks this guard; W3 wraps per brief §4 note).
@@ -86,14 +86,13 @@ class WorkforceSignals:
         await self._close_errand(agent_id, _SIGNAL_A)
 
     async def _on_signal_b(self, event_data: dict[str, Any]) -> None:
-        """Signal B: errand sent STATUS_REPORT to parent — close the errand.
+        """Signal B: errand sent complete: reply to parent — close the errand.
 
         Filters: sender==registered errand AND target==errand.parent_id
-                 AND message_type=='STATUS_REPORT'.
-        v1.5 NOTE: hermes.message_sent rebroadcast payload lacks content field
-        (Phase G audit records capture message_type, not message body). Using
-        message_type=='STATUS_REPORT' as proxy for content.startswith('complete:').
-        TODO v1.6: upgrade to content-based filter when G3 adds content field.
+                 AND content.startswith('complete:').
+        Registry-separation (sender in registered errands) is belt-and-suspenders:
+        Crew/Crewmate sessions are not in the errands table, so even a stray
+        complete: message from a non-errand cannot match.
         """
         sender = event_data.get("sender")
         if not sender:
@@ -106,7 +105,7 @@ class WorkforceSignals:
         if event_data.get("target") != errand["parent_id"]:
             return
 
-        if event_data.get("message_type") != "STATUS_REPORT":
+        if not event_data.get("content", "").startswith("complete:"):
             return
 
         await self._close_errand(sender, _SIGNAL_B)

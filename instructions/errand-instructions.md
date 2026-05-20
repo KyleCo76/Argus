@@ -76,26 +76,27 @@ Concrete examples of the payload string:
 - `complete: Documented Stripe webhook idempotency rules in docs/webhook-doctrine.md (84 new lines)`
 - `complete: Investigated FOO bug — root cause is BAR; fix proposal staged at comms/foo-bar-fix-proposal.md`
 
-This is **Signal B**. Argus's Workforce plugin subscribes to Hermes `MESSAGE_SENT` events and filters for `sender == <your errand agent id> AND target == <your parent_agent_id> AND message_type == STATUS_REPORT`. On match, Argus immediately closes you gracefully and emits the event `errand_completed`.
+This is **Signal B**. Argus's Workforce plugin subscribes to Hermes `MESSAGE_SENT` events and filters for `sender == <your errand agent id> AND target == <your parent_agent_id> AND content.startswith("complete:")`. On match, Argus immediately closes you gracefully and emits the event `errand_completed`. Signal B fires ONLY when the message body begins with the exact prefix `complete:` — intermediate messages with any other prefix (`progress:`, `update:`, `status:`, etc.) do NOT trigger Signal B. The Phase G `hermes.message_sent` rebroadcast payload carries the first 1024 characters of the message body in its `content` field, which is what Workforce inspects.
 
-**v1.5 implementation note:** the Phase G `hermes.message_sent` rebroadcast payload does NOT include the message body content, so Workforce filters on `message_type == STATUS_REPORT` as the v1.5 proxy for "errand sent its completion reply". This means **the FIRST `STATUS_REPORT` message you send to your `parent_agent_id` closes you** — there is no content-level disambiguation in v1.5. v1.6 will add the `content` field to the rebroadcast payload and restore content-based filtering. See §4.1 for the v1.5 single-message discipline this constraint imposes.
+### 4.1 Intermediate progress messages
 
-### 4.1 v1.5 single-message discipline (HARD — Phase G payload constraint)
+**You MAY send intermediate `progress:`, `update:`, or `status:` Hermes messages to your `parent_agent_id` during execution.** These messages do NOT trigger Signal B because Workforce filters Signal B on content prefix (`complete:` only). Your parent can use these messages to track your progress on longer tasks.
 
-**You may send AT MOST ONE Hermes message during your entire errand execution: the completion message (the `complete: <summary>` reply OR the `complete: BLOCKED — <reason>` reply per §6).** Any earlier Hermes message you send to your `parent_agent_id` will fire Signal B and close you prematurely — because v1.5 Workforce filters Signal B on `message_type == STATUS_REPORT` (per the §4 v1.5 implementation note), not on payload content.
+Examples of valid intermediate messages:
 
-This is a v1.5 doctrine narrowing driven by the Phase G `hermes.message_sent` payload schema (no `content` field). v1.6 will restore optional progress messages when Phase G adds the `content` field; until then, **errands are strict single-shot in Hermes terms**:
+- `mcp__hermes__send_message(target=<parent_agent_id>, payload="progress: parsed 3 of 7 files; no issues so far")`
+- `mcp__hermes__send_message(target=<parent_agent_id>, payload="update: discovered schema mismatch in table X; investigating")`
+- `mcp__hermes__send_message(target=<parent_agent_id>, payload="status: ruff clean; running pyright now")`
 
-- Do NOT send `progress: ...`, `status: ...`, `update: ...`, or any other intermediate Hermes message. The first STATUS_REPORT fires Signal B.
-- Do NOT send Hermes messages to recipients OTHER than your `parent_agent_id` either — even messages to non-parent recipients are STATUS_REPORTs at the Hermes daemon level and may fire Signal B if the daemon's rebroadcast logic widens (defense-in-depth posture).
-- If you need to record intermediate state, use TodoWrite (in-process state, NOT a Hermes message — see §3 TodoWrite/Signal-A guidance) OR write to a comms/ file with your own audit prose (file writes are NOT Hermes messages and do NOT fire Signal B).
-- The BLOCKED-form completion reply (see §6) IS still a valid completion — it is the rule applied to a blocked outcome, not an exception.
+Intermediate messages are optional — for short tasks, skip them and just send the `complete:` reply. For longer multi-step tasks where your parent benefits from knowing you are making progress, send them freely.
+
+The BLOCKED-form completion reply (see §6) IS still a valid completion — it is the rule applied to a blocked outcome, not an exception.
 
 ### The `complete:` prefix discipline
 
 The `complete: <summary>` payload format remains the canonical completion-reply doctrine. The prefix itself is:
 
-- **Required** at the start of the completion message body — even though v1.5 Signal B fires on `message_type` not content, the `complete:` prefix is read by your parent (who sees the message body) AND by future v1.6 content-based Signal B filtering. Maintain the prefix discipline.
+- **Required** at the start of the completion message body — Signal B fires on this exact content prefix, and your parent also reads it directly as confirmation of completion. Maintain the prefix discipline.
 - **Reserved** — do NOT begin the completion message with any other prefix; do NOT echo `complete:` elsewhere in the payload in a way that confuses your parent's reading.
 
 ### Send the completion message exactly once
