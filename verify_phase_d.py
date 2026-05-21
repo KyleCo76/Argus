@@ -321,6 +321,7 @@ async def _cell_3_async() -> None:
             old_token_bytes = f.read()
 
         # Rotate: overwrites file with new token; returns (new_row_id, new_token_bytes)
+        test_start_ts = int(time.time())
         new_row_id, new_token_bytes = await rotate_break_glass(by_agent_id="admin2")
 
         # Assert previous row has rotated_out_at IS NOT NULL
@@ -376,6 +377,10 @@ async def _cell_3_async() -> None:
                       f"prev={payload.get('prev_token_id')!r}"
                       f" new={payload.get('new_token_id')!r}"
                       f" by={payload.get('by_agent_id')!r}")
+            assert payload["rotation_ts"] >= test_start_ts - 1, (
+                f"rotation_ts {payload['rotation_ts']} predates test_start_ts {test_start_ts} "
+                "by more than 1s clock-skew tolerance"
+            )
 
         # Assert old token no longer valid; new token valid
         if not verify_break_glass_token(old_token_bytes):
