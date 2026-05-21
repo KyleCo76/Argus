@@ -27,37 +27,40 @@ def main() -> int:
     print("PASS: argus_internal_signals smoke")
 
     # Real audit-write verification (banked feedback_skeleton_pass_not_runtime_pass):
-    # SELECT from audit_log AFTER write to prove row presence — function-call-returns ≠ correctness.
-    fd, path = tempfile.mkstemp(suffix=".db")
-    os.close(fd)
-    conn = sqlite3.connect(path)
-    conn.executescript("""
-    CREATE TABLE audit_log (
-        id          INTEGER PRIMARY KEY AUTOINCREMENT,
-        ts          INTEGER NOT NULL,
-        source      TEXT NOT NULL CHECK (source IN ('core', 'plugin')),
-        agent_id    TEXT,
-        plugin_id   TEXT,
-        event_type  TEXT NOT NULL,
-        details     TEXT
-    );
-    """)
-    _write_audit_row(
-        conn,
-        "session_stalled",
-        "pm-argus",
-        "internal:session_stalled:test",
-        {"status": "not_wired"},
-    )
-    rows = conn.execute(
-        "SELECT id FROM audit_log WHERE event_type='argus_internal_signal'"
-        " AND details LIKE '%session_stalled%'"
-    ).fetchall()
-    assert len(rows) >= 1, "expected 1+ audit_log rows post _write_audit_row; got 0"
-    print(f"PASS: audit_log row written + verified ({len(rows)} rows)")
+    # Use ARGUS_DATA_DIR env var to redirect _write_audit_row to a temp DB.
+    # apply_pending_migrations runs all migrations (incl 0007+0008) so the schema
+    # includes actor_role, effective_sender, final_effective_sender_at_recipient,
+    # prev_row_hash, row_hash columns added in II.7 W3.
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        from argus.db.schema import apply_pending_migrations
+        db_path = os.path.join(tmp_dir, "argus.db")
+        apply_pending_migrations(db_path)
 
-    conn.close()
-    os.unlink(path)
+        os.environ["ARGUS_DATA_DIR"] = tmp_dir
+        try:
+            _write_audit_row(
+                source="plugin",
+                agent_id="pm-argus",
+                plugin_id="hermes",
+                event_type="argus_internal_signal",
+                details='{"signal_name": "session_stalled", "target": "pm-argus"}',
+            )
+        finally:
+            del os.environ["ARGUS_DATA_DIR"]
+
+        conn = sqlite3.connect(db_path)
+        rows = conn.execute(
+            "SELECT id, agent_id, event_type, row_hash FROM audit_log"
+            " WHERE event_type='argus_internal_signal'"
+        ).fetchall()
+        conn.close()
+
+    assert len(rows) >= 1, "expected 1+ audit_log rows post _write_audit_row; got 0"
+    row_id, agent_id, event_type, row_hash = rows[0]
+    assert agent_id == "pm-argus", f"expected agent_id='pm-argus'; got {agent_id!r}"
+    assert row_hash is not None, "expected row_hash to be set (chain active)"
+    print(f"PASS: audit_log row written + verified ({len(rows)} rows; row_hash={row_hash[:16]}...)")
+
     return 0
 
 

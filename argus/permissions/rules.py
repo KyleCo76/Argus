@@ -22,7 +22,7 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass, field
-from typing import Callable, Final, Literal
+from typing import Callable, Final, Literal, Optional
 
 from argus._interfaces import CallerContext
 from argus.permissions.ancestor_walk import Relationship
@@ -85,6 +85,8 @@ class ResolvedRequest:
     # II.7 W2: effective_sender ACL fields; W4 populates for send_message_effective_sender op
     caller_agent_id: str = field(default="<unknown>")
     effective_sender_target: str = field(default="")
+    # II.7 W3: op name for standalone evaluate() dispatch; "" = not set
+    op_name: str = field(default="")
 
 
 # ----------------------------------------------------------------------------
@@ -269,3 +271,31 @@ def lookup_op(op_name: str) -> tuple[RulePredicate, PermissionSubCode, RuleClass
     W3 handles None as default-deny (unknown op → denied with a
     `UNKNOWN_OP` sub-code; that sub-code lives in W3, not W2)."""
     return OP_RULE_REGISTRY.get(op_name)
+
+
+# ----------------------------------------------------------------------------
+# Standalone Fast-Path evaluator (II.7 W3) — for ops that bypass RouterGate
+# ----------------------------------------------------------------------------
+
+
+@dataclass(frozen=True, slots=True)
+class PermissionResult:
+    """Result of a standalone evaluate() call."""
+
+    allowed: bool
+    sub_code: Optional[PermissionSubCode] = None
+
+
+def evaluate(request: ResolvedRequest) -> PermissionResult:
+    """Standalone ACL evaluator for Fast-Path checks that bypass RouterGate.
+
+    W3 uses for send_message_effective_sender; RouterGate.check() remains
+    authoritative for all session-targeted ops. Returns PermissionResult with
+    allowed=True or allowed=False + sub_code on denial.
+    """
+    entry = lookup_op(request.op_name)
+    if entry is None:
+        return PermissionResult(allowed=False, sub_code=None)
+    predicate, sub_code, _ = entry
+    allowed = predicate(request)
+    return PermissionResult(allowed=allowed, sub_code=sub_code if not allowed else None)

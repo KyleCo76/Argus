@@ -53,7 +53,7 @@ async def emit_internal_signal(
     payload: str,
     *,
     urgency: str = "normal",
-    audit_conn: sqlite3.Connection | None = None,
+    audit_conn: sqlite3.Connection | None = None,  # deprecated; _write_audit_row resolves own conn
 ) -> dict:
     """Emit an Argus-internal signal via the Hermes tool surface.
 
@@ -75,29 +75,87 @@ async def emit_internal_signal(
         urgency=urgency,
         effective_sender=None,  # routine signals are NOT send-as-other (§2.4 invariant)
     )
-    if audit_conn is not None:
-        _write_audit_row(audit_conn, signal_name, target, content, response)
+    _write_audit_row(
+        source="plugin",
+        agent_id=None,  # F-MINOR-1: read from _caller_context_var; fallback="pm-argus"
+        plugin_id="hermes",
+        event_type="argus_internal_signal",
+        details=json.dumps({
+            "signal_name": signal_name,
+            "target": target,
+            "content": content,
+            "response_status": response.get("status", "unknown"),
+        }),
+    )
     return response
 
 
 def _write_audit_row(
-    conn: sqlite3.Connection,
-    signal_name: str,
-    target: str,
-    content: str,
-    response: dict,
+    ts: int | None = None,
+    source: str = "plugin",
+    agent_id: str | None = None,
+    plugin_id: str = "hermes",
+    event_type: str = "send_message",
+    details: str = "",
+    actor_role: str | None = None,
+    effective_sender: str | None = None,
+    final_effective_sender_at_recipient: str | None = None,
 ) -> None:
-    """Insert audit row with event_type=argus_internal_signal."""
-    details = json.dumps({
-        "signal_name": signal_name,
-        "target": target,
-        "content": content,
-        "response_status": response.get("status", "unknown"),
-    })
-    conn.execute(
-        "INSERT INTO audit_log (ts, source, agent_id, plugin_id, event_type, details) "
-        "VALUES (?, ?, ?, ?, ?, ?)",
-        (int(time.time()), "plugin", "pm-argus", "hermes", "argus_internal_signal", details),
-    )
-    conn.commit()
-    _log.debug("audit row written: signal=%s target=%s", signal_name, target)
+    """Write audit row + compute row_hash if chain active.
+
+    Per W1 II.7 §D.3 + §F.3 BINDING.
+    """
+    if agent_id is None:
+        # lazy import: avoids circular dep with argus.daemon.mcp_server at module load
+        # (mcp_server imports argus.plugin.argus_internal_signals for status emissions);
+        # promote to top-level when daemon→plugin dep direction reverses (post-II.2 W4)
+        from argus.daemon.mcp_server import _caller_context_var  # noqa: PLC0415
+        ctx = _caller_context_var.get()
+        agent_id = ctx.agent_id if ctx else "pm-argus"  # fallback for legacy callsites
+
+    ts_val = ts if ts is not None else int(time.time())
+
+    try:
+        # lazy import: avoids importing daemon modules at plugin module-load time
+        from argus.daemon.hierarchy_resolver import _resolve_argus_db_path  # noqa: PLC0415
+        db_path = _resolve_argus_db_path()
+        if not db_path.exists():
+            _log.debug("audit_log DB not available at %s; skipping audit write", db_path)
+            return
+
+        with sqlite3.connect(str(db_path)) as conn:
+            # lazy import: avoids importing audit_reader at module load (daemon-side only)
+            from argus.daemon.audit_reader import GENESIS, compute_row_hash  # noqa: PLC0415
+            last_row = conn.execute(
+                "SELECT row_hash FROM audit_log WHERE row_hash IS NOT NULL"
+                " ORDER BY id DESC LIMIT 1"
+            ).fetchone()
+            prev_hash = last_row[0] if last_row else GENESIS
+
+            row_dict = {
+                "ts": ts_val,
+                "source": source,
+                "agent_id": agent_id,
+                "plugin_id": plugin_id,
+                "event_type": event_type,
+                "details": details,
+                "actor_role": actor_role,
+                "effective_sender": effective_sender,
+                "final_effective_sender_at_recipient": final_effective_sender_at_recipient,
+            }
+            new_hash = compute_row_hash(prev_hash, row_dict)
+
+            conn.execute(
+                "INSERT INTO audit_log "
+                "(ts, source, agent_id, plugin_id, event_type, details, "
+                "actor_role, effective_sender, final_effective_sender_at_recipient, "
+                "prev_row_hash, row_hash) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (ts_val, source, agent_id, plugin_id, event_type, details,
+                 actor_role, effective_sender, final_effective_sender_at_recipient,
+                 prev_hash, new_hash),
+            )
+            conn.commit()
+            _log.debug("audit row written: event_type=%s agent_id=%s", event_type, agent_id)
+    except Exception as exc:
+        _log.debug("audit row write failed (non-fatal): %s", exc)
