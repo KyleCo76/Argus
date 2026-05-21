@@ -21,7 +21,7 @@ Sealed invariants (do NOT relax without TL + PM coordination):
 from __future__ import annotations
 
 import logging
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Callable, Final, Literal
 
 from argus._interfaces import CallerContext
@@ -47,6 +47,7 @@ PermissionSubCode = Literal[
     "ERRAND_RECURSION_DENIED",
     "ADMIN_REQUIRES_PRIMARY",
     "BREAK_GLASS_REQUIRES_TOKEN",
+    "SIBLING_PM_IMPERSONATION_FORBIDDEN",  # II.7 W2: effective_sender Fast-Path ACL
 ]
 
 
@@ -81,6 +82,9 @@ class ResolvedRequest:
     is_primary: bool
     is_direct_parent: bool
     break_glass_token_present: bool
+    # II.7 W2: effective_sender ACL fields; W4 populates for send_message_effective_sender op
+    caller_agent_id: str = field(default="<unknown>")
+    effective_sender_target: str = field(default="")
 
 
 # ----------------------------------------------------------------------------
@@ -131,6 +135,25 @@ def break_glass_rule(req: ResolvedRequest) -> bool:
     if the token is missing/invalid, this predicate returns False and
     the standard denial path fires)."""
     return req.break_glass_token_present
+
+
+def _effective_sender_predicate(req: ResolvedRequest) -> bool:
+    """ACL check for send_message effective_sender — L2 Fast-Path ACL.
+
+    caller_agent_id from req.caller_agent_id (W4 populates from _CallerContext).
+    proposed_effective_sender from req.effective_sender_target.
+    HierarchyResolver constructed per-call (sync; depth ≤ 4 per hierarchy).
+    """
+    # lazy-import: breaks permissions/↔daemon/ circular load;
+    # promote to top-level when permissions/→daemon/ dependency direction stabilizes
+    from argus.daemon.hierarchy_resolver import HierarchyResolver  # noqa: PLC0415
+    from argus.permissions.effective_sender_rule import effective_sender_allowed  # noqa: PLC0415
+    return effective_sender_allowed(
+        caller_agent_id=req.caller_agent_id,
+        caller_role=req.caller_context["caller_role"],
+        proposed_effective_sender=req.effective_sender_target,
+        hierarchy_resolver=HierarchyResolver(),
+    )
 
 
 # ----------------------------------------------------------------------------
@@ -215,6 +238,12 @@ OP_RULE_REGISTRY: Final[
         break_glass_rule,
         "BREAK_GLASS_REQUIRES_TOKEN",
         "break_glass",
+    ),
+    # ── II.7 Fast-Path ACL (send-as-other identity) ───────────────────────
+    "send_message_effective_sender": (
+        _effective_sender_predicate,
+        "SIBLING_PM_IMPERSONATION_FORBIDDEN",
+        "action",
     ),
 }
 """Sealed op-type → (predicate, sub_code, rule_class) dispatch.

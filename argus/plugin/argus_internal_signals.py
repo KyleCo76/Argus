@@ -20,8 +20,10 @@ Sealed invariants (memo §2.4 + Phase II invariant 4):
 
 from __future__ import annotations
 
+import json
 import logging
 import sqlite3
+import time
 from typing import Literal
 
 _log = logging.getLogger(__name__)
@@ -86,8 +88,6 @@ def _write_audit_row(
     response: dict,
 ) -> None:
     """Insert audit row with event_type=argus_internal_signal."""
-    import json
-    import time
     details = json.dumps({
         "signal_name": signal_name,
         "target": target,
@@ -100,3 +100,4 @@ def _write_audit_row(
         (int(time.time()), "plugin", "pm-argus", "hermes", "argus_internal_signal", details),
     )
     conn.commit()
+    _log.debug("audit row written: signal=%s target=%s", signal_name, target)

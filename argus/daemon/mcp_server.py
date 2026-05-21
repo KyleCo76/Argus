@@ -16,8 +16,9 @@ import re
 import sqlite3
 import time
 from collections.abc import Iterable
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import mcp.types as mcp_types
 from mcp.server.lowlevel import Server
@@ -52,21 +53,56 @@ _caller_agent_id_var: contextvars.ContextVar[str] = contextvars.ContextVar(
 
 _ERRAND_DB_PATH = Path("~/.argus/plugins/workforce/errands.db").expanduser()
 
+CallerRole = Literal["ceo", "pm", "tl", "worker", "errand", "unknown"]
 
-def _resolve_caller_role(agent_id: str) -> str:
-    """Return 'errand' if agent_id is an active errand session; 'unknown' otherwise."""
-    if not _ERRAND_DB_PATH.exists():
-        return "unknown"
-    try:
-        with sqlite3.connect(_ERRAND_DB_PATH) as _conn:
-            _row = _conn.execute(
-                "SELECT errand_id FROM errands"
-                " WHERE errand_id = ? AND status = 'active' LIMIT 1",
-                (agent_id,),
-            ).fetchone()
-        return "errand" if _row is not None else "unknown"
-    except Exception:
-        return "unknown"
+
+@dataclass(frozen=True, slots=True)
+class _CallerContext:
+    """Immutable caller triple bound per SSE connection in handle_sse.
+
+    Extends the single-field _caller_agent_id_var to carry role + session_id
+    for II.7 Fast-Path ACL. W4 lifespan integration consumes session_id for
+    audit row join-key; W2 populates it from sessions.id lookup at handle_sse.
+    """
+
+    agent_id: str
+    role: CallerRole
+    session_id: str
+
+
+_caller_context_var: contextvars.ContextVar[_CallerContext | None] = contextvars.ContextVar(
+    "argus_caller_context", default=None
+)
+
+
+def _resolve_caller_role(agent_id: str) -> CallerRole:
+    """Return role for agent_id: ceo/pm/tl/worker/errand.
+
+    Errand DB check takes precedence over prefix (active errand sessions may
+    have any agent_id prefix style). Pattern-matching for hierarchy roles per
+    §4 Option A (no role column in claimed_sessions at Phase E).
+    """
+    # Errand override: active errand session wins regardless of prefix
+    if _ERRAND_DB_PATH.exists():
+        try:
+            with sqlite3.connect(_ERRAND_DB_PATH) as _conn:
+                _row = _conn.execute(
+                    "SELECT errand_id FROM errands"
+                    " WHERE errand_id = ? AND status = 'active' LIMIT 1",
+                    (agent_id,),
+                ).fetchone()
+            if _row is not None:
+                return "errand"
+        except Exception:
+            pass
+    # Hierarchy role from agent_id prefix (canonical naming convention)
+    if agent_id.startswith("ceo-"):
+        return "ceo"
+    if agent_id.startswith("pm-"):
+        return "pm"
+    if agent_id.startswith("tl-"):
+        return "tl"
+    return "worker"
 
 
 def _extract_token(request: Request) -> str | None:
@@ -530,9 +566,19 @@ async def create_mcp_server(
         # handlers can read it without direct request access. XArgusTokenAuthMiddleware
         # sets request.state.argus_agent_id before handle_sse is invoked; all tool
         # calls within this SSE connection inherit the same context snapshot.
-        _tok = _caller_agent_id_var.set(
-            getattr(request.state, "argus_agent_id", "<unknown>")
+        _agent_id = getattr(request.state, "argus_agent_id", "<unknown>")
+        _role = _resolve_caller_role(_agent_id)
+        # II.7 W2: extend single-field var to full (agent_id, role, session_id) triple.
+        # session_id resolved from sessions.id for audit row join-key (W4 consumes).
+        _db = await get_db()
+        _sess_row = await _db.fetch_one(
+            "SELECT id FROM sessions WHERE agent_id = ? AND status = 'active' LIMIT 1",
+            (_agent_id,),
         )
+        _session_id = str(_sess_row[0]) if _sess_row is not None else _agent_id
+        _ctx = _CallerContext(agent_id=_agent_id, role=_role, session_id=_session_id)
+        _ctx_tok = _caller_context_var.set(_ctx)
+        _tok = _caller_agent_id_var.set(_agent_id)
         try:
             async with sse.connect_sse(
                 request.scope, request.receive, request._send
@@ -542,6 +588,7 @@ async def create_mcp_server(
                 )
         finally:
             _caller_agent_id_var.reset(_tok)
+            _caller_context_var.reset(_ctx_tok)
         return Response()
 
     app = Starlette(
