@@ -1,0 +1,48 @@
+[plugin]
+name        = "hermes"
+version     = "0.1.0"
+entrypoint  = ["python", "-m", "plugins.hermes.main"]
+description = "Argus Hermes plugin — central messaging surface (V2 Phase II)"
+
+# NOTE: registration_protocol will be added at II.8 launch-spec schema finalization.
+# NOTE: operational_paths will be added at II.8 launch-spec schema finalization.
+
+[permissions]
+required_relationship = ["ancestor_of_target", "primary"]
+
+[lifecycle]
+priority = 40
+spawning_timeout_seconds = 15
+
+[lifecycle.dependencies]
+required = []
+optional = []
+
+[[capabilities]]
+type = "tools"
+[capabilities.details]
+tools = [
+    "send_message",
+    "read_message",
+    "ack_message",
+    "list_agents",
+    "spawn",
+    "kill_agent",
+    "dlq_list",
+    "audit_query",
+    "budget_report",
+    "budget_set",
+    "register_name",
+    "deregister_name",
+]
+
+[[capabilities]]
+type = "resources"
+[capabilities.details]
+uris = ["mcp://hermes/agents", "mcp://hermes/audit"]
+
+[[capabilities]]
+type = "events"
+[capabilities.details]
+subscribed = []
+published  = ["hermes.message_sent", "hermes.message_read", "hermes.agent_registered", "hermes.agent_unregistered"]
