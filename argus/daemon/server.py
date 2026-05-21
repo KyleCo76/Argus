@@ -266,7 +266,10 @@ async def _async_main() -> None:
 
         # 7. Break-glass verifier — Phase D scope; v1 returns False always.
         def _break_glass_verifier(_ctx: _CallerContext) -> bool:
-            return False  # Phase D scope
+            raise NotImplementedError(
+                "Phase E break-glass verifier; deferred to v2.X. "
+                "Wire-up site is here when Phase E break-glass arc lands."
+            )
 
         # 8. Construct RouterGate with all 6 injected dependencies.
         _router_gate = RouterGate(

@@ -96,6 +96,11 @@ TOOLS_WITH_PARENT_ARG: Final[frozenset[str]] = frozenset(
     }
 )
 
+_BREAK_GLASS_OPS: Final[frozenset[str]] = frozenset(
+    op for op, (_, _, rule_class) in OP_RULE_REGISTRY.items()
+    if rule_class == "break_glass"
+)
+
 
 # ----------------------------------------------------------------------------
 # Injected dependency types
@@ -235,6 +240,7 @@ class RouterGate:
             resolved = self._resolve(
                 caller_context,
                 target_agent_id=target_agent_id,
+                op_name=op_name,
             )
 
             # 6. Dispatch predicate.
@@ -338,6 +344,7 @@ class RouterGate:
         caller_context: CallerContext,
         *,
         target_agent_id: str,
+        op_name: str,
     ) -> ResolvedRequest:
         """Build the ResolvedRequest for predicate dispatch.
 
@@ -355,7 +362,11 @@ class RouterGate:
         is_direct_parent = self._is_direct_parent(
             caller_context["caller_session_id"], target_agent_id
         )
-        break_glass_present = self._break_glass_verifier(caller_context)
+        break_glass_present = (
+            self._break_glass_verifier(caller_context)
+            if op_name in _BREAK_GLASS_OPS
+            else False
+        )
         return ResolvedRequest(
             caller_context=caller_context,
             target_agent_id=target_agent_id,
