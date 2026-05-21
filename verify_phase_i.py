@@ -291,7 +291,7 @@ async def cri_10_crew_crewmate_cannot_spawn_recursively() -> CellResult:
     from argus.permissions.rules import OP_RULE_REGISTRY
 
     spawn_ops = {k for k in OP_RULE_REGISTRY if k in ("spawn_crew", "spawn_crewmate")}
-    if not spawn_ops:
+    if not ({"spawn_crew", "spawn_crewmate"} <= spawn_ops):
         print(
             "SKIP: CR-I 10 — spawn_crew/spawn_crewmate not yet in OP_RULE_REGISTRY "
             "(wave-3/Gate-A dependency)"

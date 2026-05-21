@@ -208,6 +208,7 @@ OP_RULE_REGISTRY: Final[
     # ── Crew/Crewmate ops (reuse "errand" rule_class; sealed 5-class invariant) ─
     # Spawn ops: deny {errand, crew, crewmate} — recursion guardrail (R-I-3).
     "create_crew": (crew_errand_rule, "ERRAND_RECURSION_DENIED", "errand"),
+    "spawn_crew": (crew_errand_rule, "ERRAND_RECURSION_DENIED", "errand"),
     "spawn_crewmate": (crew_errand_rule, "ERRAND_RECURSION_DENIED", "errand"),
     # Target ops: direct-parent or primary; same role-deny set (R-I-3).
     "clear_crewmate": (
