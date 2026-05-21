@@ -16,7 +16,7 @@ import mcp.types as mcp_types
 from mcp.server import Server
 from mcp.server.stdio import stdio_server
 
-from argus.hermes.admin_socket_client import ADMIN_ENDPOINT
+from argus.hermes.admin_socket_client import ADMIN_ENDPOINT, AdminSocketClientImpl
 from argus.plugin.manifest import load_manifest
 from argus.plugin.state_machine import PluginState
 
@@ -84,51 +84,17 @@ def _build_server() -> Server:
 
 
 async def _probe_hermes() -> bool:
-    """ZMQ probe to Hermes admin socket with up to 3 attempts (1 s delay between).
-
-    Endpoint resolved from the ADMIN_ENDPOINT constant. Retries absorb transient
-    unavailability at daemon startup (e.g. Hermes socket not yet accepting
-    connections when the subprocess first spawns).
-
-    AdminSocketClient Protocol exposes no public is_healthy(); this probe
-    uses the public ADMIN_ENDPOINT constant and mirrors _send_admin() from
-    AdminSocketClientImpl. Escalation flag raised in bootstrap STATUS_REPORT
-    to tl-workforce requesting a canonical health-check API surface.
-    """
-    import zmq
-    import zmq.asyncio  # type: ignore[import-untyped]
-
-    # TODO(v2-cleanup): Replace ZMQ direct probe with AdminSocketClient.is_healthy()
-    # once Phase G v2 amendment adds the public Protocol method. Current v1.5 probe
-    # answers "is daemon reachable?" — narrower than the sealed "is Phase G consumer
-    # healthy?" contract. False-positive window: daemon up + consumer in reconnect-
-    # with-backoff. Mitigation: CR-G item 4 verified backoff cycles are short +
-    # self-recovering. CR-H item 2 (daemon-down → failed_backoff) verified correct
-    # with this probe. See: comms/2026-05-18-tl-workforce-h-w1-aggregate-up-status-
-    # report.md §2 for full escalation analysis.
-    endpoint: str = ADMIN_ENDPOINT
-    for attempt in range(3):
-        if attempt > 0:
+    """Probes Hermes health via AdminSocketClient.is_healthy() with up to 3 attempts."""
+    client = AdminSocketClientImpl()
+    await client.start()
+    try:
+        for _ in range(3):
             await asyncio.sleep(1.0)
-        ctx = zmq.asyncio.Context()
-        sock: zmq.asyncio.Socket | None = None
-        try:
-            sock = ctx.socket(zmq.REQ)
-            sock.setsockopt(zmq.LINGER, 0)
-            sock.connect(endpoint)
-            await sock.send_json({"command": "agent-list"})
-            resp = await asyncio.wait_for(sock.recv_json(), timeout=3.0)
-            return isinstance(resp, dict)
-        except Exception as exc:
-            _log.debug("workforce: Hermes probe attempt %d/3 failed: %s", attempt + 1, exc)
-        finally:
-            if sock is not None:
-                try:
-                    sock.close(linger=0)
-                except Exception:
-                    pass
-            ctx.destroy(linger=0)
-    return False
+            if client.is_healthy():
+                return True
+        return False
+    finally:
+        await client.stop()
 
 
 async def _lifecycle_init() -> PluginState:

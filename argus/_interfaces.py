@@ -1207,6 +1207,15 @@ class AdminSocketClient(Protocol):
         """Stop the polling task; close socket + context. Idempotent."""
         ...
 
+    def is_healthy(self) -> bool:
+        """Returns True iff Phase G consumer is healthy.
+
+        Semantic: Phase G admin-socket consumer is connected to daemon AND
+        Signal B subscription is functional. Narrower than mere daemon-
+        reachability — matches sealed plan §H line 878 contract.
+        """
+        ...
+
     async def pull_inbox_snapshot(
         self,
         agent_id: str,

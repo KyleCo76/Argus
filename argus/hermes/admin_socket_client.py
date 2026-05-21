@@ -288,6 +288,10 @@ class AdminSocketClientImpl:
             self._zmq_ctx.destroy(linger=0)
             self._zmq_ctx = None
 
+    def is_healthy(self) -> bool:
+        """Implements AdminSocketClient.is_healthy() Protocol method."""
+        return self._connected
+
     async def pull_inbox_snapshot(
         self,
         agent_id: str,
