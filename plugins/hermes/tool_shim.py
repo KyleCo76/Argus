@@ -5,14 +5,13 @@ Wave-1: stubs return not_wired placeholder. II.2 wires actual admin-socket calls
 from __future__ import annotations
 
 import logging
-from typing import Annotated, Any
+from typing import Any
 
-from pydantic import BaseModel, StringConstraints
+from pydantic import BaseModel
+
+from argus.plugin.hermes_name_resolver import AgentId
 
 _log = logging.getLogger(__name__)
-
-# TODO: from argus.plugin.hermes_name_resolver import AgentId once name-keyed-translation-w1 lands
-AgentId = Annotated[str, StringConstraints(pattern=r"^[a-zA-Z][a-zA-Z0-9_-]*$")]
 
 _STUB: dict[str, str] = {
     "status": "not_wired",

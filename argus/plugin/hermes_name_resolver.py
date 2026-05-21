@@ -9,14 +9,15 @@ from __future__ import annotations
 import logging
 import sqlite3
 import time
+from typing import Annotated
 
-from pydantic import constr
+from pydantic import StringConstraints
 
 _log = logging.getLogger(__name__)
 
 # §2.5 T5 canonical AgentId regex — cross-PR ID-shape contract.
 # Other wave-1 workers IMPORT from here; do NOT re-declare elsewhere.
-AgentId = constr(pattern=r'^[a-z][a-z0-9-]{0,62}[a-z0-9]$', strict=True)
+AgentId = Annotated[str, StringConstraints(pattern=r'^[a-z][a-z0-9-]{0,62}[a-z0-9]$', strict=True)]
 
 _SCHEMA_SQL = """
 CREATE TABLE IF NOT EXISTS hermes_names (
