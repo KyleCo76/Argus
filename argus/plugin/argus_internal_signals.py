@@ -63,6 +63,7 @@ async def emit_internal_signal(
     Returns the shim's response dict (placeholder envelope at wave-1
     until II.2 wires admin-socket; production behavior arrives with II.2).
     """
+    # lazy import: avoids circular dep with plugins.hermes at module load; promote after II.2
     from plugins.hermes.tool_shim import send_message
     content = format_internal_signal_content(signal_name, payload)
     response = await send_message(
@@ -85,8 +86,17 @@ def _write_audit_row(
     response: dict,
 ) -> None:
     """Insert audit row with event_type=argus_internal_signal."""
-    # Wave-1 stub: log only; real audit write wired at II.2 alongside daemon migration.
-    _log.info(
-        "argus_internal_signal: signal_name=%s target=%s response_status=%s",
-        signal_name, target, response.get("status"),
+    import json
+    import time
+    details = json.dumps({
+        "signal_name": signal_name,
+        "target": target,
+        "content": content,
+        "response_status": response.get("status", "unknown"),
+    })
+    conn.execute(
+        "INSERT INTO audit_log (ts, source, agent_id, plugin_id, event_type, details) "
+        "VALUES (?, ?, ?, ?, ?, ?)",
+        (int(time.time()), "plugin", "pm-argus", "hermes", "argus_internal_signal", details),
     )
+    conn.commit()

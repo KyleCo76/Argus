@@ -10,12 +10,14 @@ v1.5 close_session: direct tmux kill-window (Phase D not built).
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import sqlite3
 import subprocess
 import time
 from typing import Any
 
+from argus.plugin.argus_internal_signals import emit_internal_signal
 from argus.plugin.events import EventBusImpl
 from plugins.workforce.retention import _db_path, get_errand, mark_errand_failed
 
@@ -147,6 +149,18 @@ class WorkforceSignals:
             errand_id,
             signal_used,
             event_name,
+        )
+        _wc_payload = json.dumps({
+            "errand_id": errand_id,
+            "signal_used": signal_used,
+            "event_name": event_name,
+            "completed_at": now,
+        })
+        await emit_internal_signal(
+            signal_name="worker_complete",
+            target="pm-argus",
+            payload=_wc_payload,
+            audit_conn=None,  # workforce plugin DB ≠ core DB; II.7 ContextVar will inject
         )
 
 
