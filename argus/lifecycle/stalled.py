@@ -24,6 +24,7 @@ from datetime import UTC, datetime
 from typing import Literal, Protocol
 
 from argus._interfaces import Database, HookSemantic
+from argus.plugin.argus_internal_signals import emit_internal_signal
 
 _log = logging.getLogger(__name__)
 
@@ -173,6 +174,7 @@ class _SessionRow:
     tmux_window_name: str  # from claimed_sessions.tmux_session_name
     stalled_flag: int
     stalled_since: int | None
+    parent_agent_id: str | None  # from claimed_sessions; None for root agents
 
 
 # ---------------------------------------------------------------------------
@@ -180,7 +182,7 @@ class _SessionRow:
 # ---------------------------------------------------------------------------
 
 _SQL_ACTIVE_SESSIONS = (
-    "SELECT s.agent_id, cs.tmux_session_name, s.stalled_flag, s.stalled_since "
+    "SELECT s.agent_id, cs.tmux_session_name, s.stalled_flag, s.stalled_since, cs.parent_agent_id "
     "FROM sessions s "
     "JOIN claimed_sessions cs ON cs.claimed_by_agent_id = s.agent_id "
     "WHERE s.status = 'active' AND cs.status = 'active'"
@@ -304,6 +306,7 @@ class StalledDetector:
                 tmux_window_name=str(row[1]),
                 stalled_flag=int(row[2]),
                 stalled_since=int(row[3]) if row[3] is not None else None,
+                parent_agent_id=str(row[4]) if row[4] is not None else None,
             )
             try:
                 await self._evaluate_session(session, now_ts)
@@ -444,6 +447,33 @@ class StalledDetector:
             transition_id,
             threshold_used,
         )
+
+        # II.6 internal signal emission (additive — alongside existing session_stalled emission).
+        # Falls back to "pm-argus" when parent_agent_id is not populated
+        # (root agents + migration NULL backfill).
+        signal_target = session.parent_agent_id or "pm-argus"
+        signal_payload = json.dumps(
+            {
+                "agent_id": session.agent_id,
+                "transition_id": transition_id,
+                "role": session.role,
+                "threshold_used": threshold_used,
+                "stalled_since": now_ts,
+            },
+            sort_keys=True,
+        )
+        try:
+            await emit_internal_signal(
+                signal_name="session_stalled",
+                target=signal_target,
+                payload=signal_payload,
+                urgency="normal",
+            )
+        except Exception:
+            _log.exception(
+                "emit_internal_signal failed for session_stalled agent_id=%s; continuing",
+                session.agent_id,
+            )
 
     async def _clear_stalled_flag(self, agent_id: str) -> None:
         """UPDATE sessions SET stalled_flag=0, stalled_since=NULL WHERE agent_id=?.

@@ -26,6 +26,7 @@ Design decisions:
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import os
 import pathlib
@@ -47,6 +48,7 @@ from argus._interfaces import (
     ProcessHandle,
     ProcessSupervisor,
 )
+from argus.plugin.argus_internal_signals import emit_internal_signal
 from argus.plugin.control_plane import ControlPlaneServer, LifecycleHandler
 from argus.plugin.manifest import PluginManifest, load_manifest
 from argus.plugin.state_machine import PluginState, StateMachine
@@ -444,6 +446,22 @@ class PluginSupervisor:
             # 2. Phase F lifecycle cleanup (each no-op if surface is None)
             if self._aggregator is not None:
                 await self._aggregator.on_plugin_unhealthy(plugin_id)
+            # II.6 internal signal emission (additive — alongside on_plugin_unhealthy callback).
+            try:
+                await emit_internal_signal(
+                    signal_name="plugin_unhealthy",
+                    target="pm-argus",
+                    payload=json.dumps(
+                        {"plugin_id": plugin_id, "trigger": "on_exit_callback"},
+                        sort_keys=True,
+                    ),
+                    urgency="normal",
+                )
+            except Exception:
+                log.exception(
+                    "emit_internal_signal failed for plugin_unhealthy plugin_id=%s; continuing",
+                    plugin_id,
+                )
             if self._event_bus is not None:
                 self._event_bus.unsubscribe(plugin_id)
                 self._event_bus.unregister_plugin_callback(plugin_id)  # type: ignore[attr-defined]
