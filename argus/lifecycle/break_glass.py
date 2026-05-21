@@ -311,12 +311,27 @@ def verify_break_glass_token(provided: str | bytes) -> bool:
     return hmac.compare_digest(stored_hash, computed_hash)
 
 
-async def get_active_token_row() -> dict[str, Any] | None:
-    """Return {id, sha256_hash, created_at} for the current active token, or None.
+async def get_active_token_id() -> int | None:
+    """Return the id of the current active break_glass token, or None.
 
-    Callers MUST NOT log the sha256_hash value; log only the row id.
-    Used by yield_reclaim to record break_glass_token_id in session_reclaimed
-    audit payload (joint memo §4).
+    Safe public API — no token hash exposure. Use for audit-row writes
+    + accountability tracking (joint memo §4).
+    """
+    db = await get_db()
+    row = await db.fetch_one(
+        "SELECT id FROM break_glass_tokens"
+        " WHERE rotated_out_at IS NULL LIMIT 1"
+    )
+    return int(row[0]) if row is not None else None
+
+
+async def _get_active_token_hash() -> dict[str, Any] | None:
+    """INTERNAL — Return {id, sha256_hash, created_at} for hash-verification only.
+
+    Callers MUST NOT log the sha256_hash value (sealed invariant).
+    Use ONLY for break-glass token verification flow (Phase E arc).
+    Module-private (underscore prefix); external consumers should call
+    get_active_token_id() instead.
     """
     db = await get_db()
     row = await db.fetch_one(

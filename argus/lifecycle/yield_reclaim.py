@@ -39,6 +39,7 @@ from typing import Protocol
 
 from argus._interfaces import CallerContext
 from argus.db import get_db
+from argus.lifecycle.break_glass import get_active_token_id
 from argus.lifecycle.close import AuditLogWriter
 
 _log = logging.getLogger(__name__)
@@ -115,9 +116,6 @@ _SQL_INSERT_OR_REPLACE_LOCK = (
     "INSERT OR REPLACE INTO primary_lock"
     " (id, primary_agent_id, claimed_at, last_heartbeat)"
     " VALUES (1, ?, ?, ?)"
-)
-_SQL_GET_ACTIVE_TOKEN_ID = (
-    "SELECT id FROM break_glass_tokens WHERE rotated_out_at IS NULL LIMIT 1"
 )
 _SQL_INSERT_AUDIT = (
     "INSERT INTO audit_log"
@@ -253,13 +251,12 @@ async def reclaim_session(
         lock_row = await db.fetch_one(_SQL_GET_PRIMARY_LOCK)
         from_agent_id: str | None = str(lock_row[0]) if lock_row is not None else None
 
-        token_row = await db.fetch_one(_SQL_GET_ACTIVE_TOKEN_ID)
-        if token_row is None:
+        token_id = await get_active_token_id()
+        if token_id is None:
             raise RuntimeError(
                 "reclaim_session: no active row in break_glass_tokens"
                 " (partial-unique-index idx_break_glass_active should guarantee one)"
             )
-        token_id: int = int(token_row[0])
 
         now = int(time.time())
         await db.execute(_SQL_INSERT_OR_REPLACE_LOCK, (by_agent_id, now, now))
