@@ -30,3 +30,8 @@ type = "events"
 [capabilities.details]
 subscribed = ["hermes.message_sent", "session_stalled", "session_closed"]
 published  = ["errand_dispatched", "errand_completed", "errand_failed", "errand_auto_closed"]
+
+[[capabilities]]
+type = "hook_contributions"
+[capabilities.details]
+UserPromptSubmit = [{ plugin_id = "workforce", priority = 50, matcher = "", hooks = [{ type = "command", command = "/home/claude/Projects/kyle-projects/argus/hooks/argus-workforce-errand-instructions.sh" }] }]
