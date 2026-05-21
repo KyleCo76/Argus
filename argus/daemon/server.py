@@ -440,6 +440,17 @@ async def _async_main() -> None:
         )
         _log.info("Phase H workforce retention sweeper task started")
 
+        # === II.7 W4: audit-chain integrity check at startup (observability) ===
+        from argus.daemon.audit_reader import verify_chain  # noqa: PLC0415
+        _chain_status = verify_chain(_parent_lookup_conn)
+        if _chain_status is not None:
+            _log.error(
+                "Audit log chain-break detected at row %d (expected=%s actual=%s); "
+                "manual investigation required",
+                _chain_status.row_id, _chain_status.expected_hash, _chain_status.actual_hash,
+            )
+        # else: chain intact (or no chain rows yet) — proceed silently
+
         # 5. Signal systemd readiness. Fires AFTER uvicorn has bound the TCP
         #    socket (lifespan startup runs post-bind) and AFTER db + supervisor
         #    are fully initialized above. No-op outside systemd.

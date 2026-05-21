@@ -100,6 +100,11 @@ async def send_message(
 
     caller_ctx = _caller_context_var.get()
 
+    # Self-impersonation ACL-skip: when effective_sender == caller_agent_id (or None),
+    # the ACL gate is bypassed. Safe because self-impersonation is semantically a no-op
+    # (sender == effective_sender → no privilege escalation possible). Comment retained
+    # per CEO §13 W3 F-MINOR-1; remove if future policy treats self-impersonation as
+    # auditable distinct from no-effective-sender.
     if effective_sender is not None and (
         caller_ctx is None or effective_sender != caller_ctx.agent_id
     ):
