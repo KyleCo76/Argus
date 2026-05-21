@@ -429,6 +429,12 @@ async def _async_main() -> None:
         # feedback_path_a_pm_authorized_direct_fix pattern (tl-workforce decision #4).
         from plugins.workforce.retention import _init_schema, run_hourly_sweeper  # noqa: PLC0415
         _init_schema()
+        # (I-MA2) V2 Phase I crews + crewmates schema init — CEO §13 CR-I aggregate
+        # verdict MA-2 (2026-05-20 ~23:50Z); HARD Phase II precondition. Without this,
+        # first runtime insert_crew/insert_crewmate would fail OperationalError.
+        from plugins.workforce.crews import _init_schema as _crews_init_schema  # noqa: PLC0415
+        _crews_init_schema()
+        _log.info("V2 Phase I crews + crewmates schema initialized")
         _sweeper_task = asyncio.create_task(
             run_hourly_sweeper(), name="workforce-hourly-sweeper"
         )
