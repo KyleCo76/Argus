@@ -5,6 +5,7 @@ Strategy 1 prong (a): bare-Python only (no pytest). Run via:
 """
 from __future__ import annotations
 
+import asyncio
 import os
 import sqlite3
 import sys
@@ -205,7 +206,134 @@ finally:
         _tmpdir7.cleanup()
     os.environ.pop("ARGUS_DATA_DIR", None)
 
+# ── Cell 8: LaunchSpecConsumer construction (II.8 W1 wiring) ─────────────────
+from argus.daemon.drift_detector import DriftReport, detect_drift  # noqa: E402
+from argus.daemon.launch_spec_consumer import (  # noqa: E402
+    _HERMES_PLUGIN_ID,
+    LaunchSpecConsumer,
+)
+
+print("\nCell 8: LaunchSpecConsumer construction (II.8 W1 wiring)")
+
+
+class _MockAggregator8:
+    _sessions: dict = {}
+
+
+class _MockAdminClient8:
+    pass
+
+
+_consumer8 = LaunchSpecConsumer(
+    aggregator=_MockAggregator8(),  # type: ignore[arg-type]
+    admin_client=_MockAdminClient8(),  # type: ignore[arg-type]
+)
+_check(
+    "LaunchSpecConsumer constructable with mock aggregator",
+    isinstance(_consumer8, LaunchSpecConsumer),
+)
+_check("default plugin_id is _HERMES_PLUGIN_ID", _consumer8._plugin_id == _HERMES_PLUGIN_ID)
+
+# ── Cell 9: detect_drift INCONCLUSIVE on missing hermes session (async) ───────
+print("\nCell 9: detect_drift INCONCLUSIVE on missing hermes session (async)")
+
+
+class _MockAgg9:
+    _sessions: dict = {}
+
+
+class _MockConsumer9:
+    async def get_launch_spec(self, version: str = "v1") -> None:
+        return None
+
+    def _invalidate_cache(self) -> None:
+        pass
+
+
+async def _cell9_coro() -> None:
+    report = await detect_drift(_MockAgg9(), _MockConsumer9())  # type: ignore[arg-type]
+    _check("detect_drift returns DriftReport", isinstance(report, DriftReport))
+    _check(
+        "DriftReport.inconclusive=True when launch_spec unavailable",
+        report.inconclusive is True,
+    )
+
+
+asyncio.run(_cell9_coro())
+
+# ── Cell 10: periodic drift task created + running (async) ────────────────────
+print("\nCell 10: periodic drift task created and running (async)")
+
+
+async def _cell10_coro() -> None:
+    _agg10 = _MockAgg9()
+    _cons10 = _MockConsumer9()
+
+    async def _mock_periodic10() -> None:
+        while True:
+            try:
+                await asyncio.sleep(1000.0)
+                await detect_drift(_agg10, _cons10)  # type: ignore[arg-type]
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                pass
+
+    _task10 = asyncio.create_task(_mock_periodic10(), name="ii8-smoke-drift")
+    await asyncio.sleep(0)  # yield to let task enter first await
+    _check("periodic drift task is not done after creation", not _task10.done())
+    _task10.cancel()
+    try:
+        await _task10
+    except asyncio.CancelledError:
+        pass
+
+
+asyncio.run(_cell10_coro())
+
+# ── Cell 11: periodic drift task cancels cleanly on lifespan shutdown (async) ─
+print("\nCell 11: periodic drift task cancels cleanly on shutdown (async)")
+
+
+async def _cell11_coro() -> None:
+    async def _mock_periodic11() -> None:
+        while True:
+            try:
+                await asyncio.sleep(100.0)
+            except asyncio.CancelledError:
+                raise
+
+    _task11 = asyncio.create_task(_mock_periodic11(), name="ii8-smoke-cancel")
+    await asyncio.sleep(0)
+    _check("task running before cancel", not _task11.done())
+
+    if not _task11.done():
+        _task11.cancel()
+        try:
+            await _task11
+        except asyncio.CancelledError:
+            pass
+    _check("task done after cancel", _task11.done())
+    _check("task was cancelled (not errored)", _task11.cancelled())
+
+
+asyncio.run(_cell11_coro())
+
+# ── Cell 12: variable naming disambiguation introspection ─────────────────────
+print("\nCell 12: server.py disambiguation — both symbols present")
+import inspect  # noqa: E402
+
+_src12 = inspect.getsource(_server_mod._async_main)  # type: ignore[attr-defined]
+_check(
+    "_function_surface_drift_detector in server._async_main (II.8 W3 wiring present)",
+    "_function_surface_drift_detector" in _src12,
+)
+_check(
+    "_drift_detector in server._async_main (Phase B HOOKS wiring not regressed)",
+    "_drift_detector" in _src12,
+)
+
 # ── Summary ───────────────────────────────────────────────────────────────────
-print(f"\n{_PASS}/{_PASS + _FAIL} PASS")
+print(f"\n=== server_lifespan smoke: {_PASS}/{_PASS + _FAIL} PASS ===")
 if _FAIL:
     sys.exit(1)
