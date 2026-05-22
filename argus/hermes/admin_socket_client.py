@@ -347,6 +347,31 @@ class AdminSocketClientImpl:
             recent_msg_ids=recent_msg_ids,
         )
 
+    async def dry_run_launch(
+        self,
+        agent_id: str,
+        role: str,
+        parent_id: str = "ceo-1",
+        workdir: str | None = None,
+    ) -> dict[str, Any]:
+        """Invoke the dry_run_launch admin RPC and return the raw response dict.
+
+        Wire-format: command="dry_run_launch" (SNAKE_CASE per hermes 6d7d276
+        wiring.py:2633). NOT kebab — that is the deferred CLI subcommand.
+
+        Returns raw response dict (status='ok' or status='error').
+        Raises ZMQError / asyncio.TimeoutError on socket failure; caller handles.
+        """
+        request: dict[str, Any] = {
+            "command": "dry_run_launch",
+            "agent_id": agent_id,
+            "role": role,
+            "parent_id": parent_id,
+        }
+        if workdir is not None:
+            request["workdir"] = workdir
+        return await self._send_admin(request)
+
     # === Polling loop + helpers (internal; NOT in Protocol) ===
 
     def _create_socket(self) -> zmq.asyncio.Socket:
