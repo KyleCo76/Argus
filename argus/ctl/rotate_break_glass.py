@@ -40,6 +40,13 @@ def register(subparsers: argparse._SubParsersAction[argparse.ArgumentParser]) ->
 
 
 async def run(args: argparse.Namespace) -> int:
+    from argus.ctl._auth import verify_aletheia_key_from_env
+    try:
+        verify_aletheia_key_from_env()
+    except Exception as exc:
+        _log.warning("rotate-break-glass: auth denied: %s", exc)
+        return 4  # EXIT_AUTH_DENIED (LC-T21)
+
     import getpass
 
     from argus.lifecycle.break_glass import rotate_break_glass, verify_break_glass_token

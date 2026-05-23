@@ -21,6 +21,7 @@ from argus.claim.cli import (
     format_claim_record,
 )
 from argus.claim.manager import ClaimManager
+from argus.ctl._auth import verify_aletheia_key_from_env
 from argus.db import get_db  # singleton accessor; concrete in argus/db/__init__.py
 
 
@@ -58,10 +59,10 @@ async def run(args: argparse.Namespace) -> int:
     force: bool = args.force
     verify_tmux: bool = not args.no_verify_tmux
 
-    db = await get_db()
-    mgr = ClaimManager(db)
-
     try:
+        verify_aletheia_key_from_env()
+        db = await get_db()
+        mgr = ClaimManager(db)
         record = await mgr.claim(
             name,
             claim_type="manual",

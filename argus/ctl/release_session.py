@@ -14,6 +14,7 @@ import argparse
 
 from argus.claim.cli import EXIT_OK, error_to_exit_code, format_claim_record
 from argus.claim.manager import ClaimManager
+from argus.ctl._auth import verify_aletheia_key_from_env
 from argus.db import get_db
 
 
@@ -30,10 +31,10 @@ async def run(args: argparse.Namespace) -> int:
     """Execute the release. Returns argus-ctl exit code."""
     name: str = args.name
 
-    db = await get_db()
-    mgr = ClaimManager(db)
-
     try:
+        verify_aletheia_key_from_env()
+        db = await get_db()
+        mgr = ClaimManager(db)
         record = await mgr.release(name)
     except Exception as exc:  # noqa: BLE001
         print(f"argus-ctl release-session: {exc}", flush=True)

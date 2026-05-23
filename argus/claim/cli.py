@@ -14,11 +14,13 @@ from argus.claim.manager import (
     SessionNotFoundError,
     SessionVanishedError,
 )
+from argus.ctl._auth import AuthKeyError
 
 EXIT_OK = 0
 EXIT_FAILED = 1
 EXIT_INVALID_INPUT = 2
 EXIT_VANISHED_BLOCKED = 3  # vanished without --force; refuse
+EXIT_AUTH_DENIED = 4  # LC-T21: LIVETEST_ALETHEIA_KEY validation failed
 
 
 def format_claim_record(record: ClaimRecord) -> str:
@@ -35,6 +37,8 @@ def format_claim_record(record: ClaimRecord) -> str:
 
 def error_to_exit_code(exc: Exception) -> int:
     """Map known ClaimManager exceptions to argus-ctl exit codes."""
+    if isinstance(exc, AuthKeyError):
+        return EXIT_AUTH_DENIED
     if isinstance(exc, SessionVanishedError):
         return EXIT_VANISHED_BLOCKED
     if isinstance(exc, (SessionNotFoundError, NoActiveClaimError)):
