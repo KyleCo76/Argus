@@ -1,0 +1,12 @@
+monitor started
+12:38 n=3
+12:40 n=4
+12:42 n=6
+12:44 n=9
+12:46 n=26
+{"scenario":"tier-c-25-concurrency-mixed-ops-burst","verdict":"PASS","evidence":"active=4 orphans=0"}
+12:48 n=49
+12:50 n=51
+12:52 n=54
+{"scenario":"tier-c-37-chaos-daemon-restart-active-claims","verdict":"FAIL","evidence":"pre=5 post=5 respawn_ok=0 new_claim_rc=0"}
+COMPLETE n=54
