@@ -156,13 +156,19 @@ async def create_initial_token(by_agent_id: str) -> int:
     token_bytes = secrets.token_bytes(TOKEN_BYTES)
     sha256_hash = hashlib.sha256(token_bytes).hexdigest()
     try:
-        _atomic_write_token_file(token_bytes)
-
         db = await get_db()
         now = int(time.time())
 
         await db.execute("BEGIN IMMEDIATE")
         try:
+            # In-transaction guard (TOCTOU-safe): idx_break_glass_active partial unique
+            # does not prevent duplicate NULL rows in SQLite — explicit check required.
+            existing = await db.fetch_one(
+                "SELECT id FROM break_glass_tokens WHERE rotated_out_at IS NULL LIMIT 1"
+            )
+            if existing is not None:
+                raise sqlite3.IntegrityError("active break-glass token already exists")
+            _atomic_write_token_file(token_bytes)  # FILE FIRST (crash-recovery invariant)
             await db.execute(
                 "INSERT INTO break_glass_tokens"
                 " (sha256_hash, created_at, rotated_out_at)"

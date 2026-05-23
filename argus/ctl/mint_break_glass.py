@@ -29,9 +29,8 @@ async def run(args: argparse.Namespace) -> int:
     from argus.db import get_db
     from argus.lifecycle.break_glass import create_initial_token
 
-    # Application-level guard: idx_break_glass_active partial unique index
-    # does not enforce the constraint for NULL values in SQLite (NULLs are
-    # treated as distinct). Check explicitly before calling create_initial_token.
+    # Fast-path guard: avoids token file write overhead for obvious duplicate.
+    # Authoritative TOCTOU-safe check is inside BEGIN IMMEDIATE in create_initial_token.
     db = await get_db()
     existing = await db.fetch_one(
         "SELECT id FROM break_glass_tokens WHERE rotated_out_at IS NULL LIMIT 1"
