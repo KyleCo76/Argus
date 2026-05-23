@@ -62,6 +62,21 @@ All 8 pre-flight disciplines carry forward verbatim from Tier B DRAFT-5 §0.4. *
 
 - **Discipline #9 (Tier C NEW):** Harness-build worker brief MUST grep-enumerate every tmux window + Aletheia keyfile + livetest-prefix convention BEFORE finalizing. Banked LC-T4 (verify symbols exist) + LC-T19 (variable rebinding hazard) + worker brief absolute-path discipline apply with HEIGHTENED rigor for harness scope (cross-session orchestration introduces N-tier shadowing risk).
 
+### §0.5 — Tier C iter-1 hard gates (NEW; folded post-CEO #4 §13 STAMP)
+
+**Per CEO #4 §13 STAMP** (`comms/2026-05-23-ceo4-section-13-stamp-tier-c-draft-1-harness-dispatch-auth.md` §1 + §5) and PM-Hermes LC-T9 n=7 Q1 substantive flag:
+
+**Iter-1 driver dispatch is GATED on ALL of:**
+
+1. **§2.1.6 harness verification smoke-test PASS** (multi-session minimal workflow end-to-end). Without this, iter-1 cannot execute §2.2-§2.9 reliably.
+2. **II.7 wave-closure LANDED + verified** (W1 joint-design memo + W2 fast-path-acl + W3 effective-sender-wireup + W4 lifespan-integration). Without this, §2.9 cross-PM API scenarios fail on absent Argus-plugin substrate. Hermes-side ownership for landing; PM-Argus pre-flight-verifies.
+3. **Harness §2.1.1-§2.1.7 deliverables LANDED** (§2.1.3 either patched OR config-doc per discovery-phase verdict; §2.1.8 OPTIONAL).
+4. **Per-worker §13 surfaces resolved** (any harness worker §13 FINDING requires PR-A close before iter-1 fires).
+
+**§2.9 iter-1 sub-scope MAY be deferred to iter-2** if II.7 wave-closure trails harness build — iter-1 fires with §2.2-§2.8 scope; §2.9 absorbs in iter-2 once II.7 LANDED. PM-Argus dispatch-time decision.
+
+**Hermes daemon `send_message` handler stall** (banked `feedback_hermes_send_message_handler_stall`; n=4+ sustained) is NOT a Tier C hard gate — L0 file-pointer workaround sustained throughout Tier B. PM-Hermes-side daemon restart at next clean boundary may resolve; tracked separately as V2 livetest iteration-2 regression scenario candidate.
+
 ---
 
 ## §1 — Sealed invariants + counter-test discipline
@@ -485,7 +500,7 @@ All 8 pre-flight disciplines carry forward verbatim from Tier B DRAFT-5 §0.4. *
 | Setup | scenario claimed by pm-A; pm-B (non-claimant) attempts release |
 | Action | `argus-ctl release-session --session-id sess-test --agent-id pm-B` |
 | Disposition decision | **PM-Argus elects (after Tier B iter-4 analysis):** DOCUMENT silent-idempotency parallel to F-iter3-1 → consistent CLI contract: "report current claim state; do not modify if not-claimant; do not error." Tradeoff: aligns with claim-session semantics + reduces error-flood for misrouted release attempts; offsets by relying on auth-gate (only valid-scope keys can invoke release-session at all). |
-| §13 surface | **Required:** CEO #4 +/PM-Hermes alignment-check on whether this aligns with broader CLI contract design. Banks decision as `feedback_argus_cli_silent_idempotency_contract` if endorsed. |
+| §13 STAMPED (CEO #4 2026-05-23 ~13:35Z) | **ENDORSED.** Formal pin parallel to F-iter3-1 STAMP per `comms/2026-05-23-ceo4-section-13-stamp-tier-c-draft-1-harness-dispatch-auth.md` §2. Pin: `release-session` called by non-claimant → RC=0 + state-unchanged (no spurious mutation; idempotent semantics). Banked rationale: anti-sycophancy boundary check — silent-null is fine when operation produced the requested state. PM-Argus crystallizes as `feedback_argus_cli_silent_idempotency_contract` per typical post-batch banking pattern. |
 | Counter-test | pm-A (real claimant) release → succeeds (revert-prove the claim WAS releaseable; not a permanent-claim bug) |
 
 ---
@@ -911,7 +926,8 @@ Per Tier B settled-batch:
 
 | Sub-scope | Worker class | Brief style | Notes |
 |---|---|---|---|
-| §2.1 harness build | sonnet 4.6 (200k ctx) | skeleton-heavy + grep-verify gates | Multi-deliverable; ~3-6hr scope per LC-T13 velocity estimate |
+| §2.1.1/§2.1.2/§2.1.4/§2.1.5/§2.1.6/§2.1.7 harness build | sonnet 4.6 (200k ctx) | skeleton-heavy + grep-verify gates | Multi-deliverable; parallel waves per CEO §13 STAMP §3; ~3-6hr scope per LC-T13 velocity estimate |
+| §2.1.3 livetest daemon hardening — DISCOVERY-PHASE FIRST | sonnet 4.6 (inspection scope) | grep + capacity-survey brief; reports patch-needed-or-not + config-doc verdict | Routing decision: **patch needed** → escalate to PM-Hermes (Hermes-domain code change); **config-only** → PM-Argus path-a direct authoring (sub-200-char precedent; LC-PR-A pattern); per CEO §13 STAMP §3 |
 | §2.2-§2.3 carryover | sonnet 4.6 | one-script-per-scenario pattern | Already-defined scenarios; mostly text-carryover |
 | §2.4-§2.6 carryover/spec | sonnet 4.6 | one-script-per-scenario + §13 surface for §2.6 | §2.6 is design decision elevation |
 | §2.7 concurrency | sonnet 4.6 (long ctx if needed) | parallelism patterns + chaos cleanup | Iter timing 4-6hr |
