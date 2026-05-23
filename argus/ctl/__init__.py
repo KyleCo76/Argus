@@ -56,7 +56,18 @@ def main(argv: list[str] | None = None) -> int:
         # coroutine runs. Subcommands call `await get_db()` without arguments,
         # expecting daemon lifespan (or this dispatcher) to have primed it.
         await get_db(db_path=db_path)
-        return await sc.run(args)
+        try:
+            return await sc.run(args)
+        finally:
+            # Close the aiosqlite background thread so the CLI process exits
+            # cleanly after asyncio.run() returns. Without this the thread
+            # keeps argus-ctl alive past subcommand output → hang (RC=124
+            # under `timeout`). Daemon lifespan handles its own close path;
+            # this only fires when the CLI dispatcher primed get_db.
+            import argus.db as _db_module  # noqa: PLC0415
+            if _db_module._DB is not None:
+                await _db_module._DB._conn.close()
+                _db_module._DB = None
 
     return asyncio.run(_wrapped())
 

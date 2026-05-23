@@ -1,25 +1,31 @@
-"""Bare-Python smoke for argus/ctl/__init__.py (dispatcher) — 1 cell, no pytest.
+"""Bare-Python smoke for argus/ctl/__init__.py (dispatcher) — 2 cells, no pytest.
 
 Run: .venv/bin/python -m argus.ctl.dispatcher_test
 
-Verifies the CLI dispatcher primes the get_db() process-singleton with db_path
-before running subcommand coroutines. Regression guard for the
-"First get_db() call must specify db_path" RuntimeError surfaced by Tier B iter-1.
+Cell 1 — Regression guard for "First get_db() call must specify db_path"
+RuntimeError (iter-1 CRITICAL-1; PR-A 991ac2f).
 
-Counter-test (PR-A revert-prove): remove the get_db prime in
-argus/ctl/__init__.py:main → run this test → expect FAIL with RuntimeError;
-restore → expect PASS.
+Cell 2 — Regression guard for argus-ctl hang post-subcommand (iter-2 CRITICAL
+Finding A; PR-A this commit). Verifies dispatcher closes aiosqlite background
+thread so subprocess invocation exits cleanly within deadline.
+
+Counter-test (PR-A revert-prove): remove the get_db prime / connection close
+in argus/ctl/__init__.py:main → run this test → expect FAIL; restore → expect
+PASS.
 """
 
 from __future__ import annotations
 
 import os
+import subprocess
 import sys
 import tempfile
 
 
 def main() -> int:
-    # Cell 1: dispatcher primes get_db() singleton before subcommand coroutine.
+    rc = 0
+
+    # ── Cell 1: dispatcher primes get_db() singleton ───────────────────────────
     tmpdir = tempfile.mkdtemp(prefix="argus-ctl-dispatcher-smoke-")
     os.environ["ARGUS_DATA_DIR"] = tmpdir
 
@@ -39,14 +45,39 @@ def main() -> int:
             print(f"FAIL cell 1: dispatcher did not prime get_db: {exc}", flush=True)
             return 1
         raise
-
-    # Subcommand exit_code may be any value (claim outcome varies in tmpdir env);
-    # the contract under test is "no RuntimeError on the get_db prime path."
     print(
         f"PASS cell 1: dispatcher primed get_db; subcommand exit_code={exit_code}",
         flush=True,
     )
-    return 0
+
+    # ── Cell 2: dispatcher closes aiosqlite thread → subprocess exits ──────────
+    # argus-ctl as installed binary must terminate cleanly within deadline.
+    # Pre-fix: aiosqlite background thread persists → process hangs → SIGTERM.
+    # Post-fix: connection close in _wrapped's finally → clean exit.
+    tmpdir2 = tempfile.mkdtemp(prefix="argus-ctl-hang-smoke-")
+    env = {**os.environ, "ARGUS_DATA_DIR": tmpdir2}
+    try:
+        result = subprocess.run(
+            ["argus-ctl", "claim-session", "hang-smoke-test",
+             "--no-verify-tmux", "--agent-id", "smoke"],
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=10,  # deadline: 10s is generous; pre-fix hangs indefinitely
+        )
+    except subprocess.TimeoutExpired:
+        print(
+            "FAIL cell 2: argus-ctl hung past 10s deadline (aiosqlite thread "
+            "kept process alive post-subcommand)",
+            flush=True,
+        )
+        return 1
+    print(
+        f"PASS cell 2: argus-ctl exited cleanly within deadline; rc={result.returncode}",
+        flush=True,
+    )
+
+    return rc
 
 
 if __name__ == "__main__":
