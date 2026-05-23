@@ -113,7 +113,7 @@ For any scenario testing auth/ACL/break-glass/admin-override:
 - **Proxy-assertion forbidden:** scenarios MUST NOT use mocked auth bypasses or test-only escape hatches
 - **9-iteration lineage:** PR #47 pattern — for any CRITICAL finding fix, the counter-test must be exercised 9 iterations post-fix to confirm robustness
 - **Banking on finding:** if counter-test reveals a real bug, the FIX must close the counter-test path; bank as `feedback_<area>_counter_test_<finding>.md`
-- **Total counter-test scenarios in suite: 18** (see §6 enumeration; spans §2.1 / §2.4 / §2.5 / §2.6 / §2.7; +2 from DRAFT-1 = LC-T9 Gap A+B session_key counter-tests)
+- **Total counter-test scenarios in suite: 16** (DRAFT-3; see §6 enumeration; spans §2.1 / §2.4 / §2.5 / §2.6 / §2.7; -2 from DRAFT-2 = tier-b-04 reframed under §2.4 cluster + tier-b-31 DELETED; LC-T9 Gap A+B session_key counter-tests preserved)
 
 ### §1.3 — Severity classification (per CEO #4 §4)
 
@@ -927,7 +927,7 @@ Per CEO #4 §3.5 + banked discipline:
 | TIER-B/PEER-SPAWN/peer-tier-scope-boundary (§2.7.3; LC-T9 Q6 reframe) | Cross-peer WRITE privilege escalation (per-CEO partition); cross-peer READ positive observation (global visibility) | WRITE batch: real cross-peer heartbeat/release/force-release attempts → reject. READ batch: cross-peer claim-list query → succeed (positive architectural pin) |
 | TIER-B/PEER-SPAWN/concurrent-peer-claims-overlapping-resource (§2.7.4) | Race exploitation at peer-tier (testing primary-lock holds without parent_id discriminator) | Real ~simultaneous claim race between peer-CEOs; verify exclusivity |
 
-**18 counter-test scenarios** exercising real attack vectors; no proxy/mock-only assertions. +2 from DRAFT-1 = LC-T9 Gap A + Gap B session_key counter-tests.
+**16 counter-test scenarios** (DRAFT-3) exercising real attack vectors; no proxy/mock-only assertions. -2 from DRAFT-2 = tier-b-04 reframed under §2.4 Aletheia-key cluster + tier-b-31 DELETED; semantic coverage of cross-scope security preserved via §2.4 reframes; LC-T9 Gap A + Gap B session_key counter-tests preserved.
 
 **9-iteration robustness check (PR #47 pattern):** for any CRITICAL fix during iter-N+1, the counter-test MUST pass 9 consecutive iterations to confirm robustness pre-CEO §13 closure.
 
@@ -985,12 +985,13 @@ DRAFT-2 → L0 send-keys file-pointer to PM-Hermes for ack-as-final (Hermes daem
 
 ## §8 — CEO §13 review surface (post-PM-Hermes convergence)
 
-PM-Argus will elevate to CEO #4 §13 with DRAFT-2 (post-PM-Hermes ack-as-final on DRAFT-2):
-- All PM-Hermes LC-T9 feedback absorbed (Q5 Gap A+B+C + Gap D out-of-scope + Q6 read/write asymmetric reframe — see §7.2 diff index)
-- Sealed invariant + counter-test discipline verified per scenario (25 CRITICAL-class + 18 counter-tests)
-- Severity classification reviewed (§3 aggregate inventory)
-- Execution timeline + iter-N+1 cadence proposal (§4.4 find-and-fix loop; exit at 45/45 OR Kyle-acked exceptions)
-- Pre-execution blocker check (Hermes daemon health for §2.6 multi-session scenarios — banked send_message stall workaround via L0)
+PM-Argus elevates to CEO #4 §13 with DRAFT-3 (post-PM-Hermes ack-as-final on DRAFT-3-A):
+- All iter-1 findings absorbed (CRITICAL-1 FIXED 991ac2f; CRITICAL-2 ADDRESSED via #8 + §2.0)
+- All PM-Hermes LC-T9 feedback absorbed (Q5 Gap A+B+C + Gap D out-of-scope + Q6 read/write asymmetric reframe preserved from DRAFT-2; ACK-AS-FINAL received on DRAFT-3-A 2026-05-22 ~04:55 UTC)
+- Sealed invariant + counter-test discipline verified per scenario (25 CRITICAL-class + 16 counter-tests in DRAFT-3)
+- Severity classification reviewed (§3 aggregate inventory; 43 scenarios DRAFT-3)
+- Execution timeline + iter-N+1 cadence proposal (§4.4 find-and-fix loop; exit at 43/43 OR Kyle-acked exceptions)
+- Pre-execution blocker check (Hermes daemon health for §2.6 multi-session scenarios — banked send_message stall workaround via L0; argus-ctl CLI prime PR-A 991ac2f LANDED + smoke PASS)
 
 ### §8.1 — Architectural pins requiring CEO §13 decision
 
@@ -999,19 +1000,17 @@ PM-Argus will elevate to CEO #4 §13 with DRAFT-2 (post-PM-Hermes ack-as-final o
 
 ### §8.2 — Item ladder (recommended CEO §13 STAMP disposition)
 
-- **PASS (recommended):** APPROVE DRAFT-2 for execution — sealed invariants intact; counter-test discipline applied; LC-T9 1-round convergence (with iteration) demonstrates collaborative quality control.
-- **PASS with note:** APPROVE + endorse §2.7.3 read/write asymmetric model authoritatively + endorse §2.6.8 Possibility 1 pin.
-- **REVISE:** If CEO §13 prefers Option A uniform per-CEO partition for §2.7.3 (operator-burden trade-off acceptable), trivial test rewrite (READ-batch success criterion flips to REJECT); DRAFT-3 not required, can fold inline.
+- **PASS (recommended):** APPROVE DRAFT-3 for iter-2 execution — iter-1 CRITICAL-2 absorbed; sealed invariants intact; counter-test discipline applied; LC-T9 n=4 1-round convergence demonstrates collaborative quality control sustained.
+- **PASS with note:** APPROVE + endorse §2.7.3 read/write asymmetric model authoritatively + endorse §2.6.8 Possibility 1 pin (both pins carry over from DRAFT-2 §13 STAMP).
+- **REVISE:** If CEO §13 surfaces concern with §2.0 mapping-table approach (vs verbatim §2.1 rewrites), PM-Argus authors DRAFT-3-B with inline rewrites (~2-4hr scope). PM-Hermes substantive review noted §3.1 disposition: mapping-table approach acceptable; flag-rewrite recommendation deferred to post-iter-2 if iter-2 worker reports interpretation friction.
 
 CEO §13 review is BEFORE execution (per CEO #4 §3.3) — execution begins post-§13 STAMP.
 
 ---
 
-## §9 — Standing posture during authoring
+## §9 — Standing posture
 
-PM-Argus AUTONOMOUS-ACTIVE on Tier B authoring track. TL-Hermes-Migration remains LC-T17 autonomous-active standby (no new dispatch in their lane).
-
-DRAFT-1 commit + push: post-self-review (~30min); will surface to PM-Hermes via L0 file-pointer at that point.
+DRAFT-3 commit + L0 surface to PM-Hermes COMPLETE 2026-05-22 ~04:50 UTC (`2ed87eb`). PM-Hermes LC-T9 substantive ACK-AS-FINAL RECEIVED 2026-05-22 ~04:55 UTC (`comms/2026-05-22-pm-hermes-tier-b-draft3-lc-t9-substantive.md` + cosmetic findings folded). PM-Argus STANDING for CEO #4 §13 STAMP authorization for Tier B iter-2 execution. TL-Hermes-Migration remains LC-T17 autonomous-active standby.
 
 ---
 
