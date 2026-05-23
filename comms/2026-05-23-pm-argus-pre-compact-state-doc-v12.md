@@ -1,10 +1,28 @@
 # PM-Argus Pre-Compact State Doc V12
 
 **Author:** pm-argus
-**Date:** 2026-05-23 ~14:43 UTC (post-smoke-PASS PASS clean boundary; ctx ~50%)
-**Status:** Tier C harness build COMPLETE + smoke-PASS PASS CLEARED; iter-1 hard gates ALL CLEAR; standing for CEO §13 retrospective + iter-1 driver dispatch authorization
+**Date:** 2026-05-23 ~14:50 UTC (post-CEO-#5-ack; iter-1 dispatch AUTHORIZED; ctx ~50%)
+**Status:** Tier C harness build COMPLETE + smoke-PASS PASS CLEARED + CEO #5 §13 retrospective APPROVED + iter-1 driver dispatch AUTHORIZED; cleanest possible /compact boundary (no in-flight workers; major decision-points resolved)
 **Predecessor:** V11 (`comms/2026-05-23-pm-argus-pre-compact-state-doc-v11.md`)
-**Trigger:** External-response wait clean boundary per banked `feedback_precompact_clean_boundary_on_external_wait` — write state-doc BEFORE response lands rather than after
+**Trigger:** Cleanest /compact boundary per banked `feedback_pre_compact_state_doc_doctrine` — all major decisions resolved; iter-1 dispatch + multi-hour Phase D is the next large scope (warrants fresh post-compact ctx)
+
+### §0 — CEO #5 ack snapshot (2026-05-23 14:50Z)
+
+**§13 RETROSPECTIVE APPROVED** per `comms/2026-05-23-ceo5-section-13-retrospective-smoke-pass-iter-1-authorize.md`:
+- LC-PR-A pattern n=10 CONFIRMED (Options A'/B/B' all under PR-A path-a authority)
+- `feedback_skeleton_pass_not_runtime_pass` DOCTRINE-tier CONFIRMED (n=2 substantive)
+- `feedback_extend_symptom_before_tracing_can_mask_deeper_bug` banking candidate (n=1; DOCTRINE at n=2+)
+- `feedback_brief_authoring_semantic_detection_spec` extends LC-T5 (n=1; promote at n=2)
+- `feedback_sonnet_46_wave_velocity_multiplier` SUSTAINS through fix cycles (n=1 extension evidence)
+- `feedback_pkill_f_broad_pattern_self_match_shell` light evidence; do NOT promote yet
+
+**ITER-1 DRIVER DISPATCH AUTHORIZED:**
+- Scope: Full §2.2-§2.9 (48-52 scenarios; §2.9 in-scope per II.7 cleared)
+- Model: Sonnet 4.6 (PM-Argus elects per Kyle Haiku-preference vs substantive scope; Sonnet acceptable)
+- Brief authority: PM-Argus authors iter-1 driver brief inline path-a (PR-A class)
+- Pattern reference: Tier B iter-1/2/3/4 driver dispatch pattern (existing launch scripts at `launch-tier-b-iter-N-driver.sh` if any — verify)
+- Quality > velocity sustained (Kyle 01:34Z)
+- PM-Argus elects exact dispatch timing → POST-COMPACT per this V12 doctrine
 
 ---
 
@@ -31,19 +49,34 @@
 
 ---
 
-## §2 — Post-compact resume sequence
+## §2 — Post-compact resume sequence (UPDATED with CEO #5 ack)
 
-1. **Read this state doc (V12)** — establishes smoke-PASS PASS + iter-1 readiness context
-2. **Check pending CEO ack** at `tmux capture-pane -t claude:CEO -p` for §13 retrospective + iter-1 dispatch authorization
-3. **Read CEO smoke-PASS PASS ack** (when arrived): `comms/2026-05-23-ceo4-tier-c-smoke-pass-pass-ack.md` (anticipated filename; verify)
-4. **If iter-1 dispatch authorized:**
-   - Read Tier B iter-1/2/3/4 driver launch script pattern: `launch-tier-b-iter-N-driver.sh` (whatever was used; reference)
-   - Author Tier C iter-1 driver brief in `tier-c-iter-1-driver-w1/brief.md`
-   - Scope: execute all 48-52 Tier C scenarios (§2.2-§2.9) + emit verdict matrix + §13 elevation if findings
-   - Mint Aletheia key + author launch script + spawn worker
-   - Sonnet 4.6 worker class (Kyle 04:27Z + STAMP §3)
-5. **Stand for iter-1 driver §13 surface** (estimated few hours per CEO §9; Phase D results)
-6. **§2.4/§2.6 mini-update verification** — already committed b84fa9c; consume on iter-1 dispatch
+1. **Read this state doc (V12)** — establishes smoke-PASS PASS + iter-1 AUTHORIZED context
+2. **Read CEO #5 §13 retrospective + iter-1 auth doc:** `comms/2026-05-23-ceo5-section-13-retrospective-smoke-pass-iter-1-authorize.md` (consume §3 dispatch parameters + §4 banking ratifications)
+3. **Read Tier B iter-N driver pattern** for reference: find via `ls /home/claude/Projects/kyle-projects/argus/launch-tier-b-*.sh 2>/dev/null` OR `ls /home/claude/Projects/argus-v2-livetest/bin/iter-*` (Tier B's iter-N drivers; pattern-reference for Tier C iter-1)
+4. **Author Tier C iter-1 driver brief** at `tier-c-iter-1-driver-w1/brief.md`:
+   - Scope: execute all 48-52 Tier C scenarios (§2.2 + §2.3 + §2.4 + §2.5 + §2.6 + §2.7 + §2.8 + §2.9)
+   - Use multi-session harness components (`livetest-multi-spawn.sh`, `livetest-multi-coordinator.py`, `verify_multi_session_harness.sh`, `chaos-inject.sh`, `cross-pm-api-probe.py`)
+   - Emit verdict matrix per Tier B precedent (PASS/FAIL/SKIP/NOT-EXECUTED per scenario)
+   - §13 elevation if findings surface
+5. **Mint Aletheia key** for `tier-c-iter-1-driver-w1` via mcp__aletheia__create_key
+6. **Author launch script** `launch-tier-c-iter-1-driver-w1.sh` modeled on Tier C harness worker launch scripts (preserved at `launch-tier-c-harness-*.sh`)
+7. **Set up workdir** + `.mcp.json` + `.claude/settings.local.json` + sidecar data dir per template
+8. **Spawn worker** via orchestrator-ctl + tmux new-window + triple-Enter dialog dismiss + PARENT-class explicit-Enter
+9. **Monitor §13 surface** (estimated few hours per CEO #5 §6 / Tier B precedent)
+10. **Process verdict matrix** + §13 elevation if findings; CEO #5 standing per §6 of CEO ack doc
+
+**Key dispatch parameter (per CEO #5 §3):**
+- Sonnet 4.6 (acceptable for substantive scope; PM-Argus elected over Haiku per scope-feel)
+- Full §2.2-§2.9 scope (II.7 cleared so §2.9 in-scope)
+- PR-A class brief authoring (path-a)
+- Quality > velocity sustained
+
+**Hard gate state (preserve verbatim):**
+- (a) smoke-verify PASS ✅ — livetest 643ec99 + verify run #5 PASS 14:30:41Z (n10_stress validates EXISTING-CAP-OK runtime)
+- (b) II.7 wave-closure LANDED ✅ — W1=beb262a / W3=23d13fc / W4=af56dec / W4-stage-2=7f2d5f8
+- (c) §2.1.1-§2.1.7 deliverables LANDED ✅
+- (d) Per-worker §13 surfaces resolved ✅
 
 ---
 
