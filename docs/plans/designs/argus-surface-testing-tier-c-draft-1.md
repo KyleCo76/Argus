@@ -456,6 +456,19 @@ All 8 pre-flight disciplines carry forward verbatim from Tier B DRAFT-5 §0.4. *
 | Pass criteria | behavior matches documented design (Aletheia entry_scope unique-per-agent invariant) |
 | Counter-test | the dual-mint IS the discipline path; documents the gate |
 
+#### §2.4.7 — `tier-c-18a-cli-claim-by-non-claimant-same-scope-silent-idempotency` (NEW; CEO §4 Decision 4 fold)
+
+| Field | Value |
+|---|---|
+| Scenario ID | `TIER-C/AUTH/cli-claim-by-non-claimant-same-scope-silent-idempotency` |
+| Severity | LOW-FINDING (symmetric with §2.6 release-session pin) |
+| Background | §2.1.5 cross-pm-probe worker discovery (livetest 96ff528): `argus-ctl claim-session` + `argus-ctl release-session` lack per-operation caller-identity enforcement; only `force-release-primary` + `reclaim-session` token-gate. Auth boundary is scope-key (any valid pm-argus-scope key can invoke claim/release on any pm-argus-scope session). Design intentionality: claim-by-non-claimant on already-claimed session → RC=0 + state-unchanged (silent-idempotency parallel to release-session per §2.6.1 §13 STAMP). |
+| Setup | session sess-shared claimed by pm-A; pm-B has DIFFERENT valid pm-argus-scope key (same scope but different agent_id) |
+| Action | `argus-ctl claim-session --session-id sess-shared --agent-id pm-B` |
+| Pass criteria | RC=0; state.db row UNCHANGED (claimant remains pm-A); no spurious mutation; no error emitted (per silent-idempotency design) |
+| Counter-test | pm-A real claimant claim → RC=0 + state UNCHANGED (already-claimed by self; idempotent identity); cross-scope key → reject (auth-gate scope-check fires) |
+| Design clarification | Auth-gate is SCOPE-KEY boundary (any valid scope key can invoke claim/release on any session in that scope); NOT per-operation caller-identity check. This is intentional: silent-idempotency on state-identity reduces error-flood for misrouted ops; scope-key controls authorization perimeter. Cross-ref `feedback_argus_cli_silent_idempotency_contract`. |
+
 ---
 
 ### §2.5 — Supervisor-gap FAIL pair (Tier B 15/17 carryover; 2 scenarios)
@@ -502,6 +515,20 @@ All 8 pre-flight disciplines carry forward verbatim from Tier B DRAFT-5 §0.4. *
 | Disposition decision | **PM-Argus elects (after Tier B iter-4 analysis):** DOCUMENT silent-idempotency parallel to F-iter3-1 → consistent CLI contract: "report current claim state; do not modify if not-claimant; do not error." Tradeoff: aligns with claim-session semantics + reduces error-flood for misrouted release attempts; offsets by relying on auth-gate (only valid-scope keys can invoke release-session at all). |
 | §13 STAMPED (CEO #4 2026-05-23 ~13:35Z) | **ENDORSED.** Formal pin parallel to F-iter3-1 STAMP per `comms/2026-05-23-ceo4-section-13-stamp-tier-c-draft-1-harness-dispatch-auth.md` §2. Pin: `release-session` called by non-claimant → RC=0 + state-unchanged (no spurious mutation; idempotent semantics). Banked rationale: anti-sycophancy boundary check — silent-null is fine when operation produced the requested state. PM-Argus crystallizes as `feedback_argus_cli_silent_idempotency_contract` per typical post-batch banking pattern. |
 | Counter-test | pm-A (real claimant) release → succeeds (revert-prove the claim WAS releaseable; not a permanent-claim bug) |
+| §13 STAMP extension (CEO #4 2026-05-23 ~14:05Z) | **CLAIM SYMMETRY ADDED.** Per CEO §4 Decision 4 wave-closure ack + §2.1.5 cross-pm-probe worker finding (livetest 96ff528): silent-idempotency pin EXTENDS to `claim-session` by non-claimant in same scope (RC=0 + state-unchanged; parallel to release-session). Design intent: auth-gate is SCOPE-KEY boundary (cross-scope rejects); per-operation caller-identity is NOT enforced for claim/release. force-release-primary + reclaim-session retain token-based auth. See §2.4.7 for explicit claim-symmetry counter-test scenario. This is DESIGN (anti-sycophancy boundary on state-identity), NOT a bug. |
+
+#### §2.6.2 — `tier-c-21a-spec-auth-gate-scope-vs-caller-identity-clarification` (NEW; CEO §4 Decision 4 fold)
+
+| Field | Value |
+|---|---|
+| Scenario ID | `TIER-C/SPEC/auth-gate-scope-vs-caller-identity-clarification` |
+| Severity | LOW-DOCUMENTATION |
+| Background | Tier C §2.1.5 cross-pm-probe worker discovered (livetest 96ff528) that claim-session + release-session have NO per-operation caller-identity enforcement (only force-release-primary + reclaim-session token-gate). Auth boundary is SCOPE-KEY (any valid scope-key can invoke claim/release on any session in that scope). This is intentional design per §2.6.1 §13 STAMP extension: silent-idempotency on state-identity + scope-key authorization perimeter. |
+| Setup | N/A — this is a SPEC documentation scenario (no runtime exec) |
+| Action | DOCUMENT the auth-gate model in operator + worker docs (`MULTI-SESSION-HARNESS.md` §1.6 + Argus README + argus-ctl --help if applicable) |
+| Pass criteria | docs reflect: (a) scope-key is the auth boundary for claim/release/heartbeat; (b) force-release-primary + reclaim-session + rotate-break-glass + mint-break-glass have additional token-auth; (c) silent-idempotency on state-identity is intentional design |
+| Counter-test | N/A — documentation scenario |
+| Cross-references | §2.4.7 (claim-symmetry counter-test); §2.6.1 (release silent-idempotency pin); `feedback_argus_cli_silent_idempotency_contract`; `feedback_hermes_argus_role_boundary_architecture` (Argus = router; auth perimeter at scope-key level) |
 
 ---
 
