@@ -119,3 +119,10 @@ options:
   --token TOKEN         CURRENT active break-glass token (hex). If omitted,
                         prompts via getpass.
 
+
+=== argus-ctl acquire-primary --help (added 2026-05-22 DRAFT-4 prep) ===
+usage: argus-ctl acquire-primary [-h] --agent-id AGENT_ID
+
+options:
+  -h, --help           show this help message and exit
+  --agent-id AGENT_ID  Caller agent_id requesting primary lock
