@@ -12,8 +12,7 @@ import asyncio
 import importlib
 import pkgutil
 import sys
-from collections.abc import Coroutine
-from typing import Any, Protocol
+from typing import Protocol
 
 
 class _Subcommand(Protocol):
@@ -46,11 +45,20 @@ def main(argv: list[str] | None = None) -> int:
 
     args = parser.parse_args(argv)
     from argus.daemon.server import _resolve_db_path  # noqa: PLC0415
+    from argus.db import get_db  # noqa: PLC0415
     from argus.lifecycle import break_glass as _break_glass  # noqa: PLC0415
-    _break_glass.configure(str(_resolve_db_path()))
+    db_path = str(_resolve_db_path())
+    _break_glass.configure(db_path)
     sc = subcommands[args.subcommand]
-    coro: Coroutine[Any, Any, int] = sc.run(args)  # type: ignore[assignment]
-    return asyncio.run(coro)
+
+    async def _wrapped() -> int:
+        # Prime the get_db() process-singleton with db_path before subcommand
+        # coroutine runs. Subcommands call `await get_db()` without arguments,
+        # expecting daemon lifespan (or this dispatcher) to have primed it.
+        await get_db(db_path=db_path)
+        return await sc.run(args)
+
+    return asyncio.run(_wrapped())
 
 
 if __name__ == "__main__":
