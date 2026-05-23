@@ -130,6 +130,8 @@ CRITICAL: Verify argus daemon is RUNNING in livetest-ceo session before directiv
 
 ### §3.2 — Iter-4 directive to livetest-ceo
 
+**MANDATE (post-iter-4 banking — PARENT-class doctrine; banked from iter-4 phantom-execution incident):** After send-keys directive, ALWAYS fire explicit Enter send-keys + pane-probe to confirm directive accepted (visible skill load OR Read tool fire OR prompt buffer cleared). Otherwise directive sits unfired in test-CEO prompt buffer.
+
 Send tmux send-keys directive (≤300 chars; file-pointer pattern):
 
 ```
