@@ -1,0 +1,121 @@
+===HELP_OUTPUT===
+Captured 2026-05-22 by PM-Argus for DRAFT-3 #8 pre-flight discipline
+
+=== argus-ctl --help (top-level) ===
+usage: argus-ctl [-h]
+                 {claim-session,force-release-primary,heartbeat,reclaim-session,release-session,rollback-plugin,rotate-break-glass,upgrade-plugin}
+                 ...
+
+Argus admin CLI
+
+positional arguments:
+  {claim-session,force-release-primary,heartbeat,reclaim-session,release-session,rollback-plugin,rotate-break-glass,upgrade-plugin}
+    claim-session       Claim a tmux session for Argus governance.
+    force-release-primary
+                        Admin override: force-release current primary
+    heartbeat           Poke primary heartbeat
+    reclaim-session     Break-glass-auth: forcibly reclaim primary session
+    release-session     Release a previously-claimed tmux session.
+    rollback-plugin     Restore a plugin to the last backed-up manifest.
+    rotate-break-glass  Break-glass-auth: mint new token + invalidate previous
+    upgrade-plugin      Upgrade a plugin manifest with automatic rollback on
+                        verify failure.
+
+options:
+  -h, --help            show this help message and exit
+
+=== argus-ctl claim-session --help ===
+usage: argus-ctl claim-session [-h] [--agent-id AGENT_ID] [--force]
+                               [--no-verify-tmux]
+                               name
+
+positional arguments:
+  name                 tmux session name to claim
+
+options:
+  -h, --help           show this help message and exit
+  --agent-id AGENT_ID  Agent ID recorded as claimed_by_agent_id (default:
+                       $USER or 'cli')
+  --force              Override status='vanished' refusal (security
+                       implication — caller asserts authenticity)
+  --no-verify-tmux     Skip `tmux has-session` existence check (for testing or
+                       Argus-internal use)
+
+=== argus-ctl release-session --help ===
+usage: argus-ctl release-session [-h] name
+
+positional arguments:
+  name        tmux session name to release
+
+options:
+  -h, --help  show this help message and exit
+
+=== argus-ctl heartbeat --help ===
+usage: argus-ctl heartbeat [-h] --agent-id AGENT_ID
+
+options:
+  -h, --help           show this help message and exit
+  --agent-id AGENT_ID  Primary agent_id
+
+=== argus-ctl force-release-primary --help ===
+usage: argus-ctl force-release-primary [-h] --by-agent-id BY_AGENT_ID
+                                       [--token TOKEN]
+
+options:
+  -h, --help            show this help message and exit
+  --by-agent-id BY_AGENT_ID
+                        Caller agent_id
+  --token TOKEN         Break-glass token (hex). If omitted, prompts via
+                        getpass.
+
+=== argus-ctl reclaim-session --help ===
+usage: argus-ctl reclaim-session [-h] --by-agent-id BY_AGENT_ID
+                                 [--token TOKEN]
+
+options:
+  -h, --help            show this help message and exit
+  --by-agent-id BY_AGENT_ID
+                        Caller agent_id
+  --token TOKEN         Break-glass token (hex). If omitted, prompts via
+                        getpass.
+
+=== argus-ctl upgrade-plugin --help ===
+usage: argus-ctl upgrade-plugin [-h] --manifest PATH [--plugins-dir PATH]
+                                [--grace-seconds SECS]
+                                plugin_id
+
+positional arguments:
+  plugin_id             Plugin identifier (manifest [plugin].name)
+
+options:
+  -h, --help            show this help message and exit
+  --manifest PATH       Path to the new argus-plugin.toml
+  --plugins-dir PATH    Root directory containing plugin subdirectories
+                        (default: /etc/argus/plugins.d)
+  --grace-seconds SECS  Drain grace period in seconds (default: 5.0)
+
+=== argus-ctl rollback-plugin --help ===
+usage: argus-ctl rollback-plugin [-h] [--plugins-dir PATH]
+                                 [--grace-seconds SECS]
+                                 plugin_id
+
+positional arguments:
+  plugin_id             Plugin identifier (manifest [plugin].name)
+
+options:
+  -h, --help            show this help message and exit
+  --plugins-dir PATH    Root directory containing plugin subdirectories
+                        (default: /etc/argus/plugins.d)
+  --grace-seconds SECS  Drain grace period in seconds (default: 5.0)
+
+=== argus-ctl rotate-break-glass --help ===
+usage: argus-ctl rotate-break-glass [-h] --by-agent-id BY_AGENT_ID
+                                    [--token TOKEN]
+
+options:
+  -h, --help            show this help message and exit
+  --by-agent-id BY_AGENT_ID
+                        Caller agent_id
+  --token TOKEN         CURRENT active break-glass token (hex). If omitted,
+                        prompts via getpass.
+
