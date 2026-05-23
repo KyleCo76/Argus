@@ -1,6 +1,9 @@
 #!/bin/bash
 # Launch tier-b-iter-4-driver-w1 — sonnet WORKER (driver class)
 # Parent: pm-argus. Authorization: CEO #4 §13 STAMP DRAFT-5 + iter-4 contingent-authorize 2026-05-22 ~07:20Z.
+# NOTE: Kyle 04:22Z directive — future iter-N drivers (iter-5+) → --model haiku for cost-efficiency.
+#       This iter-4 driver stays sonnet (already in flight at directive time; no disruption).
+#       livetest-ceo (test-CEO) spawned by driver Phase B → already updated to haiku in livetest-ceo-launch.sh.
 
 set -e
 
