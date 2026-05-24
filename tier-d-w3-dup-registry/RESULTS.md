@@ -121,12 +121,12 @@ criteria met. **LC-T27 promotion candidate → n=2 EVIDENCE. PM-Argus to promote
 
 ## §8 — Commit
 
-**Livetest repo commit:** `<SHA>` — see §13 STATUS_REPORT
+**Livetest repo commit:** `3c8a8b1`
 **Files changed:**
-- `bin/livetest-multi-coordinator.py` (+79 lines: constant + helpers + spawn/teardown integration)
+- `bin/livetest-multi-coordinator.py` (+89 lines: constant + helpers + spawn/teardown integration)
 - `bin/livetest-teardown.sh` (+12 lines: Step 1.6 spawn registry cleanup)
 
-**Argus repo commit:** `<SHA>` — see §13 STATUS_REPORT
+**Argus repo commit:** `6c87c59`
 **Files changed:**
 - `tier-d-w3-dup-registry/RESULTS.md` (this file)
 - `tier-d-w3-dup-registry/REVERT-PROVE.md`
