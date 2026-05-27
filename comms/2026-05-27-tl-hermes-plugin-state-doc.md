@@ -9,15 +9,17 @@
 - P-W worker launcher `launch-phase-3p-worker.sh` (commit **54c9810**).
 - **P-W1 FULLY PREPPED:** key `~/.aletheia/keys/phase-3p-broker-client-w1.key` (minted) + brief `/tmp/phase-3p-broker-client-w1-initial-prompt.txt` (written).
 
-## CURRENT STATE — UNPARKED, daemon-less, P-W1 IN FLIGHT
-- **V2 orchestrator-daemon RETIRED FOR GOOD** (Kyle/CEO 2026-05-27 — V3 replaces it; NO restart, NO re-register). Comms = send-keys (L0) + Sentinel permanently until V3 ships. Aletheia UNAFFECTED. Orphaned sidecars harmless (don't touch). Per `comms/2026-05-27-pm-artemis-daemon-less-worker-launch-directive.md`.
-- **Launcher adapted DAEMON-LESS + VALIDATED** (commit 282e277): pre-trust `.claude/settings.json` bypassPermissions; plain `claude --model sonnet`; PANE-READY verify; L0 worker comms.
-- **P-W1 DISPATCHED + validated** (session d5c96ac0..., window claude:phase-3p-broker-client-w1): reached ❯, pre-trust held, Aletheia OK, coding. Awaiting its L0 report-back (completes the new-pattern validation).
+## CURRENT STATE — UNPARKED, daemon-less, P-W2+P-W3 IN FLIGHT
+- **V2 orchestrator-daemon RETIRED FOR GOOD** (Kyle/CEO 2026-05-27 — V3 replaces it; NO restart, NO re-register). Comms = send-keys (L0) + Sentinel permanently. Aletheia UNAFFECTED. Orphaned sidecars harmless. Per `comms/2026-05-27-pm-artemis-daemon-less-worker-launch-directive.md`.
+- **Launcher DAEMON-LESS + VALIDATED** (commit 282e277): pre-trust settings.json bypassPermissions (security: ACCEPT-interim per pm-artemis, sandboxing→CEO/V3); plain `claude --model sonnet`; PANE-READY verify; L0 worker comms.
+- **P-W1 DONE + INDEPENDENTLY VERIFIED + exited** — `plugins/hermes/hermes_client.py` (broker client + HermesTransport seam + Live LOUD-stub + Fake double + SendState/ReadState enums + result/row models), commit **1c17be7**. I ran pytest 4/4 + ruff + pyright 0err + read module/tests (faithful to AGREED §1; real tests + msg_id revert-prove). P-W2/3/5 import from it.
+- **P-W2 IN FLIGHT** (window claude:phase-3p-send-read-routing-w2, session f2191123...): OWNS tool_shim.py restructure — wires send_message/read_message via broker + routing intercept (resolve_address) + sender attribution (caller_ctx.agent_id, #60-B) + drops V2 message_type/urgency.
+- **P-W3 IN FLIGHT** (window claude:phase-3p-internal-send-schedule-w3, session ec5de78a...): NEW modules internal_send.py (artemis_hermes_send_internal) + scheduler.py (scheduled_messages 0012 dequeue/deliver/cancel, one-shot, deterministic — no poll-loop). Non-conflicting with tool_shim.
 
 ## NEXT ACTIONS
-1. **On P-W1's L0 report** (proves report-back path): then dispatch P-W2/W3/W4/W5 **BOUNDED** (RAM healthy now, 24Gi, but stay bounded). Each: mint Aletheia sub-key (`mcp__aletheia__create_key` scope pm-artemis create-sub-entries) + key file + author brief + `./launch-phase-3p-worker.sh <agent-id>` + PANE-READY verify + capture-pane monitor.
-2. Briefs bake §8 shape-agreement tests (revert-proves + 6-msg status) + [P-ASSERTS]. P-W4 builds vs the **connection_active-refined** `verify_launch` (PANE_READY is the daemon-less spawn verify today; REGISTERED/connection_active is V3 future runtime).
-3. Three-review-gate at completions; incremental `-o` commits on v3-build; report to pm-artemis via L0 (file-pointer for substance).
+1. **Await P-W2 + P-W3 L0 reports** → INDEPENDENTLY VERIFY each (pytest/ruff/pyright + read module+tests for vacuity/contract-faithfulness) → exit each.
+2. **After P-W2 lands** (tool_shim restructure committed): dispatch **P-W4** (kill_agent→process_tree_sigkill + spawn vs FROZEN verify_launch, connection_active-refined; PANE_READY is the daemon-less spawn verify today) + **P-W5** (9 internal tools in tool_shim + manifest event-names + hermes.* emit-wiring — coordinate emit names w/ TL-Argus core registry). Both edit tool_shim → follow P-W2's pattern.
+3. **Track-P SHIP-GATE: FULL three-review-gate** (§8 integration tests + spoof/attribution) per pm-artemis. Incremental `-o` commits; L0 reports to pm-artemis at milestones.
 
 ## SUBSTRATE / OPS
 - My sidecar reg LAPSED ("Not registered") — EXPECTED (daemon RAM leak). **L0 send-keys ONLY** for comms (pm-artemis claude:pm-artemis; pm-hermes claude:pm-hermes; workers report to claude:tl-hermes-plugin). **Do NOT re-register my sidecar** (breaks MCP → context loss) — per `comms/2026-05-27-pm-artemis-substrate-directive-L0.md`. Daemon restart is the fleet-wide fix (CEO+Kyle).
