@@ -518,6 +518,17 @@ def spawn_crewmate_session(
 
     workdir = _CREWMATE_WORKDIR_BASE / crewmate_id
     workdir.mkdir(parents=True, exist_ok=True)
+
+    # Pre-trust: seed .claude/settings.json before CC opens this dir so CC
+    # skips the "Do you trust this folder?" workspace-trust dialog — deterministic,
+    # no send-keys timing race. bypassPermissions mirrors the fleet global setting.
+    _claude_dir = workdir / ".claude"
+    _claude_dir.mkdir(exist_ok=True)
+    (_claude_dir / "settings.json").write_text(
+        '{"permissions": {"defaultMode": "bypassPermissions"}}\n',
+        encoding="utf-8",
+    )
+
     prompt_file = workdir / "prompt.txt"
     prompt_file.write_text(launch_prompt, encoding="utf-8")
 
