@@ -115,9 +115,15 @@ def test_collision_raises_reject_error() -> None:
 def test_no_collision_for_distinct_name() -> None:
     """C3: spawn_crewmate with a different name passes the collision guard.
 
-    spawn_crewmate_session will fail (no tmux) — we catch that specifically to
-    prove the collision guard did NOT fire.
+    spawn_crewmate_session is mocked (LC-T34): the real spawn would create a live
+    tmux session on any fleet with tmux present. The mock asserts the spawn path
+    IS reached (guard did not fire) without creating any real sessions or dirs.
     """
+    _mock_result = {
+        "crewmate_id": "mock-uuid",
+        "status": "active",
+        "dispatched_at": "2026-01-01T00:00:00Z",
+    }
     with tempfile.TemporaryDirectory() as tmp:
         db_path = Path(tmp) / "crews.db"
         _init_test_db(db_path)
@@ -131,23 +137,53 @@ def test_no_collision_for_distinct_name() -> None:
             conn.commit()
 
         with mock.patch("plugins.workforce.crews._db_path", return_value=db_path):
-            from plugins.workforce.crews_tools import spawn_crewmate
-            try:
-                spawn_crewmate(_resolved(), "alpha", "do something", "other-worker")
-                assert False, "Expected non-collision error (e.g. subprocess/tmux)"
-            except RejectError as exc:
-                if exc.reason == "crewmate_name_collision":
-                    assert False, (
-                        "Got crewmate_name_collision for a DISTINCT name — guard misfired"
-                    )
-                # Any other RejectError is unexpected
-                raise
-            except Exception:
-                # Any non-RejectError (subprocess, ValueError, etc.) is fine —
-                # the collision guard did not fire.
-                pass
+            with mock.patch(
+                "plugins.workforce.crews_tools.spawn_crewmate_session",
+                return_value=_mock_result,
+            ) as mock_spawn:
+                from plugins.workforce.crews_tools import spawn_crewmate
+                try:
+                    spawn_crewmate(_resolved(), "alpha", "do something", "other-worker")
+                except RejectError as exc:
+                    if exc.reason == "crewmate_name_collision":
+                        assert False, (
+                            "Got crewmate_name_collision for a DISTINCT name — guard misfired"
+                        )
+                    raise
+                # Guard passed and spawn path was reached (mock invoked, no real session)
+                assert mock_spawn.called, (
+                    "spawn_crewmate_session not called — collision guard should have passed"
+                )
 
     print("PASS C3.2: no collision for distinct name (guard did not fire)")
+
+
+def test_revert_prove_spawn_path_reached() -> None:
+    """REVERT-PROVE (LC-T34): confirms spawn_crewmate_session is on the hot path.
+
+    Uses a sentinel side_effect to prove that without the mock in
+    test_no_collision_for_distinct_name, the real spawn_crewmate_session would
+    be invoked — which on a tmux-equipped fleet creates a real CC session.
+    The sentinel raises without creating any real tmux session or dir.
+    """
+    _sentinel = RuntimeError("SENTINEL: spawn_crewmate_session on hot path")
+    with tempfile.TemporaryDirectory() as tmp:
+        db_path = Path(tmp) / "crews.db"
+        _init_test_db(db_path)
+
+        with mock.patch("plugins.workforce.crews._db_path", return_value=db_path):
+            with mock.patch(
+                "plugins.workforce.crews_tools.spawn_crewmate_session",
+                side_effect=_sentinel,
+            ):
+                from plugins.workforce.crews_tools import spawn_crewmate
+                try:
+                    spawn_crewmate(_resolved(), "alpha", "do something", "prove-worker")
+                    assert False, "Expected sentinel RuntimeError from spawn_crewmate_session"
+                except RuntimeError as exc:
+                    assert "SENTINEL" in str(exc), f"Wrong exception: {exc}"
+
+    print("PASS REVERT-PROVE: spawn_crewmate_session is on the hot path for distinct names")
 
 
 def test_insert_crewmate_persists_name() -> None:
@@ -231,6 +267,11 @@ def test_invalid_name_raises_reject_error() -> None:
 
 def test_valid_name_passes_format_check() -> None:
     """C3: valid AgentId names pass format validation (collision guard reached)."""
+    _mock_result = {
+        "crewmate_id": "mock-uuid",
+        "status": "active",
+        "dispatched_at": "2026-01-01T00:00:00Z",
+    }
     with tempfile.TemporaryDirectory() as tmp:
         db_path = Path(tmp) / "crews.db"
         _init_test_db(db_path)
@@ -244,19 +285,20 @@ def test_valid_name_passes_format_check() -> None:
         ]
 
         with mock.patch("plugins.workforce.crews._db_path", return_value=db_path):
-            from plugins.workforce.crews_tools import spawn_crewmate
-            for good_name in valid_names:
-                try:
-                    spawn_crewmate(_resolved(), "alpha", "prompt", good_name)
-                    # If it succeeds without spawning (shouldn't happen here), that's fine
-                except RejectError as exc:
-                    assert exc.reason != "crewmate_name_invalid", (
-                        f"Valid name {good_name!r} incorrectly raised crewmate_name_invalid"
-                    )
-                    # Any other reason (e.g. future validation) is acceptable
-                except Exception:
-                    # Non-RejectError (tmux/subprocess) is fine — format passed
-                    pass
+            with mock.patch(
+                "plugins.workforce.crews_tools.spawn_crewmate_session",
+                return_value=_mock_result,
+            ):
+                from plugins.workforce.crews_tools import spawn_crewmate
+                for good_name in valid_names:
+                    try:
+                        spawn_crewmate(_resolved(), "alpha", "prompt", good_name)
+                        # Spawn succeeds (mocked) — format check passed
+                    except RejectError as exc:
+                        assert exc.reason != "crewmate_name_invalid", (
+                            f"Valid name {good_name!r} incorrectly raised crewmate_name_invalid"
+                        )
+                        # Any other reason (e.g. future validation) is acceptable
 
     print("PASS C3.6: valid names pass format check")
 
@@ -264,6 +306,7 @@ def test_valid_name_passes_format_check() -> None:
 def main() -> int:
     test_collision_raises_reject_error()
     test_no_collision_for_distinct_name()
+    test_revert_prove_spawn_path_reached()
     test_insert_crewmate_persists_name()
     test_killed_crewmate_does_not_block_name_reuse()
     test_invalid_name_raises_reject_error()
