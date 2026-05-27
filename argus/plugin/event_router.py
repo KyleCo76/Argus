@@ -125,6 +125,8 @@ TransformerCallback = Callable[
     Awaitable[TransformerReturn],
 ]
 ListenerCallback = Callable[["EventContext"], Awaitable[None]]
+PluginEventCallback = Callable[[str, str, dict[str, Any]], Awaitable[None]]
+"""V2 compat callback type. Signature: (plugin_id, event_topic, event_data) -> None."""
 
 
 # ── Event context (read-only, no delivery handles) ───────────────────────────
@@ -353,6 +355,19 @@ def _topic_matches(pattern: str, event_name: str) -> bool:
     return fnmatch.fnmatch(event_name, pattern)
 
 
+# ── V2 compat helper ─────────────────────────────────────────────────────────
+
+
+def _make_compat_listener(plugin_id: str, plugin_cb: PluginEventCallback) -> ListenerCallback:
+    """Wrap a V2 plugin-level callback as a ListenerCallback.
+
+    Adapts (plugin_id, event_topic, event_data) → EventContext so the EventRouter
+    fan-out can invoke V2 callers that registered via register_plugin_callback."""
+    async def _wrapper(ctx: EventContext) -> None:
+        await plugin_cb(plugin_id, ctx.event_name, dict(ctx.body))
+    return _wrapper
+
+
 # ── EventRouter ───────────────────────────────────────────────────────────────
 
 
@@ -388,6 +403,8 @@ class EventRouter:
         self._stats: dict[str, PluginStatsEntry] = {}
         # reentry counters: trace_id → {plugin_id: count}
         self._reentry: dict[str, dict[str, int]] = {}
+        # V2 compat: plugin-level callbacks (register_plugin_callback model)
+        self._plugin_callbacks: dict[str, PluginEventCallback] = {}
 
     # ── EventBus Protocol surface ─────────────────────────────────────────────
 
@@ -488,6 +505,30 @@ class EventRouter:
     def all_plugin_stats(self) -> dict[str, PluginStatsEntry]:
         return dict(self._stats)
 
+    # ── V2 compat: plugin-level callback registration ────────────────────────
+
+    def register_plugin_callback(
+        self, plugin_id: str, callback: PluginEventCallback
+    ) -> None:
+        """V2 compat shim replicating EventBusImpl.register_plugin_callback.
+
+        Stores a plugin-level callback invoked for every topic the plugin has
+        subscribed to via subscribe(). Idempotent — replaces any existing entry.
+        Callback signature: (plugin_id, event_topic, event_data) -> Awaitable[None].
+
+        Works whether called before or after subscribe(): _get_listeners resolves
+        the compat wrapper at broadcast time against current subscriptions."""
+        self._plugin_callbacks[plugin_id] = callback
+        _log.info("event_router: registered plugin callback for %r", plugin_id)
+
+    def unregister_plugin_callback(self, plugin_id: str) -> None:
+        """V2 compat shim replicating EventBusImpl.unregister_plugin_callback.
+
+        Removes the plugin-level callback. Idempotent on missing plugin_id.
+        Does NOT remove subscriptions — caller should also call unsubscribe()."""
+        self._plugin_callbacks.pop(plugin_id, None)
+        _log.info("event_router: unregistered plugin callback for %r", plugin_id)
+
     # ── Internal: subscription lookups ───────────────────────────────────────
 
     def _get_matching_subs(
@@ -514,7 +555,12 @@ class EventRouter:
         subs = self._get_matching_subs(event_topic, EventMode.LISTENER)
         result: list[tuple[str, ListenerCallback]] = []
         for sub in subs:
-            cb = self._listener_entries.get((sub.plugin_id, sub.topic))
+            cb: ListenerCallback | None = self._listener_entries.get((sub.plugin_id, sub.topic))
+            if cb is None:
+                # V2 compat: no direct listener entry → check plugin-level callback
+                plugin_cb = self._plugin_callbacks.get(sub.plugin_id)
+                if plugin_cb is not None:
+                    cb = _make_compat_listener(sub.plugin_id, plugin_cb)
             if cb is not None:
                 result.append((sub.plugin_id, cb))
         return result

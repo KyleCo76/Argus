@@ -631,6 +631,72 @@ def test_reject_fires_rejected_event() -> None:
 
 
 # ---------------------------------------------------------------------------
+# V2 compat: register_plugin_callback / unregister_plugin_callback
+# ---------------------------------------------------------------------------
+
+
+def test_v2_compat_subscribe_then_register_plugin_callback() -> None:
+    """V2 compat (workforce-signals pattern): subscribe first, register_plugin_callback
+    second → broadcast delivers to plugin-level callback with correct args."""
+    router = _make_router()
+    received: list[tuple[str, str, dict[str, Any]]] = []
+
+    async def cb(plugin_id: str, event_topic: str, event_data: dict[str, Any]) -> None:
+        received.append((plugin_id, event_topic, dict(event_data)))
+
+    router.subscribe("signals", "session_stalled")
+    router.subscribe("signals", "hermes.message_sent")
+    router.register_plugin_callback("signals", cb)
+
+    asyncio.run(router.broadcast("session_stalled", {"session_id": "s1"}))
+
+    assert len(received) == 1, f"expected 1 delivery, got {received}"
+    pid, topic, data = received[0]
+    assert pid == "signals", f"wrong plugin_id: {pid}"
+    assert topic == "session_stalled", f"wrong topic: {topic}"
+    assert data == {"session_id": "s1"}, f"wrong data: {data}"
+
+
+def test_v2_compat_register_then_subscribe_plugin_callback() -> None:
+    """V2 compat (PluginSupervisor pattern): register_plugin_callback first,
+    subscribe second → broadcast delivers (callback registered before topic wiring)."""
+    router = _make_router()
+    received: list[tuple[str, str, dict[str, Any]]] = []
+
+    async def cb(plugin_id: str, event_topic: str, event_data: dict[str, Any]) -> None:
+        received.append((plugin_id, event_topic, dict(event_data)))
+
+    router.register_plugin_callback("sup-plugin", cb)
+    router.subscribe("sup-plugin", "argus.session.idle")
+
+    asyncio.run(router.broadcast("argus.session.idle", {"info": "test"}))
+
+    assert len(received) == 1, f"expected 1 delivery, got {received}"
+    assert received[0] == ("sup-plugin", "argus.session.idle", {"info": "test"})
+
+
+def test_v2_compat_unregister_stops_delivery() -> None:
+    """V2 compat: after unregister_plugin_callback, broadcast does NOT deliver
+    to that plugin (subscription remains; callback is gone)."""
+    router = _make_router()
+    received: list[tuple[str, str, dict[str, Any]]] = []
+
+    async def cb(plugin_id: str, event_topic: str, event_data: dict[str, Any]) -> None:
+        received.append((plugin_id, event_topic, dict(event_data)))
+
+    router.subscribe("p1", "argus.session.working")
+    router.register_plugin_callback("p1", cb)
+
+    asyncio.run(router.broadcast("argus.session.working", {"x": 1}))
+    assert len(received) == 1, "expected delivery before unregister"
+
+    router.unregister_plugin_callback("p1")
+    asyncio.run(router.broadcast("argus.session.working", {"x": 2}))
+
+    assert len(received) == 1, f"no delivery expected after unregister; got {received}"
+
+
+# ---------------------------------------------------------------------------
 # main
 # ---------------------------------------------------------------------------
 
@@ -657,6 +723,9 @@ def main() -> int:
         test_trace_id_envelope,
         test_each_transformer_sees_prior_mods,
         test_reject_fires_rejected_event,
+        test_v2_compat_subscribe_then_register_plugin_callback,
+        test_v2_compat_register_then_subscribe_plugin_callback,
+        test_v2_compat_unregister_stops_delivery,
     ]
 
     passed = 0
