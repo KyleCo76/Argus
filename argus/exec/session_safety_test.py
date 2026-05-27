@@ -165,42 +165,75 @@ def test_process_tree_sigkill_nested() -> None:
 
 
 def test_revert_prove_recursion_load_bearing() -> None:
-    """REVERT-PROVE: a direct-children-only kill (V2 style) LEAVES the
-    grandchild alive; the recursive walk kills it.  Proves recursion matters."""
+    """REVERT-PROVE (non-vacuous, CEO/H1 standard).
+
+    Phase A — REVERT: monkeypatch the REAL signals._get_children so it returns
+    ONLY direct children of the shell (non-recursive / V2-style).  Run the REAL
+    process_tree_sigkill with this restricted walker.  Assert that orphans 2002
+    and 2003 SURVIVE — the bug is reintroduced because _get_all_descendants stops
+    after the first level.
+
+    Phase B — RESTORE: remove the monkeypatch so _get_children returns the full
+    tree.  Run the REAL process_tree_sigkill again.  Assert ALL descendants are
+    killed — recursion is load-bearing.
+    """
     shell_pid = 2000
     tree = {
         shell_pid: [2001],
         2001: [2002],
-        2002: [2003],  # grandchild — 2 hops below shell
+        2002: [2003],  # deep grandchild — 2 hops below shell
     }
-    # === V2-style non-recursive kill: only direct children of shell_pid ===
-    alive_v2 = {2001, 2002, 2003}
-    direct_children = tree.get(shell_pid, [])  # = [2001]
-    for pid in direct_children:
-        alive_v2.discard(pid)
 
-    # 2002 and 2003 are NOT reachable in a direct-children-only walk
-    assert 2002 in alive_v2, "V2 non-recursive kill missed grandchild 2002"
-    assert 2003 in alive_v2, "V2 non-recursive kill missed great-grandchild 2003"
+    # ── Phase A: REVERT — direct-children-only (V2 non-recursive bug) ──────
+    alive_a = {2001, 2002, 2003}
 
-    # === Recursive walk (our implementation) ===
-    alive_v3 = {2001, 2002, 2003}
-    patches = _build_tree_mocks(shell_pid, tree, alive_v3)
+    def _direct_only(pid: int) -> list[int]:
+        # Returns children ONLY for the shell; simulates V2 single-level walk
+        if pid == shell_pid:
+            return list(tree.get(pid, []))
+        return []  # stops recursion beyond the first level
 
-    with _apply_patches(patches):
-        result = asyncio.run(
-            process_tree_sigkill("fake-pane", session_id="revert-prove")
+    patches_a = _build_tree_mocks(shell_pid, tree, alive_a)
+    # Override signals._get_children with the direct-only stub
+    patches_a["argus.exec.session_safety.signals._get_children"] = _direct_only
+
+    with _apply_patches(patches_a):
+        result_a = asyncio.run(
+            process_tree_sigkill("fake-pane", session_id="revert-phase-a")
         )
 
-    assert 2002 not in alive_v3, "recursive kill MUST reach grandchild 2002"
-    assert 2003 not in alive_v3, "recursive kill MUST reach great-grandchild 2003"
-    assert set(result.killed_pids) == {2001, 2002, 2003}, (
-        f"expected all 3 killed; got {result.killed_pids}"
+    # With direct-only walk: only 2001 is reachable from shell_pid; 2002+2003 survive
+    assert 2002 in alive_a, (
+        "REVERT-PROVE Phase A FAIL: orphan 2002 was killed — monkeypatch didn't reintroduce the bug"
+    )
+    assert 2003 in alive_a, (
+        "REVERT-PROVE Phase A FAIL: orphan 2003 was killed — monkeypatch didn't reintroduce the bug"
+    )
+    assert 2001 not in alive_a, "Phase A: direct child 2001 should be killed"
+    assert set(result_a.killed_pids) == {2001}, (
+        f"Phase A: expected only {{2001}} killed; got {result_a.killed_pids}"
+    )
+
+    # ── Phase B: RESTORE — real recursive walk kills everything ────────────
+    alive_b = {2001, 2002, 2003}
+    patches_b = _build_tree_mocks(shell_pid, tree, alive_b)
+    # patches_b uses the REAL signals._get_children (full tree, via _build_tree_mocks)
+
+    with _apply_patches(patches_b):
+        result_b = asyncio.run(
+            process_tree_sigkill("fake-pane", session_id="revert-phase-b")
+        )
+
+    assert 2002 not in alive_b, "Phase B: recursive kill MUST reach grandchild 2002"
+    assert 2003 not in alive_b, "Phase B: recursive kill MUST reach great-grandchild 2003"
+    assert set(result_b.killed_pids) == {2001, 2002, 2003}, (
+        f"Phase B: expected all 3 killed; got {result_b.killed_pids}"
     )
 
     print(
-        "PASS test 2 REVERT-PROVE: V2 non-recursive left orphans {2002,2003}; "
-        f"recursive walk killed all: {result.killed_pids}"
+        "PASS test 2 REVERT-PROVE: "
+        f"Phase A (reverted) left orphans {{2002,2003}} alive={alive_a}; "
+        f"Phase B (restored) killed all: {result_b.killed_pids}"
     )
 
 

@@ -684,7 +684,9 @@ async def _schedule_queue_ping(queue_id: str) -> None:
     a repeating ping every bash.queue_ping_interval_minutes (default 10).
     """
     try:
-        from argus.hermes.schedule import schedule_periodic_ping  # type: ignore[import-untyped]  # noqa: PLC0415
+        from argus.hermes.schedule import (
+            schedule_periodic_ping,  # type: ignore[import-untyped]  # noqa: PLC0415
+        )
         cfg = get_config("bash")
         interval_min = int(cfg.get("queue_ping_interval_minutes", 10))
         await schedule_periodic_ping(

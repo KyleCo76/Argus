@@ -232,6 +232,18 @@ async def process_tree_sigkill(
     window_id = _get_window_id(pane)
     window_killed = _kill_window(window_id) if window_id else False
 
+    if not window_killed:
+        # F3 fallback: tmux kill-window failed (window already gone or tmux error).
+        # SIGKILL the shell itself so it cannot linger even if no tmux window exists.
+        _sigkill_pid(shell_pid)
+        _log.warning(
+            "process_tree_sigkill: tmux kill-window failed for pane %s; "
+            "SIGKILL'd shell_pid=%d as fallback (session_id=%s)",
+            pane,
+            shell_pid,
+            session_id,
+        )
+
     _log.info(
         "process_tree_sigkill: killed %d PIDs, window_killed=%s (session_id=%s)",
         len(killed),
