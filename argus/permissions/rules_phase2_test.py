@@ -24,6 +24,8 @@ from argus.permissions.rules import (
     crew_errand_rule,
     errand_rule,
     lifecycle_authority_rule,
+    primary_aux_depth_rule,
+    primary_aux_spawn_rule,
     read_rule,
 )
 
@@ -302,18 +304,24 @@ _EXPECTED_REGISTRY: dict[str, tuple[object, str, str]] = {
     "send_message_effective_sender": (
         None, "SIBLING_PM_IMPERSONATION_FORBIDDEN", "action"
     ),
+    # Track D D2: primary-aux ops (3 new entries — total 28)
+    "spawn_primary_aux": (
+        primary_aux_spawn_rule, "PRIMARY_AUX_SPAWN_ONLY_BY_PRIMARY", "admin"
+    ),
+    "spawn_pm_session": (primary_aux_depth_rule, "PRIMARY_AUX_DEPTH_DENIED", "admin"),
+    "spawn_tl_session": (primary_aux_depth_rule, "PRIMARY_AUX_DEPTH_DENIED", "admin"),
 }
 
 
 def test_25op_regression() -> None:
-    """All 25 OP_RULE_REGISTRY entries have expected predicate + sub_code + rule_class.
+    """All 28 OP_RULE_REGISTRY entries have expected predicate + sub_code + rule_class.
 
-    The ONLY intended delta from baseline: create_crew/spawn_crew/spawn_crewmate now
-    use crew_create_self_only_rule + CREW_OP_SELF_ONLY instead of crew_errand_rule.
-    Everything else must be unchanged.
+    Original 25 ops (Track C baseline) must be unchanged + 3 new Track D D2 ops.
+    Track C delta: create_crew/spawn_crew/spawn_crewmate use crew_create_self_only_rule.
+    Track D delta: spawn_primary_aux/spawn_pm_session/spawn_tl_session added (admin class).
     """
-    assert len(OP_RULE_REGISTRY) == 25, (
-        f"Expected 25 ops in OP_RULE_REGISTRY, got {len(OP_RULE_REGISTRY)}: "
+    assert len(OP_RULE_REGISTRY) == 28, (
+        f"Expected 28 ops in OP_RULE_REGISTRY, got {len(OP_RULE_REGISTRY)}: "
         f"{sorted(OP_RULE_REGISTRY)}"
     )
     assert set(OP_RULE_REGISTRY) == set(_EXPECTED_REGISTRY), (
@@ -349,6 +357,122 @@ def test_25op_regression() -> None:
 
 
 # ---------------------------------------------------------------------------
+# Track D D2: primary-aux spawn + depth rules
+# ---------------------------------------------------------------------------
+
+def test_d2_spawn_primary_aux_primary_allowed() -> None:
+    """spawn_primary_aux: primary (is_primary=True) is ALLOWED."""
+    req = _req(role="pm", relationship="ancestor", is_primary=True)
+    assert primary_aux_spawn_rule(req) is True, (
+        "D2: primary should be ALLOWED to spawn primary-aux"
+    )
+    print("PASS D2.1: primary allowed to spawn primary-aux")
+
+
+def test_d2_spawn_primary_aux_non_primary_denied() -> None:
+    """spawn_primary_aux: non-primary is DENIED."""
+    req = _req(role="pm", relationship="ancestor", is_primary=False)
+    assert primary_aux_spawn_rule(req) is False, (
+        "D2: non-primary should be DENIED spawning primary-aux"
+    )
+    print("PASS D2.2: non-primary denied to spawn primary-aux")
+
+
+def test_d2_primary_aux_spawn_pm_denied() -> None:
+    """spawn_pm_session: primary-aux caller is DENIED (depth bound)."""
+    req = _req(role="primary-aux", relationship="ancestor", is_primary=False)
+    assert primary_aux_depth_rule(req) is False, (
+        "D2: primary-aux should be DENIED spawning PM session"
+    )
+    print("PASS D2.3: primary-aux denied spawning PM session")
+
+
+def test_d2_primary_aux_spawn_tl_denied() -> None:
+    """spawn_tl_session: primary-aux caller is DENIED (depth bound)."""
+    req = _req(role="primary-aux", relationship="ancestor", is_primary=False)
+    assert primary_aux_depth_rule(req) is False, (
+        "D2: primary-aux should be DENIED spawning TL session"
+    )
+    print("PASS D2.4: primary-aux denied spawning TL session")
+
+
+def test_d2_primary_caller_spawn_pm_allowed() -> None:
+    """spawn_pm_session: primary (is_primary=True) and not primary-aux → ALLOWED."""
+    req = _req(role="pm", relationship="ancestor", is_primary=True)
+    assert primary_aux_depth_rule(req) is True, (
+        "D2: primary (non-aux) should be ALLOWED to spawn PM session"
+    )
+    print("PASS D2.5: primary (non-aux) allowed spawning PM session")
+
+
+def test_d2_revert_prove_depth_rule() -> None:
+    """REVERT-PROVE (LC-T32) Track D: admin_rule ALLOWS primary-aux with is_primary=True;
+    primary_aux_depth_rule DENIES all primary-aux callers regardless of is_primary.
+
+    This test fails if spawn_pm_session/spawn_tl_session revert to admin_rule —
+    proving the depth-bound predicate is load-bearing for primary-aux containment.
+    """
+    # Scenario: primary-aux caller that somehow has is_primary=True (edge case)
+    req = _req(role="primary-aux", relationship="ancestor", is_primary=True)
+
+    # admin_rule (reverted) would ALLOW (is_primary=True)
+    assert admin_rule(req) is True, (
+        "REVERT-PROVE setup: admin_rule must ALLOW is_primary=True caller"
+    )
+    # primary_aux_depth_rule (current) must DENY (role=primary-aux overrides is_primary)
+    assert primary_aux_depth_rule(req) is False, (
+        "REVERT-PROVE: primary_aux_depth_rule must DENY primary-aux caller"
+        " even with is_primary=True"
+    )
+    print(
+        "PASS REVERT-PROVE D2: admin_rule allows; primary_aux_depth_rule denies"
+        " primary-aux caller regardless of is_primary"
+    )
+
+
+def test_d2_registry_ops_use_correct_predicates() -> None:
+    """REVERT-PROVE: Track D ops are registered with correct predicates."""
+    # spawn_primary_aux uses primary_aux_spawn_rule
+    pred, sub, cls = OP_RULE_REGISTRY["spawn_primary_aux"]
+    assert pred is primary_aux_spawn_rule, (
+        f"spawn_primary_aux must use primary_aux_spawn_rule; got {pred.__name__!r}"
+    )
+    assert sub == "PRIMARY_AUX_SPAWN_ONLY_BY_PRIMARY"
+    assert cls == "admin"
+
+    # spawn_pm_session uses primary_aux_depth_rule
+    pred, sub, cls = OP_RULE_REGISTRY["spawn_pm_session"]
+    assert pred is primary_aux_depth_rule, (
+        f"spawn_pm_session must use primary_aux_depth_rule; got {pred.__name__!r}"
+    )
+    assert sub == "PRIMARY_AUX_DEPTH_DENIED"
+    assert cls == "admin"
+
+    # spawn_tl_session uses primary_aux_depth_rule
+    pred, sub, cls = OP_RULE_REGISTRY["spawn_tl_session"]
+    assert pred is primary_aux_depth_rule, (
+        f"spawn_tl_session must use primary_aux_depth_rule; got {pred.__name__!r}"
+    )
+    assert sub == "PRIMARY_AUX_DEPTH_DENIED"
+    assert cls == "admin"
+
+    print("PASS D2 registry: all 3 Track D ops use correct predicates + sub_codes")
+
+
+def test_d2_new_subcodes_in_literal() -> None:
+    """PRIMARY_AUX_* sub-codes must be in PermissionSubCode Literal."""
+    import typing
+    args = typing.get_args(PermissionSubCode)
+    assert "PRIMARY_AUX_SPAWN_ONLY_BY_PRIMARY" in args, (
+        f"PRIMARY_AUX_SPAWN_ONLY_BY_PRIMARY not in PermissionSubCode: {args}"
+    )
+    assert "PRIMARY_AUX_DEPTH_DENIED" in args, (
+        f"PRIMARY_AUX_DEPTH_DENIED not in PermissionSubCode: {args}"
+    )
+    print("PASS D2: PRIMARY_AUX_* sub-codes present in PermissionSubCode Literal")
+
+
+# ---------------------------------------------------------------------------
 # Runner
 # ---------------------------------------------------------------------------
 
@@ -375,6 +499,16 @@ def _run_all() -> None:
     test_revert_prove_registry_create_ops_use_new_rule()
 
     test_25op_regression()
+
+    # Track D D2: primary-aux spawn + depth
+    test_d2_spawn_primary_aux_primary_allowed()
+    test_d2_spawn_primary_aux_non_primary_denied()
+    test_d2_primary_aux_spawn_pm_denied()
+    test_d2_primary_aux_spawn_tl_denied()
+    test_d2_primary_caller_spawn_pm_allowed()
+    test_d2_revert_prove_depth_rule()
+    test_d2_registry_ops_use_correct_predicates()
+    test_d2_new_subcodes_in_literal()
 
     print("\nPASS: all rules_phase2 tests")
 

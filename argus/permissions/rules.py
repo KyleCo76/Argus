@@ -47,9 +47,11 @@ PermissionSubCode = Literal[
     "ERRAND_RECURSION_DENIED",
     "ADMIN_REQUIRES_PRIMARY",
     "BREAK_GLASS_REQUIRES_TOKEN",
-    "SIBLING_PM_IMPERSONATION_FORBIDDEN",  # II.7 W2: effective_sender Fast-Path ACL
-    "CREW_OP_SELF_ONLY",      # §2.6 C1: create ops are self-scoped only
-    "PEER_LIFECYCLE_DENIED",  # §2.6 C2: lifecycle authority rejects peer callers
+    "SIBLING_PM_IMPERSONATION_FORBIDDEN",   # II.7 W2: effective_sender Fast-Path ACL
+    "CREW_OP_SELF_ONLY",                    # §2.6 C1: create ops are self-scoped only
+    "PEER_LIFECYCLE_DENIED",                # §2.6 C2: lifecycle authority rejects peer callers
+    "PRIMARY_AUX_SPAWN_ONLY_BY_PRIMARY",    # Track D D2: only primary may spawn primary-aux
+    "PRIMARY_AUX_DEPTH_DENIED",             # Track D D2: primary-aux may not spawn PM/TL/sub-TL
 ]
 
 
@@ -169,6 +171,30 @@ def lifecycle_authority_rule(req: ResolvedRequest) -> bool:
 
 def admin_rule(req: ResolvedRequest) -> bool:
     """Admin / lifecycle-sensitive ops: primary-only."""
+    return req.is_primary
+
+
+def primary_aux_spawn_rule(req: ResolvedRequest) -> bool:
+    """spawn_primary_aux op: ONLY the primary may spawn a primary-aux session (D2).
+
+    admin-class: primary-only. Kept separate from admin_rule for semantic clarity
+    and future primary-aux-specific invariant additions.
+    """
+    return req.is_primary
+
+
+def primary_aux_depth_rule(req: ResolvedRequest) -> bool:
+    """PM/TL/sub-TL spawn ops: denied if caller is primary-aux (D2 tree-depth bound).
+
+    primary-aux may spawn workers/crews/crewmates but NOT high-tier sessions.
+    Non-primary-aux callers: primary-only (admin-class semantics).
+
+    REVERT-PROVE target: using admin_rule here would allow a primary-aux caller
+    with is_primary=True to spawn PMs/TLs; primary_aux_depth_rule denies ALL
+    primary-aux callers regardless of is_primary.
+    """
+    if req.caller_context["caller_role"] == "primary-aux":
+        return False
     return req.is_primary
 
 
@@ -292,8 +318,18 @@ OP_RULE_REGISTRY: Final[
         "SIBLING_PM_IMPERSONATION_FORBIDDEN",
         "action",
     ),
+    # ── Phase 2 Track D: primary-aux ops ─────────────────────────────────
+    # spawn_primary_aux: only primary may designate a primary-aux session.
+    "spawn_primary_aux": (
+        primary_aux_spawn_rule,
+        "PRIMARY_AUX_SPAWN_ONLY_BY_PRIMARY",
+        "admin",
+    ),
+    # PM/TL/sub-TL spawn ops: denied if caller is primary-aux (depth bounded).
+    "spawn_pm_session": (primary_aux_depth_rule, "PRIMARY_AUX_DEPTH_DENIED", "admin"),
+    "spawn_tl_session": (primary_aux_depth_rule, "PRIMARY_AUX_DEPTH_DENIED", "admin"),
 }
-"""Sealed op-type → (predicate, sub_code, rule_class) dispatch.
+"""Sealed op-type → (predicate, sub_code, rule_class) dispatch (28 ops).
 
 W3 looks up ops by name; unknown op names get a default-deny via the
 fallback in W3 (NOT in this module — registry-miss is W3's concern).
@@ -307,7 +343,12 @@ dispatch_errand semantic: errand CREATE op (Workforce plugin); caller's
 session_id IS the parent of the errand-to-be-dispatched (parent_agent_id
 INFERRED from header per Kyle Note #3, NEVER tool arg). errand_rule
 allows under self-relationship branch (W3 target-self-default at v1) OR
-primary."""
+primary.
+
+Phase 2 Track D additions (3 ops, admin class):
+  spawn_primary_aux — only primary may designate a primary-aux session.
+  spawn_pm_session  — denied if caller is primary-aux (depth bound).
+  spawn_tl_session  — denied if caller is primary-aux (depth bound)."""
 
 
 def lookup_op(op_name: str) -> tuple[RulePredicate, PermissionSubCode, RuleClass] | None:
