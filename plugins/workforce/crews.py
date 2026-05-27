@@ -302,6 +302,28 @@ def mark_crewmate_cleared(crewmate_id: str, cleared_at: int) -> None:
         )
 
 
+def mark_crewmates_killed_batch(crewmate_ids: list[str], killed_at: int) -> int:
+    """Transition multiple active crewmates to 'killed' in one transaction.
+
+    Used for bulk cleanup after confirmed OS-level kill (e.g. dead tmux session
+    fleet with no live processes). Returns the number of rows updated.
+    Only transitions 'active' rows; already-killed rows are left unchanged.
+    """
+    if not crewmate_ids:
+        return 0
+    placeholders = ",".join("?" * len(crewmate_ids))
+    with sqlite3.connect(_db_path()) as conn:
+        cur = conn.execute(
+            f"""
+            UPDATE crewmates
+               SET status = 'killed', killed_at = ?
+             WHERE crewmate_id IN ({placeholders}) AND status = 'active'
+            """,
+            [killed_at, *crewmate_ids],
+        )
+    return cur.rowcount
+
+
 # ---------------------------------------------------------------------------
 # Retention sweeper — clock-injectable for CI testability
 # ---------------------------------------------------------------------------
