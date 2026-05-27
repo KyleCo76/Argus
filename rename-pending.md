@@ -4,6 +4,16 @@ Phase 10 will atomically flip `argus` → `artemis` package name, `~/.argus/` �
 and `argus-ctl` → `artemis-ctl`. This file records structural refs touched in each phase
 that cannot be flipped yet.
 
+## Phase 2 Track A (phase-2-eventbus-w1)
+
+- `argus/plugin/event_router.py` — package under `argus.*`; rename in Phase 10.
+- Event name constants `argus.breaker.tripped`, `argus.session.*`, `argus.plugin.failed`,
+  `argus.budget.threshold_crossed` — namespace `argus.*`; Phase 10 decision pending.
+- PROVISIONAL `argus.crew.created` / `argus.crew.crewmate_added` /
+  `argus.crew.crewmate_removed` event names — pm-artemis replaces with canonical
+  names at Wave-3 boundary before Phase 4/5/6/9 callers emit call-sites.
+- `_BREAKER_TRIPPED = "argus.breaker.tripped"` constant — update when namespace confirmed.
+
 ## Phase 1 (phase-1-schema-w1)
 
 No structural refs (`argus`/`~/.argus/`) were introduced that need Phase 10 renaming beyond
