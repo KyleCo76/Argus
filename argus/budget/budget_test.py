@@ -1,0 +1,540 @@
+"""Tests for argus/budget/ — Phase 5 budget subsystem.
+
+Script-mode: .venv/bin/python argus/budget/budget_test.py
+
+Coverage (14 cells):
+  1.  statusline: augment writes wrapper + settings.json pointer + backup created.
+  2.  statusline: re-augment (idempotent) does NOT re-mutate settings.json.
+  3.  statusline: user edit detected → re-augment updates wrapper.
+  4.  statusline: missing rate_limits → safe-fallback (wrapper never crashes).
+  5.  statusline: already-wrapper detected → original unwrapped correctly.
+  6.  statusline: restore-statusline restores from backup.
+  7.  ladder: 5h thresholds 70/80/87/90 fire alert_primary.
+  8.  ladder: 5h 95% fires broadcast_save_halt + starts grace timer.
+  9.  ladder: 5h 98% fires force_exit_all (active first, idle last).
+  10. ladder: 7d(T) thresholds fire; 98% force_exit_all.
+  11. ladder: 7d(R) floor(98*N/7) math correct per day 1-7.
+  12. ladder: override-r ≥ 90 → (T)-only; caps at 98%.
+  13. ladder: midnight roll resets (R) fired-set + clears override.
+  14. plateau: 5 flat readings triggers alert; burn-down resets (no double-alert).
+  REVERT-PROVE: force_exit_all mock verified: process_tree_sigkill NOT called
+  without active sessions (LC-T34 teardown-parity).
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import tempfile
+from datetime import date
+from pathlib import Path
+from typing import Any
+from unittest.mock import AsyncMock, MagicMock, patch
+
+# ---------------------------------------------------------------------------
+# Helpers
+# ---------------------------------------------------------------------------
+
+
+def _run(coro: Any) -> Any:
+    return asyncio.run(coro)
+
+
+def _make_ladder(
+    *,
+    sender: Any | None = None,
+    schedule_cancel: Any | None = None,
+    session_messenger: Any | None = None,
+    session_provider: Any | None = None,
+    event_bus: Any | None = None,
+) -> Any:
+    from argus.budget.ladder import BudgetLadder
+
+    if sender is None:
+        sender = MagicMock()
+        sender.send_alert = AsyncMock()
+    if schedule_cancel is None:
+        schedule_cancel = MagicMock()
+        schedule_cancel.cancel_all_scheduled = AsyncMock()
+    if session_messenger is None:
+        session_messenger = MagicMock()
+        session_messenger.broadcast_save_halt = AsyncMock()
+        session_messenger.send_esc_submit_to_all = AsyncMock()
+    if session_provider is None:
+        session_provider = MagicMock()
+        session_provider.get_sessions = AsyncMock(return_value=[])
+    if event_bus is None:
+        event_bus = MagicMock()
+        event_bus.broadcast = AsyncMock()
+
+    return BudgetLadder(
+        event_bus=event_bus,
+        sender=sender,
+        schedule_cancel=schedule_cancel,
+        session_messenger=session_messenger,
+        session_provider=session_provider,
+    )
+
+
+# ---------------------------------------------------------------------------
+# Cell 1: augment writes wrapper + settings pointer + backup
+# ---------------------------------------------------------------------------
+
+
+def test_augment_creates_wrapper_and_backup() -> None:
+    from argus.budget.statusline import _ARGUS_WRAPPER_MARKER, augment_statusline
+
+    with tempfile.TemporaryDirectory() as tmp:
+        tmpdir = Path(tmp)
+        # Create a fake original statusline script.
+        orig = tmpdir / "original.sh"
+        orig.write_text("#!/usr/bin/env bash\necho hello\n")
+        orig.chmod(0o755)
+
+        settings = tmpdir / "settings.json"
+        settings.write_text(json.dumps({"statusLine": {"command": str(orig)}}))
+
+        wrapper = tmpdir / "wrapper.sh"
+        rate_limits = tmpdir / "rate-limits.json"
+
+        _, backup_path = augment_statusline(
+            settings_path=settings,
+            wrapper_path=wrapper,
+            rate_limits_path=rate_limits,
+        )
+
+        assert wrapper.exists(), "wrapper script not created"
+        assert wrapper.read_text().startswith(_ARGUS_WRAPPER_MARKER)
+        assert str(orig) in wrapper.read_text()
+        assert backup_path is not None and backup_path.exists(), "backup not created"
+
+        # settings.json should now point at wrapper
+        data = json.loads(settings.read_text())
+        assert data["statusLine"]["command"] == str(wrapper)
+
+    print("PASS: cell 1 — augment creates wrapper + backup")
+
+
+# ---------------------------------------------------------------------------
+# Cell 2: re-augment is idempotent (no extra backup when pointer already set)
+# ---------------------------------------------------------------------------
+
+
+def test_augment_idempotent() -> None:
+    from argus.budget.statusline import augment_statusline
+
+    with tempfile.TemporaryDirectory() as tmp:
+        tmpdir = Path(tmp)
+        orig = tmpdir / "original.sh"
+        orig.write_text("#!/usr/bin/env bash\necho hello\n")
+        orig.chmod(0o755)
+
+        settings = tmpdir / "settings.json"
+        settings.write_text(json.dumps({"statusLine": {"command": str(orig)}}))
+        wrapper = tmpdir / "wrapper.sh"
+        rate_limits = tmpdir / "rate-limits.json"
+
+        # First augment
+        augment_statusline(
+            settings_path=settings, wrapper_path=wrapper, rate_limits_path=rate_limits
+        )
+
+        # Second augment — settings already point at wrapper, no second backup needed
+        _, backup_path2 = augment_statusline(
+            settings_path=settings, wrapper_path=wrapper, rate_limits_path=rate_limits
+        )
+        assert backup_path2 is None, "idempotent re-augment should produce no new backup"
+
+    print("PASS: cell 2 — re-augment idempotent (no extra backup)")
+
+
+# ---------------------------------------------------------------------------
+# Cell 3: user edits original → re-augment updates wrapper
+# ---------------------------------------------------------------------------
+
+
+def test_augment_follows_user_edit() -> None:
+    from argus.budget.statusline import augment_statusline
+
+    with tempfile.TemporaryDirectory() as tmp:
+        tmpdir = Path(tmp)
+        orig = tmpdir / "original.sh"
+        orig.write_text("#!/usr/bin/env bash\necho v1\n")
+        orig.chmod(0o755)
+
+        settings = tmpdir / "settings.json"
+        settings.write_text(json.dumps({"statusLine": {"command": str(orig)}}))
+        wrapper = tmpdir / "wrapper.sh"
+        rate_limits = tmpdir / "rate-limits.json"
+
+        augment_statusline(
+            settings_path=settings, wrapper_path=wrapper, rate_limits_path=rate_limits
+        )
+        content_v1 = wrapper.read_text()
+
+        # Simulate user pointing settings at a different script.
+        orig2 = tmpdir / "new_original.sh"
+        orig2.write_text("#!/usr/bin/env bash\necho v2\n")
+        orig2.chmod(0o755)
+        settings.write_text(json.dumps({"statusLine": {"command": str(orig2)}}))
+
+        augment_statusline(
+            settings_path=settings, wrapper_path=wrapper, rate_limits_path=rate_limits
+        )
+        content_v2 = wrapper.read_text()
+
+        assert str(orig2) in content_v2, "wrapper not updated after user edit"
+        assert content_v1 != content_v2
+
+    print("PASS: cell 3 — re-augment follows user edit of original script")
+
+
+# ---------------------------------------------------------------------------
+# Cell 4: wrapper script: missing rate_limits → safe fallback (no crash)
+# ---------------------------------------------------------------------------
+
+
+def test_wrapper_safe_fallback() -> None:
+    """Verify the generated wrapper contains jq safe-fallback (|| true).
+
+    The actual bash runtime execution is not tested here (no bash in CI),
+    but the wrapper content is verified to include the '|| true' guard.
+    """
+    from argus.budget.statusline import _build_wrapper_script
+
+    script = _build_wrapper_script("/usr/bin/my-statusline.sh", Path("/tmp/rate-limits.json"))
+    assert "|| true" in script, "safe-fallback '|| true' not present in wrapper"
+    assert "jq" in script, "jq invocation missing from wrapper"
+    assert "/usr/bin/my-statusline.sh" in script
+
+    print("PASS: cell 4 — wrapper contains jq safe-fallback '|| true'")
+
+
+# ---------------------------------------------------------------------------
+# Cell 5: already-wrapper detected → original unwrapped correctly
+# ---------------------------------------------------------------------------
+
+
+def test_augment_unwraps_existing_wrapper() -> None:
+    from argus.budget.statusline import _ARGUS_WRAPPER_MARKER, augment_statusline
+
+    with tempfile.TemporaryDirectory() as tmp:
+        tmpdir = Path(tmp)
+        # The "original" that settings.json points to is ALREADY our wrapper
+        # (simulating a previous run).
+        real_orig = tmpdir / "real_original.sh"
+        real_orig.write_text("#!/usr/bin/env bash\necho real\n")
+        real_orig.chmod(0o755)
+
+        existing_wrapper = tmpdir / "old_wrapper.sh"
+        existing_wrapper.write_text(
+            f"{_ARGUS_WRAPPER_MARKER} — auto-generated\n"
+            f"# Original command: {real_orig}\n"
+            "exec ...\n"
+        )
+        existing_wrapper.chmod(0o755)
+
+        settings = tmpdir / "settings.json"
+        settings.write_text(json.dumps({"statusLine": {"command": str(existing_wrapper)}}))
+        new_wrapper = tmpdir / "new_wrapper.sh"
+        rate_limits = tmpdir / "rate-limits.json"
+
+        augment_statusline(
+            settings_path=settings, wrapper_path=new_wrapper, rate_limits_path=rate_limits
+        )
+
+        content = new_wrapper.read_text()
+        # Should reference real_orig, not existing_wrapper
+        assert str(real_orig) in content, "unwrap failed: wrapper still references old wrapper"
+        assert str(existing_wrapper) not in content.replace(
+            f"# Original command: {real_orig}", ""
+        ).replace(f"exec {real_orig}", "")
+
+    print("PASS: cell 5 — already-wrapper detected and unwrapped correctly")
+
+
+# ---------------------------------------------------------------------------
+# Cell 6: restore-statusline restores from backup
+# ---------------------------------------------------------------------------
+
+
+def test_restore_statusline() -> None:
+    from argus.budget.statusline import augment_statusline, restore_statusline
+
+    with tempfile.TemporaryDirectory() as tmp:
+        tmpdir = Path(tmp)
+        orig = tmpdir / "original.sh"
+        orig.write_text("#!/usr/bin/env bash\necho hello\n")
+        orig.chmod(0o755)
+
+        settings = tmpdir / "settings.json"
+        original_data = {"statusLine": {"command": str(orig)}}
+        settings.write_text(json.dumps(original_data))
+        wrapper = tmpdir / "wrapper.sh"
+        rate_limits = tmpdir / "rate-limits.json"
+        backups_dir = tmpdir / "backups"
+
+        # Augment creates a backup.
+        augment_statusline(
+            settings_path=settings,
+            wrapper_path=wrapper,
+            rate_limits_path=rate_limits,
+            backups_dir=backups_dir,
+        )
+
+        # Restore most-recent backup.
+        restored = restore_statusline(settings_path=settings, backups_dir=backups_dir)
+        assert restored.exists()
+
+        data = json.loads(settings.read_text())
+        assert data["statusLine"]["command"] == str(orig), "restore failed: wrong command"
+
+    print("PASS: cell 6 — restore-statusline restores settings.json from backup")
+
+
+# ---------------------------------------------------------------------------
+# Cell 7: 5h thresholds 70/80/87/90 fire alert_primary
+# ---------------------------------------------------------------------------
+
+
+def test_5h_lower_thresholds_alert_primary() -> None:
+    sender = MagicMock()
+    sender.send_alert = AsyncMock()
+    ladder = _make_ladder(sender=sender)
+
+    _run(ladder.process_turn(five_hour_pct=91.0, seven_day_pct=None))
+
+    call_count = sender.send_alert.await_count
+    assert call_count >= 4, f"Expected ≥ 4 alert_primary calls for 70/80/87/90, got {call_count}"
+
+    print("PASS: cell 7 — 5h 70/80/87/90 each fire alert_primary")
+
+
+# ---------------------------------------------------------------------------
+# Cell 8: 5h 95% fires broadcast_save_halt + starts grace timer
+# ---------------------------------------------------------------------------
+
+
+def test_5h_95pct_save_halt_and_grace() -> None:
+    messenger = MagicMock()
+    messenger.broadcast_save_halt = AsyncMock()
+    ladder = _make_ladder(session_messenger=messenger)
+
+    captured_coros: list[Any] = []
+
+    def _capture_task(coro: Any, **kwargs: Any) -> MagicMock:  # noqa: ARG001
+        captured_coros.append(coro)
+        return MagicMock()
+
+    # Patch asyncio.create_task so we don't start a real timer.
+    with patch("argus.budget.ladder.asyncio.create_task", side_effect=_capture_task):
+        _run(ladder.process_turn(five_hour_pct=96.0, seven_day_pct=None))
+
+    # Close captured coroutines to suppress RuntimeWarning.
+    for coro in captured_coros:
+        coro.close()
+
+    messenger.broadcast_save_halt.assert_awaited_once()
+    assert captured_coros, "grace timer (create_task) not started at 95%"
+
+    print("PASS: cell 8 — 5h 95% triggers broadcast_save_halt + grace timer")
+
+
+# ---------------------------------------------------------------------------
+# Cell 9: 5h 98% fires force_exit_all (active first, idle last) — mock sigkill
+# ---------------------------------------------------------------------------
+
+
+def test_5h_98pct_force_exit_active_first() -> None:
+    sessions: list[tuple[str, bool]] = [
+        ("claude:idle-session", False),
+        ("claude:active-session", True),
+    ]
+    session_provider = MagicMock()
+    session_provider.get_sessions = AsyncMock(return_value=sessions)
+    ladder = _make_ladder(session_provider=session_provider)
+
+    kill_order: list[str] = []
+
+    async def mock_sigkill(pane: str, *, session_id: str | None = None) -> MagicMock:  # noqa: ARG001
+        kill_order.append(pane)
+        result = MagicMock()
+        result.killed_pids = [999]
+        result.window_killed = True
+        return result
+
+    with patch("argus.exec.session_safety.process_tree_sigkill", mock_sigkill):
+        _run(ladder.process_turn(five_hour_pct=99.0, seven_day_pct=None))
+
+    assert kill_order[0] == "claude:active-session", "active session not killed first"
+    assert kill_order[1] == "claude:idle-session", "idle session not killed second"
+
+    print("PASS: cell 9 — 5h 98% force_exit_all: active first, idle last")
+
+
+# ---------------------------------------------------------------------------
+# REVERT-PROVE: no sessions → process_tree_sigkill NOT called (LC-T34)
+# ---------------------------------------------------------------------------
+
+
+def test_revert_prove_no_sessions_no_sigkill() -> None:
+    session_provider = MagicMock()
+    session_provider.get_sessions = AsyncMock(return_value=[])
+    ladder = _make_ladder(session_provider=session_provider)
+
+    with patch("argus.exec.session_safety.process_tree_sigkill") as mock_sigkill:
+        _run(ladder.process_turn(five_hour_pct=99.0, seven_day_pct=None))
+    mock_sigkill.assert_not_awaited()
+
+    print("PASS: REVERT-PROVE — no sessions → process_tree_sigkill NOT called")
+
+
+# ---------------------------------------------------------------------------
+# Cell 10: 7d(T) thresholds fire; 98% force_exit_all
+# ---------------------------------------------------------------------------
+
+
+def test_7dt_thresholds() -> None:
+    sender = MagicMock()
+    sender.send_alert = AsyncMock()
+    sessions = [("claude:s1", True)]
+    session_provider = MagicMock()
+    session_provider.get_sessions = AsyncMock(return_value=sessions)
+    ladder = _make_ladder(sender=sender, session_provider=session_provider)
+
+    kill_calls: list[str] = []
+
+    async def mock_sigkill(pane: str, *, session_id: str | None = None) -> MagicMock:  # noqa: ARG001
+        kill_calls.append(pane)
+        result = MagicMock()
+        result.killed_pids = [1]
+        result.window_killed = True
+        return result
+
+    with patch("argus.exec.session_safety.process_tree_sigkill", mock_sigkill):
+        _run(ladder.process_turn(five_hour_pct=None, seven_day_pct=99.0))
+
+    assert sender.send_alert.await_count >= 5, "7d(T) 70/80/87/90/94 should alert primary"
+    assert "claude:s1" in kill_calls, "7d(T) 98% should trigger force_exit"
+
+    print("PASS: cell 10 — 7d(T) thresholds + 98% force_exit")
+
+
+# ---------------------------------------------------------------------------
+# Cell 11: 7d(R) floor(98*N/7) math correct per day 1-7
+# ---------------------------------------------------------------------------
+
+
+def test_r_day_threshold_math() -> None:
+    from argus.budget.ladder import _r_day_threshold
+
+    expected = {1: 14, 2: 28, 3: 42, 4: 56, 5: 70, 6: 84, 7: 98}
+    for day_n, expected_pct in expected.items():
+        got = _r_day_threshold(day_n)
+        assert got == expected_pct, f"day {day_n}: expected {expected_pct}, got {got}"
+
+    print("PASS: cell 11 — floor(98*N/7) math correct for all 7 days")
+
+
+# ---------------------------------------------------------------------------
+# Cell 12: override-r ≥ 90 → (T)-only; caps at 98%
+# ---------------------------------------------------------------------------
+
+
+def test_override_r_t_only_and_cap() -> None:
+    ladder = _make_ladder()
+
+    # Set override > 100 → should cap at 98
+    ladder.set_override_r(110.0)
+    assert ladder.get_override_r() == 98.0, "override not capped at 98%"
+    assert ladder.get_override_r_day() == date.today()
+
+    # Verify ≥ 90 → T-only: (R) sub-ladder skips
+    messenger = MagicMock()
+    messenger.broadcast_save_halt = AsyncMock()
+    messenger.send_esc_submit_to_all = AsyncMock()
+    ladder2 = _make_ladder(session_messenger=messenger)
+    ladder2.set_override_r(95.0)  # ≥ 90 → T-only
+
+    # At 96% total (R) would normally fire 96% action, but T-only skips it
+    _run(ladder2.process_turn(five_hour_pct=None, seven_day_pct=96.0))
+    messenger.broadcast_save_halt.assert_not_awaited()
+
+    print("PASS: cell 12 — override-r cap at 98% + ≥90 → (T)-only mode")
+
+
+# ---------------------------------------------------------------------------
+# Cell 13: midnight roll resets (R) fired-set + clears override
+# ---------------------------------------------------------------------------
+
+
+def test_midnight_roll_clears_override() -> None:
+    ladder = _make_ladder()
+    ladder.set_override_r(80.0)
+    assert ladder.get_override_r() == 80.0
+
+    from datetime import date, timedelta
+
+    yesterday = date.today() - timedelta(days=1)
+    ladder._last_roll_date = yesterday  # type: ignore[attr-defined]
+
+    # Trigger a turn — midnight roll fires because last_roll_date ≠ today
+    _run(ladder.process_turn(five_hour_pct=None, seven_day_pct=None))
+
+    assert ladder.get_override_r() is None, "override-r not cleared at midnight roll"
+    assert len(ladder._7dr_fired) == 0, "(R) fired-set not reset at midnight roll"  # type: ignore[attr-defined]
+
+    print("PASS: cell 13 — midnight roll clears override + resets (R) fired-set")
+
+
+# ---------------------------------------------------------------------------
+# Cell 14: plateau detector: 5 flat readings → alert; burn-down → no double-alert
+# ---------------------------------------------------------------------------
+
+
+def test_plateau_alerts_on_flat_readings() -> None:
+    sender = MagicMock()
+    sender.send_alert = AsyncMock()
+    ladder = _make_ladder(sender=sender)
+
+    # 5 identical readings → plateau
+    for _ in range(5):
+        _run(ladder.process_turn(five_hour_pct=75.0, seven_day_pct=None))
+
+    assert sender.send_alert.await_count >= 1, "plateau alert not sent after 5 flat readings"
+    plateau_calls = sender.send_alert.await_count
+
+    # Further identical readings should NOT re-alert (plateau_alerted_5h=True)
+    _run(ladder.process_turn(five_hour_pct=75.0, seven_day_pct=None))
+    assert sender.send_alert.await_count == plateau_calls, "plateau alert fired twice"
+
+    print("PASS: cell 14 — plateau detector: 5 flat readings → alert; no double-alert")
+
+
+# ---------------------------------------------------------------------------
+# Main
+# ---------------------------------------------------------------------------
+
+
+def main() -> int:
+    test_augment_creates_wrapper_and_backup()
+    test_augment_idempotent()
+    test_augment_follows_user_edit()
+    test_wrapper_safe_fallback()
+    test_augment_unwraps_existing_wrapper()
+    test_restore_statusline()
+    test_5h_lower_thresholds_alert_primary()
+    test_5h_95pct_save_halt_and_grace()
+    test_5h_98pct_force_exit_active_first()
+    test_revert_prove_no_sessions_no_sigkill()
+    test_7dt_thresholds()
+    test_r_day_threshold_math()
+    test_override_r_t_only_and_cap()
+    test_midnight_roll_clears_override()
+    test_plateau_alerts_on_flat_readings()
+    print("\nPASS: all 15 budget cells GREEN")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

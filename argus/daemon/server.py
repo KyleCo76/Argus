@@ -113,6 +113,7 @@ async def _async_main() -> None:
         _sweeper_task = None
         _workforce_signals = None
         _launch_spec_consumer = None
+        _budget_monitor_task = None
         # NOTE: disambiguated from _drift_detector (Phase B HOOKS) at line 189.
         _function_surface_drift_detector = None
 
@@ -405,6 +406,24 @@ async def _async_main() -> None:
         # §2c item 2 `if any background task` clause: verified no such task; nothing to
         # start or stop here.
 
+        # === Phase 5: Budget monitor background task ===
+        from argus.budget._background import BudgetMonitor  # noqa: PLC0415
+        from argus.budget._interfaces import (  # noqa: PLC0415
+            NullScheduleCancel,
+            NullSender,
+        )
+
+        _budget_monitor = BudgetMonitor(
+            event_bus=_event_bus,
+            sender=NullSender(),          # Phase 3-H stub until that phase lands
+            schedule_cancel=NullScheduleCancel(),  # Phase 3-P/8 stub
+            settings_path=_settings_path,
+        )
+        _budget_monitor_task = asyncio.create_task(
+            _budget_monitor.run_loop(), name="phase5-budget-monitor"
+        )
+        _log.info("Phase 5 budget monitor started (poll_interval=30s)")
+
         # === Phase H Workforce plugin composition (W6 path-a wiring) ===
         # Carve-out authorized per precedent: 53e8d19 (Phase F), 3fdb220 (Phase G),
         # e45e6a4 (Phase D). Ordering: Phase G admin_socket_client BEFORE this block
@@ -512,6 +531,14 @@ async def _async_main() -> None:
         finally:
             _log.info("Argus daemon shutting down")
             sd_notify("STOPPING=1")
+            # Phase 5 budget monitor teardown.
+            if _budget_monitor_task is not None and not _budget_monitor_task.done():
+                _budget_monitor_task.cancel()
+                try:
+                    await _budget_monitor_task
+                except asyncio.CancelledError:
+                    pass
+                _log.info("Phase 5 budget monitor cancelled")
             # Phase H teardown — sweeper before plugin supervisor (reverse of startup).
             if _sweeper_task is not None:
                 _sweeper_task.cancel()
