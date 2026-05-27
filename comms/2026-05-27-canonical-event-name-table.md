@@ -33,10 +33,12 @@ Columns: **Canonical name** · **Family** (L=call-lifecycle/hold-eligible, S=sta
 | `artemis.bash.rejected` | L | artemis_bash (P6) | cleanup Listeners; firehose | (safety gate `exit-closed`) |
 | `artemis.bash.queued` | S | bash queue (P6) | queue-ping Listeners | `bash.call_queued` |
 | `artemis.bash.command_classification_chain` | L | (reserved) | **RESERVED V5** — no V3 hold consumers | line 313 reserve |
-| `artemis.timer.requested` | L | timer (P2 core) | firehose | — |
-| `artemis.timer.fired` | L | timer (P2 core) | the registering caller (pipeline entry) | — |
+| `artemis.timer.registered` | S | timer (P2 core) | firehose | — |
+| `artemis.timer.fired` | S | timer (P2 core) | the registering caller (a fire = caller pipeline entry) | — |
 | `artemis.timer.cancelled` | S | timer (P2 core) | firehose | — |
 | `artemis.timer.caught_up` | S | timer restart-catch-up (P2/P8) | observers (downtime catch-up marker) | §5 "`caught_up` marker" |
+
+> **Timer events are ALL passive (W1, confirmed 2026-05-27).** No hold-eligible `artemis.timer` base in V3 — there is no transformer-gated timer *action*; a timer *fire* is a pipeline entry to the caller, and THAT caller-action carries its own lifecycle if hold-eligible. (Dropped the earlier `artemis.timer.requested` lifecycle.)
 | `artemis.config.reloaded` | S | artemis_config_reload (P1→P2 bus) | ALL subsystems + plugins (re-read config) | (P1 stub broadcast) |
 | `artemis.schedule.requested` | L | scheduled-msg infra (P8/3-P) | authority gate; firehose | — |
 | `artemis.schedule.succeeded` | L | scheduled-msg infra (P8/3-P) | firehose | — |
@@ -123,10 +125,10 @@ Lethe in V3 is **alert-only** (ctx-monitor migration). It is primarily a **Liste
 
 ## 3. What changes in the codebase (the emit-wiring worker's spec)
 
-1. **`argus/plugin/event_router.py` `build_default_type_registry()`** — replace the PROVISIONAL block (lines 269-294). Final lists:
-   - **passive** (`hold_eligible=False`): `hermes.message.read`, `argus.session.registered`, `argus.session.idle`, `argus.session.working`, `argus.session.stalled`, `argus.session.ctx_changed`, `argus.session.deregistered`, `argus.session.launch_failed`, `argus.alert.emitted`, `argus.breaker.tripped`, `argus.plugin.failed`, `argus.budget.threshold_crossed`, `artemis.timer.cancelled`, `artemis.timer.caught_up`, `artemis.bash.queued`, `artemis.config.reloaded`, `artemis.schedule.fired`, `artemis.schedule.cancelled`, `workforce.crewmate.removed`, `workforce.errand.auto_closed`.
-   - **hold_eligible** (call-lifecycle `.requested` registered; the router auto-derives the terminal phases): `hermes.message.requested`, `hermes.spawn.requested`, `hermes.kill.requested`, `artemis.bash.requested`, `artemis.timer.requested`, `artemis.timer.fired`, `artemis.close.requested`, `artemis.relaunch.requested`, `artemis.schedule.requested`, `workforce.crew.requested`, `workforce.crewmate.requested`, `workforce.errand.requested`. Reserved (register, no V3 consumers): `artemis.bash.command_classification_chain`.
-   - **Delete** the three `argus.crew.*` provisional names + their docstring/example references (lines 15, 280-282, 353-355 use `argus.crew.created` in docstrings — update to `workforce.crew.requested`).
+1. **`argus/plugin/event_router.py` `build_default_type_registry()`** — replace the PROVISIONAL block (lines 269-294). **KEY-CONVENTION (confirmed 2026-05-27 vs the frozen `broadcast()`):** the router exact-matches `is_hold_eligible(topic)` then **appends** the phase. So **hold_eligible keys are the BASE `<ns>.<action>`** (router yields `.requested`/`.succeeded`/`.failed`/`.rejected`); **passive keys are the FULL name** (emitted directly). This supersedes Track A's latent phase-suffixed hold_eligible keys (dormant bug — they'd double-suffix or fall through to passive). Final lists:
+   - **passive** (`hold_eligible=False`, full names): `hermes.message.read`, `argus.session.registered`, `argus.session.idle`, `argus.session.working`, `argus.session.stalled`, `argus.session.ctx_changed`, `argus.session.deregistered`, `argus.session.launch_failed`, `argus.alert.emitted`, `argus.breaker.tripped`, `argus.plugin.failed`, `argus.budget.threshold_crossed`, `artemis.timer.registered`, `artemis.timer.fired`, `artemis.timer.cancelled`, `artemis.timer.caught_up` (W1: ALL timer passive), `artemis.bash.queued`, `artemis.config.reloaded`, `artemis.schedule.fired`, `artemis.schedule.cancelled`, `workforce.crewmate.removed`, `workforce.errand.auto_closed`.
+   - **hold_eligible** (`hold_eligible=True`, BASE `<ns>.<action>` — emitters `broadcast("<ns>.<action>", data)`, router appends phase): `hermes.message`, `hermes.spawn`, `hermes.kill`, `artemis.bash`, `artemis.close`, `artemis.relaunch`, `artemis.schedule`, `workforce.crew`, `workforce.crewmate`, `workforce.errand`. Plus the reserved opaque full-name `artemis.bash.command_classification_chain` (W2: hold_eligible, no transformers → fast-tracks until V5).
+   - **Delete** the three `argus.crew.*` provisional names + their docstring/example references (lines 15, 280-282, 353-355 use `argus.crew.created` in docstrings — update to `workforce.crew`).
 2. **`plugins/workforce/argus-plugin.toml`** `[[capabilities]] type="events"`:
    - `published = ["workforce.errand.requested", "workforce.errand.succeeded", "workforce.errand.failed", "workforce.errand.auto_closed", "workforce.crew.requested", "workforce.crewmate.requested"]`
    - `subscribed = ["hermes.message.succeeded", "argus.session.stalled", "argus.session.deregistered"]`
