@@ -3,8 +3,8 @@
 Script-mode: .venv/bin/python argus/plugin/event_router_test.py
 All test_* functions called by main(). Each asserts on one acceptance-checklist item.
 
-PROVISIONAL event: argus.crew.created (hold_eligible).
-pm-artemis finalises the full event-name table at Wave-3 boundary.
+Event names are canonical per the V3 event-name table (2026-05-27).
+Hold-eligible keys are the BASE <ns>.<action>; the router appends the phase.
 """
 
 from __future__ import annotations
@@ -30,7 +30,7 @@ from argus.plugin.event_router import (
 )
 from argus.plugin.manifest import EventsCapability, TopicSubscription
 
-_PROVISIONAL_HOLD = "argus.crew.created"  # PROVISIONAL hold_eligible event
+_HOLD_BASE = "workforce.crew"  # canonical hold_eligible base — router appends phase
 
 
 def _make_router() -> EventRouter:
@@ -65,10 +65,10 @@ def test_passive_even_when_hold_eligible_but_no_transformers() -> None:
     async def listener(ctx: EventContext) -> None:
         received.append(ctx.event_name)
 
-    router.register_listener_callback("obs", _PROVISIONAL_HOLD, listener)
-    asyncio.run(router.broadcast(_PROVISIONAL_HOLD, {"crew_name": "alpha"}))
+    router.register_listener_callback("obs", _HOLD_BASE, listener)
+    asyncio.run(router.broadcast(_HOLD_BASE, {"crew_name": "alpha"}))
 
-    assert received == [_PROVISIONAL_HOLD], f"got {received}"
+    assert received == [_HOLD_BASE], f"got {received}"
 
 
 # ---------------------------------------------------------------------------
@@ -92,10 +92,10 @@ def test_two_phase_weight_ordered_higher_last() -> None:
         )
 
     router.register_transformer_callback(
-        "plugin-a", _PROVISIONAL_HOLD, t_low, weight=5, sort_name="aa-low"
+        "plugin-a", _HOLD_BASE, t_low, weight=5, sort_name="aa-low"
     )
     router.register_transformer_callback(
-        "plugin-b", _PROVISIONAL_HOLD, t_high, weight=10, sort_name="aa-high"
+        "plugin-b", _HOLD_BASE, t_high, weight=10, sort_name="aa-high"
     )
 
     succeeded_payload: dict[str, Any] = {}
@@ -103,8 +103,8 @@ def test_two_phase_weight_ordered_higher_last() -> None:
     async def listener(ctx: EventContext) -> None:
         succeeded_payload.update(ctx.body)
 
-    router.register_listener_callback("obs", f"{_PROVISIONAL_HOLD}.succeeded", listener)
-    asyncio.run(router.broadcast(_PROVISIONAL_HOLD, {"original": True}))
+    router.register_listener_callback("obs", f"{_HOLD_BASE}.succeeded", listener)
+    asyncio.run(router.broadcast(_HOLD_BASE, {"original": True}))
 
     assert call_order[0][0] == "low", f"expected low first; got {call_order}"
     assert call_order[1][0] == "high", f"expected high second; got {call_order}"
@@ -140,16 +140,16 @@ def test_sort_name_tiebreak_deterministic() -> None:
 
     router = _make_router()
     router.register_transformer_callback(
-        "p1", _PROVISIONAL_HOLD, t_aa, weight=5, sort_name="aa-first"
+        "p1", _HOLD_BASE, t_aa, weight=5, sort_name="aa-first"
     )
     router.register_transformer_callback(
-        "p2", _PROVISIONAL_HOLD, t_88, weight=5, sort_name="88-second"
+        "p2", _HOLD_BASE, t_88, weight=5, sort_name="88-second"
     )
     router.register_transformer_callback(
-        "p3", _PROVISIONAL_HOLD, t_99, weight=5, sort_name="99-third"
+        "p3", _HOLD_BASE, t_99, weight=5, sort_name="99-third"
     )
 
-    asyncio.run(router.broadcast(_PROVISIONAL_HOLD, {}))
+    asyncio.run(router.broadcast(_HOLD_BASE, {}))
     assert call_order == ["aa", "88", "99"], (
         f"sort_name order wrong; expected aa→88→99 but got {call_order}"
     )
@@ -180,11 +180,11 @@ def test_transformer_fail_open_throw() -> None:
         return b.modify_action({"applied_by": "good"})
 
     router.register_transformer_callback(
-        "bad-plugin", _PROVISIONAL_HOLD, bad_t,
+        "bad-plugin", _HOLD_BASE, bad_t,
         weight=5, sort_name="50-bad", fail_mode=FailMode.OPEN,
     )
     router.register_transformer_callback(
-        "good-plugin", _PROVISIONAL_HOLD, good_t, weight=10, sort_name="99-good"
+        "good-plugin", _HOLD_BASE, good_t, weight=10, sort_name="99-good"
     )
 
     succeeded: list[dict[str, Any]] = []
@@ -192,8 +192,8 @@ def test_transformer_fail_open_throw() -> None:
     async def listener(ctx: EventContext) -> None:
         succeeded.append(dict(ctx.body))
 
-    router.register_listener_callback("obs", f"{_PROVISIONAL_HOLD}.succeeded", listener)
-    asyncio.run(router.broadcast(_PROVISIONAL_HOLD, {"original": True}))
+    router.register_listener_callback("obs", f"{_HOLD_BASE}.succeeded", listener)
+    asyncio.run(router.broadcast(_HOLD_BASE, {"original": True}))
 
     assert succeeded, "expected .succeeded event after fail-open crash"
     committed = succeeded[0].get("committed_body", {})
@@ -213,7 +213,7 @@ def test_transformer_fail_open_timeout() -> None:
         return b.skip()
 
     router.register_transformer_callback(
-        "slow-plugin", _PROVISIONAL_HOLD, slow_t,
+        "slow-plugin", _HOLD_BASE, slow_t,
         weight=5, sort_name="50-slow", timeout_seconds=0.01,
     )
 
@@ -222,8 +222,8 @@ def test_transformer_fail_open_timeout() -> None:
     async def listener(ctx: EventContext) -> None:
         succeeded.append(True)
 
-    router.register_listener_callback("obs", f"{_PROVISIONAL_HOLD}.succeeded", listener)
-    asyncio.run(router.broadcast(_PROVISIONAL_HOLD, {}))
+    router.register_listener_callback("obs", f"{_HOLD_BASE}.succeeded", listener)
+    asyncio.run(router.broadcast(_HOLD_BASE, {}))
 
     assert succeeded, "expected .succeeded after timeout with fail-open"
     stats = router.get_plugin_stats("slow-plugin")
@@ -243,7 +243,7 @@ def test_transformer_fail_closed() -> None:
         raise RuntimeError("crash in security gate")
 
     router.register_transformer_callback(
-        "sec-plugin", _PROVISIONAL_HOLD, security_gate,
+        "sec-plugin", _HOLD_BASE, security_gate,
         weight=5, sort_name="50-sec", fail_mode=FailMode.CLOSED,
     )
 
@@ -256,9 +256,9 @@ def test_transformer_fail_closed() -> None:
     async def on_succeeded(ctx: EventContext) -> None:
         succeeded.append(True)
 
-    router.register_listener_callback("obs", f"{_PROVISIONAL_HOLD}.rejected", on_rejected)
-    router.register_listener_callback("obs2", f"{_PROVISIONAL_HOLD}.succeeded", on_succeeded)
-    asyncio.run(router.broadcast(_PROVISIONAL_HOLD, {"data": "sensitive"}))
+    router.register_listener_callback("obs", f"{_HOLD_BASE}.rejected", on_rejected)
+    router.register_listener_callback("obs2", f"{_HOLD_BASE}.succeeded", on_succeeded)
+    asyncio.run(router.broadcast(_HOLD_BASE, {"data": "sensitive"}))
 
     assert rejected, "fail-CLOSED crash should fire .rejected event"
     assert not succeeded, "fail-CLOSED crash must NOT commit action"
@@ -281,9 +281,9 @@ def test_transformer_context_no_delivery_handles() -> None:
 
     router = _make_router()
     router.register_transformer_callback(
-        "inspector", _PROVISIONAL_HOLD, inspect_t, weight=5, sort_name="50"
+        "inspector", _HOLD_BASE, inspect_t, weight=5, sort_name="50"
     )
-    asyncio.run(router.broadcast(_PROVISIONAL_HOLD, {}))
+    asyncio.run(router.broadcast(_HOLD_BASE, {}))
 
     assert ctx_captured, "transformer should have been called"
     ctx = ctx_captured[0]
@@ -314,7 +314,7 @@ def test_enriched_event_executed_payload() -> None:
         return b.modify_action({"enriched": True})
 
     router.register_transformer_callback(
-        "plugin-x", _PROVISIONAL_HOLD, t1, weight=5, sort_name="50"
+        "plugin-x", _HOLD_BASE, t1, weight=5, sort_name="50"
     )
 
     payload_received: list[dict[str, Any]] = []
@@ -322,8 +322,8 @@ def test_enriched_event_executed_payload() -> None:
     async def on_succeeded(ctx: EventContext) -> None:
         payload_received.append(dict(ctx.body))
 
-    router.register_listener_callback("obs", f"{_PROVISIONAL_HOLD}.succeeded", on_succeeded)
-    asyncio.run(router.broadcast(_PROVISIONAL_HOLD, {"original": 1}))
+    router.register_listener_callback("obs", f"{_HOLD_BASE}.succeeded", on_succeeded)
+    asyncio.run(router.broadcast(_HOLD_BASE, {"original": 1}))
 
     assert payload_received, "listener on .succeeded not called"
     body = payload_received[0]
@@ -383,9 +383,9 @@ def test_reserved_instruction_types_validation_reject() -> None:
                 )
 
             rr.register_transformer_callback(
-                "p", _PROVISIONAL_HOLD, _t, weight=5, sort_name="50"
+                "p", _HOLD_BASE, _t, weight=5, sort_name="50"
             )
-            await rr.broadcast(_PROVISIONAL_HOLD, {})
+            await rr.broadcast(_HOLD_BASE, {})
 
         try:
             asyncio.run(run_reserved(reserved_type))
@@ -412,7 +412,7 @@ def test_self_reentry_breaker() -> None:
 
     router.register_listener_callback("mon", "argus.breaker.tripped", on_breaker)
     router.register_transformer_callback(
-        "reentrant-plugin", _PROVISIONAL_HOLD, reentrant_t, weight=5, sort_name="50"
+        "reentrant-plugin", _HOLD_BASE, reentrant_t, weight=5, sort_name="50"
     )
 
     # Simulate >3 invocations on the SAME trace_id (same causal chain)
@@ -420,7 +420,7 @@ def test_self_reentry_breaker() -> None:
 
     async def simulate_reentries() -> None:
         for _ in range(5):
-            await router._dispatch(trace_id, _PROVISIONAL_HOLD, {}, "argus")  # type: ignore[attr-defined]
+            await router._dispatch(trace_id, _HOLD_BASE, {}, "argus")  # type: ignore[attr-defined]
 
     asyncio.run(simulate_reentries())
 
@@ -443,9 +443,9 @@ def test_manifest_rejects_malformed_declarations() -> None:
 
     cases_that_fail = [
         # Transformer without weight
-        dict(topic="argus.crew.created", mode="transformer", sort_name="50-foo"),
+        dict(topic="workforce.crew", mode="transformer", sort_name="50-foo"),
         # Transformer without sort_name
-        dict(topic="argus.crew.created", mode="transformer", weight=10),
+        dict(topic="workforce.crew", mode="transformer", weight=10),
         # Listener with weight
         dict(topic="argus.session.idle", mode="listener", weight=5),
         # Listener with sort_name
@@ -462,7 +462,7 @@ def test_manifest_rejects_malformed_declarations() -> None:
     # Valid declarations
     cap = EventsCapability(type="events", subscriptions=[
         TopicSubscription(
-            topic="argus.crew.created", mode="transformer",
+            topic="workforce.crew", mode="transformer",
             weight=10, sort_name="50-guard",
         ),
         TopicSubscription(topic="argus.session.idle", mode="listener"),
@@ -509,10 +509,10 @@ def test_topic_matches_patterns() -> None:
     assert _topic_matches("hermes.*", "hermes.message.read")
     assert not _topic_matches("hermes.*", "argus.session.idle")
     assert _topic_matches("*.*.failed", "hermes.message.failed")
-    assert _topic_matches("*.*.failed", "argus.crew.failed")
+    assert _topic_matches("*.*.failed", "workforce.crew.failed")
     assert not _topic_matches("*.*.failed", "hermes.failed")
-    assert _topic_matches("argus.crew.created", "argus.crew.created")
-    assert not _topic_matches("argus.crew.created", "argus.crew.removed")
+    assert _topic_matches("workforce.crew.requested", "workforce.crew.requested")
+    assert not _topic_matches("workforce.crew.requested", "workforce.crew.removed")
 
 
 # ---------------------------------------------------------------------------
@@ -528,10 +528,10 @@ def test_per_plugin_stats_tracking() -> None:
         return b.skip()
 
     router.register_transformer_callback(
-        "stat-plugin", _PROVISIONAL_HOLD, t, weight=5, sort_name="50"
+        "stat-plugin", _HOLD_BASE, t, weight=5, sort_name="50"
     )
-    asyncio.run(router.broadcast(_PROVISIONAL_HOLD, {}))
-    asyncio.run(router.broadcast(_PROVISIONAL_HOLD, {}))
+    asyncio.run(router.broadcast(_HOLD_BASE, {}))
+    asyncio.run(router.broadcast(_HOLD_BASE, {}))
 
     stats = router.get_plugin_stats("stat-plugin")
     assert stats is not None, "no stats recorded for stat-plugin"
@@ -585,11 +585,11 @@ def test_each_transformer_sees_prior_mods() -> None:
         bodies_seen.append(dict(ctx.body))
         return b.skip()
 
-    router.register_transformer_callback("p1", _PROVISIONAL_HOLD, t1, weight=1, sort_name="10")
-    router.register_transformer_callback("p2", _PROVISIONAL_HOLD, t2, weight=2, sort_name="20")
-    router.register_transformer_callback("p3", _PROVISIONAL_HOLD, t3, weight=3, sort_name="30")
+    router.register_transformer_callback("p1", _HOLD_BASE, t1, weight=1, sort_name="10")
+    router.register_transformer_callback("p2", _HOLD_BASE, t2, weight=2, sort_name="20")
+    router.register_transformer_callback("p3", _HOLD_BASE, t3, weight=3, sort_name="30")
 
-    asyncio.run(router.broadcast(_PROVISIONAL_HOLD, {"initial": True}))
+    asyncio.run(router.broadcast(_HOLD_BASE, {"initial": True}))
 
     assert len(bodies_seen) == 3, f"expected 3 captures; got {len(bodies_seen)}"
     assert bodies_seen[0].get("initial") is True
@@ -618,12 +618,12 @@ def test_reject_fires_rejected_event() -> None:
         succeeded_received.append(True)
 
     router.register_transformer_callback(
-        "gate-plugin", _PROVISIONAL_HOLD, gate, weight=5, sort_name="50"
+        "gate-plugin", _HOLD_BASE, gate, weight=5, sort_name="50"
     )
-    router.register_listener_callback("rej", f"{_PROVISIONAL_HOLD}.rejected", on_rejected)
-    router.register_listener_callback("succ", f"{_PROVISIONAL_HOLD}.succeeded", on_succeeded)
+    router.register_listener_callback("rej", f"{_HOLD_BASE}.rejected", on_rejected)
+    router.register_listener_callback("succ", f"{_HOLD_BASE}.succeeded", on_succeeded)
 
-    asyncio.run(router.broadcast(_PROVISIONAL_HOLD, {"data": 42}))
+    asyncio.run(router.broadcast(_HOLD_BASE, {"data": 42}))
 
     assert rejected_received, "rejected listener should be called"
     assert not succeeded_received, ".succeeded must NOT fire when rejected"

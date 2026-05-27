@@ -12,8 +12,7 @@ Hold-eligible events with ≥1 Transformer → two-phase dispatch:
 Wildcard subscriptions (firehose) use fnmatch pattern matching (*=any chars incl. dots).
 
 Event-name taxonomy: no-alias <ns>.<action>.<phase> per design doc §5.
-PROVISIONAL test event: argus.crew.created (hold_eligible) — pm-artemis finalises
-the full event-name table at the Wave-3 boundary; callers MUST NOT hard-code this name.
+Event names are canonical per the V3 event-name table (2026-05-27).
 
 Self-reentry breaker: per-chain (trace_id) counter, NOT global. Plugin re-entered >3×
 in one causal chain → reject its return-instruction + emit argus.breaker.tripped.
@@ -251,43 +250,55 @@ class EventTypeRegistry:
 
 def build_default_type_registry() -> EventTypeRegistry:
     """Pre-populate the registry with known V3 events per design doc §5.
-    Call-lifecycle events are hold_eligible; state-change events are passive.
-    PROVISIONAL: the full event-name table is pm-artemis's Wave-3 deliverable."""
+    Call-lifecycle events are hold_eligible (BASE <ns>.<action> — router appends phase);
+    state-change/notification events are passive (FULL names — emitted directly).
+    Implements the canonical event-name table (Option-A base-key convention)."""
     reg = EventTypeRegistry()
     passive = [
         "hermes.message.read",
         "argus.session.registered",
         "argus.session.idle",
         "argus.session.working",
+        "argus.session.stalled",
+        "argus.session.ctx_changed",
         "argus.session.deregistered",
+        "argus.session.launch_failed",
+        "argus.alert.emitted",
         "argus.breaker.tripped",
         "argus.plugin.failed",
         "argus.budget.threshold_crossed",
         "artemis.timer.registered",
+        "artemis.timer.fired",
         "artemis.timer.cancelled",
+        "artemis.timer.caught_up",
+        "artemis.bash.queued",
+        "artemis.config.reloaded",
+        "artemis.schedule.fired",
+        "artemis.schedule.cancelled",
+        "workforce.crewmate.removed",
+        "workforce.errand.auto_closed",
     ]
     hold_eligible = [
-        "hermes.message.requested",
-        "hermes.message.succeeded",
-        "hermes.message.failed",
-        "hermes.message.rejected",
-        "artemis.bash.requested",
-        "artemis.bash.succeeded",
-        "artemis.bash.failed",
-        "artemis.bash.rejected",
-        "artemis.timer.fired",
-        # PROVISIONAL — pm-artemis finalises crew event names at Wave-3 boundary
-        "argus.crew.created",
-        "argus.crew.crewmate_added",
-        "argus.crew.crewmate_removed",
+        "hermes.message",
+        "hermes.spawn",
+        "hermes.kill",
+        "artemis.bash",
+        "artemis.close",
+        "artemis.relaunch",
+        "artemis.schedule",
+        "workforce.crew",
+        "workforce.crewmate",
+        "workforce.errand",
+        # reserved V5 extension point — opaque full-name, no transformer
+        "artemis.bash.command_classification_chain",
     ]
     for name in passive:
         reg.register(name, hold_eligible=False)
     for name in hold_eligible:
         reg.register(name, hold_eligible=True)
     _log.info(
-        "event_router: type_registry built (%d passive, %d hold_eligible);"
-        " PROVISIONAL crew event names in use — pm-artemis finalises at Wave-3",
+        "event_router: type_registry built (%d passive, %d hold_eligible)"
+        " — canonical V3 event names",
         len(passive),
         len(hold_eligible),
     )
@@ -350,9 +361,9 @@ class EventRouter:
 
     Usage:
       router = EventRouter(type_registry=build_default_type_registry())
-      router.register_transformer_callback("my-plugin", "argus.crew.created", cb, weight=10)
-      router.register_listener_callback("my-plugin", "argus.crew.created.succeeded", cb)
-      await router.broadcast("argus.crew.created", {"crew_name": "alpha"})
+      router.register_transformer_callback("my-plugin", "workforce.crew", cb, weight=10)
+      router.register_listener_callback("my-plugin", "workforce.crew.succeeded", cb)
+      await router.broadcast("workforce.crew", {"crew_name": "alpha"})
 
     Control-plane integration: inject as event_bus; handler calls subscribe_full()
     for full mode/weight/sort_name; falls back to subscribe() for legacy callers."""
