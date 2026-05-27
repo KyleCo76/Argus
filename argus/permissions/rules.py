@@ -48,6 +48,8 @@ PermissionSubCode = Literal[
     "ADMIN_REQUIRES_PRIMARY",
     "BREAK_GLASS_REQUIRES_TOKEN",
     "SIBLING_PM_IMPERSONATION_FORBIDDEN",  # II.7 W2: effective_sender Fast-Path ACL
+    "CREW_OP_SELF_ONLY",      # §2.6 C1: create ops are self-scoped only
+    "PEER_LIFECYCLE_DENIED",  # §2.6 C2: lifecycle authority rejects peer callers
 ]
 
 
@@ -123,6 +125,46 @@ def crew_errand_rule(req: ResolvedRequest) -> bool:
     if req.caller_context["caller_role"] in {"errand", "crew", "crewmate"}:
         return False
     return req.is_primary or req.is_direct_parent or req.relationship == "self"
+
+
+def crew_create_self_only_rule(req: ResolvedRequest) -> bool:
+    """Crew CREATE ops: self-scoped only (§2.6 C1).
+
+    No session — including primary — may create/spawn into another session's
+    crew. The calling session is implicitly the owner. Deny {errand,crew,
+    crewmate} callers (recursion guardrail), then allow ONLY relationship=='self'.
+    Deliberately removes the is_primary and is_direct_parent allowances that
+    crew_errand_rule has — this is the intentional §2.6 behavior change.
+    """
+    if req.caller_context["caller_role"] in {"errand", "crew", "crewmate"}:
+        return False
+    return req.relationship == "self"
+
+
+def lifecycle_authority_rule(req: ResolvedRequest) -> bool:
+    """Lifecycle authority predicate for artemis_relaunch / artemis_close (Phase 8 wires).
+
+    Relationship semantics (IMPORTANT — easy to invert):
+      'ancestor' = caller IS ancestor of target → target is caller's descendant → ALLOW.
+      'descendant' = caller IS below target → target is caller's ancestor → DENY.
+
+    Allow: self, ancestor (target is caller's descendant), is_primary (wholesale).
+    Deny: peer (PEER_LIFECYCLE_DENIED), descendant (target above caller), unrelated.
+
+    Primary-only artemis_close exception: primary may close ANY orphaned crew or
+    crewmate regardless of tree position (not limited to descendants). This exception
+    applies to close only, NOT to create/spawn. Since is_primary → True already covers
+    wholesale, Phase 8 passes is_artemis_close context via the op_name in ResolvedRequest
+    ('artemis_close') — no additional parameter needed here; the primary-wholesale branch
+    subsumes the narrow close exception without extra logic.
+    """
+    if req.is_primary:
+        return True
+    # ancestor = caller IS above target → target is caller's descendant → permitted
+    if req.relationship in ("self", "ancestor"):
+        return True
+    # peer → PEER_LIFECYCLE_DENIED; descendant/unrelated → denied
+    return False
 
 
 def admin_rule(req: ResolvedRequest) -> bool:
@@ -206,10 +248,12 @@ OP_RULE_REGISTRY: Final[
         "errand",
     ),
     # ── Crew/Crewmate ops (reuse "errand" rule_class; sealed 5-class invariant) ─
-    # Spawn ops: deny {errand, crew, crewmate} — recursion guardrail (R-I-3).
-    "create_crew": (crew_errand_rule, "ERRAND_RECURSION_DENIED", "errand"),
-    "spawn_crew": (crew_errand_rule, "ERRAND_RECURSION_DENIED", "errand"),
-    "spawn_crewmate": (crew_errand_rule, "ERRAND_RECURSION_DENIED", "errand"),
+    # CREATE ops: §2.6 self-only — no session (including primary) may create/spawn
+    # into another session's crew. crew_create_self_only_rule replaces
+    # crew_errand_rule here; the 4 TARGET ops below keep crew_errand_rule.
+    "create_crew": (crew_create_self_only_rule, "CREW_OP_SELF_ONLY", "errand"),
+    "spawn_crew": (crew_create_self_only_rule, "CREW_OP_SELF_ONLY", "errand"),
+    "spawn_crewmate": (crew_create_self_only_rule, "CREW_OP_SELF_ONLY", "errand"),
     # Target ops: direct-parent or primary; same role-deny set (R-I-3).
     "clear_crewmate": (
         crew_errand_rule,
