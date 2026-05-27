@@ -22,12 +22,22 @@ from argus.errors import RejectError
 from argus.exec.session_safety import KillResult, LaunchResult, ReadinessCheck
 from argus.permissions.rules import PermissionResult, ResolvedRequest, evaluate
 from argus.plugin.argus_internal_signals import _write_audit_row
-from argus.plugin.hermes_name_resolver import AgentId, resolve_address
+from argus.plugin.hermes_name_resolver import (
+    AgentId,
+    resolve_address,
+)
+from argus.plugin.hermes_name_resolver import (
+    deregister_name as _resolver_deregister_name,
+)
+from argus.plugin.hermes_name_resolver import (
+    register_name as _resolver_register_name,
+)
 from plugins.hermes.hermes_client import (
     HermesBrokerClient,
     LiveHermesTransport,
     ReadResult,
     SendResult,
+    SendState,
 )
 
 _log = logging.getLogger(__name__)
@@ -245,6 +255,72 @@ def get_spawn_setup() -> SpawnSetup:
     return _LoudSpawnSetup()
 
 
+# ---------------------------------------------------------------------------
+# Audit DB seam (for audit_query)
+# ---------------------------------------------------------------------------
+
+# Test injection point: set to an in-memory sqlite3 connection with audit_log schema.
+_audit_conn_override: sqlite3.Connection | None = None
+
+
+def _get_audit_conn() -> tuple[sqlite3.Connection, bool]:
+    """Return (conn, caller_owns_conn). Production opens argus.db; tests inject override."""
+    if _audit_conn_override is not None:
+        return _audit_conn_override, False
+    # lazy import: avoids importing daemon modules at plugin module-load time
+    from argus.daemon.hierarchy_resolver import _resolve_argus_db_path  # noqa: PLC0415
+
+    return sqlite3.connect(str(_resolve_argus_db_path())), True
+
+
+# ---------------------------------------------------------------------------
+# Budget seam (Phase 5 — NOT built; LOUD stub until tl-argus lands)
+# ---------------------------------------------------------------------------
+
+
+class BudgetProvider(Protocol):
+    """Phase 5 injectable seam for budget_report / budget_set.
+
+    Production impl: tl-argus Phase 5. Until then, the LOUD stub raises RejectError.
+    Tests inject a FakeBudgetProvider via _budget_provider_override.
+    """
+
+    async def report(self, scope: str) -> dict[str, Any]: ...
+
+    async def set_limit(self, scope: str, limit: int) -> dict[str, Any]: ...
+
+
+class _LoudBudgetProvider:
+    """LOUD stub: raises RejectError until Phase 5 wires the real impl."""
+
+    def _reject(self) -> NoReturn:
+        raise RejectError(
+            reason="budget_not_built",
+            human_message=(
+                "Phase 5 budget module is not yet built. "
+                "Inject BudgetProvider via _budget_provider_override for tests."
+            ),
+            correction_hint="Phase 5 (tl-argus) must build and wire the budget module.",
+        )
+
+    async def report(self, scope: str) -> dict[str, Any]:
+        self._reject()
+
+    async def set_limit(self, scope: str, limit: int) -> dict[str, Any]:
+        self._reject()
+
+
+# Test injection point: replace with FakeBudgetProvider in tests.
+_budget_provider_override: BudgetProvider | None = None
+
+
+def get_budget_provider() -> BudgetProvider:
+    """Return the injectable Phase-5 budget seam (LOUD stub until Phase 5 lands)."""
+    if _budget_provider_override is not None:
+        return _budget_provider_override
+    return _LoudBudgetProvider()
+
+
 # --- Pydantic input models (used in main.py via .model_json_schema() for MCP inputSchema) ---
 
 
@@ -365,7 +441,8 @@ async def send_message(
             }
 
     # Routing intercept: #name → agent_id (AGREED §2 send_message row).
-    # RejectError on unresolvable target propagates as hermes.message.rejected.
+    # RejectError on unresolvable target → hermes.message.rejected (canonical name §2.3).
+    emit = get_emit_fn()
     conns = get_resolver_conns()
     _owns_conn = _resolver_conns_override is None
     try:
@@ -376,6 +453,9 @@ async def send_message(
             caller_ctx.agent_id,
             target,
         )
+    except RejectError:
+        await emit("hermes.message.rejected", {"target": target, "sender": sender_uuid})
+        raise
     finally:
         if _owns_conn:
             conns.hermes_conn.close()
@@ -386,9 +466,24 @@ async def send_message(
 
     recipient_uuid: str = resolved
 
+    # Emit requested before broker.send (canonical lifecycle — §2.3 hold-eligible)
+    await emit("hermes.message.requested", {"sender": sender_uuid, "recipient": recipient_uuid})
+
     # Deliver via broker (sender_uuid always from caller_ctx — attribution enforced above)
     broker = get_broker()
     result: SendResult = await broker.send(sender_uuid, recipient_uuid, payload)
+
+    # Emit succeeded / failed based on Hermes send_state (AGREED §1.1)
+    if result.send_state == SendState.ack:
+        await emit(
+            "hermes.message.succeeded",
+            {"msg_id": result.msg_id, "recipient": recipient_uuid},
+        )
+    elif result.send_state == SendState.failed:
+        await emit(
+            "hermes.message.failed",
+            {"msg_id": result.msg_id, "recipient": recipient_uuid},
+        )
 
     # Audit row — written post-broker-call per W1 §F.3 BINDING
     _write_audit_row(
@@ -411,15 +506,45 @@ async def send_message(
 async def read_message(message_id: str) -> dict[str, Any]:
     broker = get_broker()
     result: ReadResult = await broker.read(message_id)
+    await get_emit_fn()("hermes.message.read", {"message_id": message_id})
     return result.model_dump()
 
 
 async def ack_message(message_id: str) -> dict[str, Any]:
-    return dict(_STUB)
+    # FOLD: reading IS the ack in V3 (AGREED §2 ack_message row — no distinct recipient-ack)
+    broker = get_broker()
+    result: ReadResult = await broker.read(message_id)
+    await get_emit_fn()("hermes.message.read", {"message_id": message_id})
+    return result.model_dump()
 
 
-async def list_agents(active_only: bool = True) -> dict[str, Any]:
-    return dict(_STUB)
+async def list_agents(active_only: bool = True) -> list[dict[str, Any]]:
+    # Argus session-registry domain (NOT Hermes). Queries claimed_sessions + hermes_names.
+    conns = get_resolver_conns()
+    _owns_conn = _resolver_conns_override is None
+    try:
+        sql = """
+            SELECT cs.claimed_by_agent_id, hn.canonical_name, cs.status, cs.parent_agent_id
+            FROM claimed_sessions cs
+            LEFT JOIN hermes_names hn
+                ON hn.agent_id = cs.claimed_by_agent_id AND hn.deregistered_at IS NULL
+        """
+        if active_only:
+            sql += " WHERE cs.status = 'active'"
+        rows = conns.sessions_conn.execute(sql).fetchall()
+    finally:
+        if _owns_conn:
+            conns.sessions_conn.close()
+
+    agents = []
+    for agent_id, name, status, parent_id in rows:
+        entry: dict[str, Any] = {"agent_id": agent_id, "status": status}
+        if name is not None:
+            entry["name"] = name
+        if parent_id is not None:
+            entry["parent_id"] = parent_id
+        agents.append(entry)
+    return agents
 
 
 async def spawn(
@@ -603,25 +728,111 @@ async def kill_agent(agent_id: AgentId) -> dict[str, Any]:
     }
 
 
-async def dlq_list(limit: int = 100) -> dict[str, Any]:
-    return dict(_STUB)
+async def dlq_list(limit: int = 100) -> list[dict[str, Any]]:
+    # Hermes-owned DLQ keyed by CALLER's sender_uuid (AGREED §2 dlq_list row).
+    # Plugin does friendly-name presentation only — no divergent failed-send view.
+    from argus.daemon.mcp_server import _caller_context_var  # noqa: PLC0415
+
+    caller_ctx = _caller_context_var.get()
+    if caller_ctx is None:
+        return [{"error": "acl_unavailable", "message": "caller context not bound"}]
+
+    broker = get_broker()
+    rows = await broker.dlq(caller_ctx.agent_id, limit=limit)
+
+    # Friendly-name presentation: resolve recipient_uuid → canonical_name if registered
+    conns = get_resolver_conns()
+    _owns_conn = _resolver_conns_override is None
+    try:
+        entries = []
+        for row in rows:
+            entry = row.model_dump()
+            name_row = conns.hermes_conn.execute(
+                "SELECT canonical_name FROM hermes_names"
+                " WHERE agent_id = ? AND deregistered_at IS NULL LIMIT 1",
+                (str(row.recipient_uuid),),
+            ).fetchone()
+            if name_row is not None:
+                entry["recipient_name"] = name_row[0]
+            entries.append(entry)
+    finally:
+        if _owns_conn:
+            conns.hermes_conn.close()
+
+    return entries
 
 
-async def audit_query(filter_spec: dict[str, Any]) -> dict[str, Any]:
-    return dict(_STUB)
+async def audit_query(filter_spec: dict[str, Any]) -> list[dict[str, Any]]:
+    # Query audit_log (Argus/Core domain). filter_spec keys: agent_id, event_type,
+    # source, plugin_id, ts_from, ts_to, limit (default 100).
+    limit = int(filter_spec.get("limit", 100))
+    conditions: list[str] = []
+    params: list[Any] = []
+
+    for col in ("agent_id", "event_type", "source", "plugin_id"):
+        val = filter_spec.get(col)
+        if val is not None:
+            conditions.append(f"{col} = ?")
+            params.append(val)
+    if "ts_from" in filter_spec:
+        conditions.append("ts >= ?")
+        params.append(filter_spec["ts_from"])
+    if "ts_to" in filter_spec:
+        conditions.append("ts <= ?")
+        params.append(filter_spec["ts_to"])
+
+    where = f" WHERE {' AND '.join(conditions)}" if conditions else ""
+    sql = (
+        f"SELECT id, ts, source, agent_id, plugin_id, event_type, details"
+        f" FROM audit_log{where} ORDER BY id DESC LIMIT ?"
+    )
+    params.append(limit)
+
+    conn, owns = _get_audit_conn()
+    try:
+        rows = conn.execute(sql, params).fetchall()
+    finally:
+        if owns:
+            conn.close()
+
+    return [
+        {
+            "id": r[0],
+            "ts": r[1],
+            "source": r[2],
+            "agent_id": r[3],
+            "plugin_id": r[4],
+            "event_type": r[5],
+            "details": r[6],
+        }
+        for r in rows
+    ]
 
 
 async def budget_report(scope: str) -> dict[str, Any]:
-    return dict(_STUB)
+    return await get_budget_provider().report(scope)
 
 
 async def budget_set(scope: str, limit: int) -> dict[str, Any]:
-    return dict(_STUB)
+    return await get_budget_provider().set_limit(scope, limit)
 
 
 async def register_name(name: str, agent_id: AgentId) -> dict[str, Any]:
-    return dict(_STUB)
+    # Names live in the resolver (Hermes stays pure-UUID — AGREED §2 / V3 constraint)
+    conns = get_resolver_conns()
+    _owns_conn = _resolver_conns_override is None
+    try:
+        return _resolver_register_name(conns.hermes_conn, name, str(agent_id))
+    finally:
+        if _owns_conn:
+            conns.hermes_conn.close()
 
 
 async def deregister_name(name: str) -> dict[str, Any]:
-    return dict(_STUB)
+    conns = get_resolver_conns()
+    _owns_conn = _resolver_conns_override is None
+    try:
+        return _resolver_deregister_name(conns.hermes_conn, name)
+    finally:
+        if _owns_conn:
+            conns.hermes_conn.close()
