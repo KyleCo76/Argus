@@ -15,7 +15,7 @@ import tomllib
 from typing import Annotated, Any, Literal, Union
 
 import tomli_w
-from pydantic import BaseModel, ConfigDict, Discriminator, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Discriminator, Field, field_validator, model_validator
 
 from argus._interfaces import (
     SPAWNING_TIMEOUT_DEFAULT_SECONDS,
@@ -52,9 +52,39 @@ class ResourcesCapability(BaseModel):
     details: dict[str, Any] = Field(default_factory=dict)
 
 
+class TopicSubscription(BaseModel):
+    """One topic subscription declared in a plugin manifest's events capability.
+
+    Listeners subscribe to observe events (no in-path modification).
+    Transformers intercept hold-eligible events and may modify or reject them.
+    Transformers MUST supply weight and sort_name; Listeners MUST NOT."""
+
+    model_config = ConfigDict(strict=True, extra="forbid")
+
+    topic: str = Field(min_length=1)
+    mode: Literal["listener", "transformer"]
+    weight: int | None = None
+    sort_name: str | None = None
+
+    @model_validator(mode="after")
+    def _validate_transformer_fields(self) -> "TopicSubscription":
+        if self.mode == "transformer":
+            if self.weight is None:
+                raise ValueError("transformer subscription must supply weight")
+            if not self.sort_name:
+                raise ValueError("transformer subscription must supply sort_name")
+        if self.mode == "listener":
+            if self.weight is not None:
+                raise ValueError("listener subscription must not supply weight")
+            if self.sort_name is not None:
+                raise ValueError("listener subscription must not supply sort_name")
+        return self
+
+
 class EventsCapability(BaseModel):
     model_config = ConfigDict(strict=True, extra="forbid")
     type: Literal["events"]
+    subscriptions: list[TopicSubscription] = Field(default_factory=list)
     details: dict[str, Any] = Field(default_factory=dict)
 
 

@@ -61,6 +61,11 @@ class ShutdownMessage(_Base):
 class SubscribeEventMessage(_Base):
     type: Literal["SUBSCRIBE_EVENT"]
     event_topic: str
+    # Phase 2 extension: subscription metadata (optional; defaults preserve
+    # backward compatibility with existing wire clients)
+    mode: Literal["listener", "transformer"] = "listener"
+    weight: int = 0
+    sort_name: str = ""
 
 
 class EventBroadcastMessage(_Base):
@@ -141,7 +146,7 @@ class ShutdownResponse(_Base):
 
 class SubscribeEventResponse(_Base):
     type: Literal["SUBSCRIBE_EVENT_RESPONSE"]
-    error: str = "not_implemented_v1"
+    error: str | None = None
 
 
 class MiddlewareRegisterResponse(_Base):

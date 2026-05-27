@@ -316,11 +316,23 @@ class ControlPlaneServer:
 
         elif isinstance(msg, SubscribeEventMessage):
             if self._event_bus is not None:
-                self._event_bus.subscribe(self._plugin_name, msg.event_topic)
+                # Phase 2: use subscribe_full if the event_bus supports it
+                # (EventRouter), else fall back to plain subscribe (EventBusImpl).
+                if hasattr(self._event_bus, "subscribe_full"):
+                    from argus.plugin.event_router import EventMode
+                    self._event_bus.subscribe_full(  # type: ignore[union-attr]
+                        self._plugin_name,
+                        msg.event_topic,
+                        EventMode(msg.mode),
+                        msg.weight,
+                        msg.sort_name,
+                    )
+                else:
+                    self._event_bus.subscribe(self._plugin_name, msg.event_topic)
             else:
                 log.info(
                     "control_plane: SUBSCRIBE_EVENT received but no event_bus wired;"
-                    " stubbed response (Phase F path-a wiring not active)",
+                    " plugin healthy-transition wiring not complete",
                 )
             await self._send_to(
                 identity,
