@@ -171,13 +171,13 @@ async def _async_main() -> None:
         )
         # === Phase F path-a wiring (composition) ===
         from argus.hooks.injector import start_plugin_contribution_consumer
-        from argus.plugin.events import create_event_bus
+        from argus.plugin.event_router import create_event_router
         from argus.plugin.hook_contributions import create_hook_contribution_aggregator
         from argus.plugin.middleware import create_middleware_chain
         from argus.plugin.state_machine import StateMachine
         from argus.plugin.supervisor import PluginSupervisor
 
-        _event_bus = create_event_bus()
+        _event_bus = create_event_router()
         _middleware_chain = create_middleware_chain()
         _hook_aggregator = create_hook_contribution_aggregator(
             argus_project_dir=_argus_project_dir
@@ -422,7 +422,7 @@ async def _async_main() -> None:
         from plugins.workforce.dispatch import (
             set_event_bus as _set_workforce_event_bus,  # noqa: PLC0415
         )
-        _set_workforce_event_bus(_event_bus)
+        _set_workforce_event_bus(_event_bus)  # type: ignore[arg-type]  # EventRouter is compat drop-in
         _log.info("Phase H workforce dispatch.set_event_bus wired")
 
         # (H-b) EventBus topic subscriptions — corrected API vs brief §2.3.
@@ -441,7 +441,7 @@ async def _async_main() -> None:
         # (H-e) WorkforceSignals instantiation — B1 fix (CEO §13 CR-H REVISE 2026-05-19).
         # start() calls event_bus.register_plugin_callback so broadcast() delivers events.
         from plugins.workforce.signals import create_workforce_signals  # noqa: PLC0415
-        _workforce_signals = create_workforce_signals(event_bus=_event_bus)
+        _workforce_signals = create_workforce_signals(event_bus=_event_bus)  # type: ignore[arg-type]  # EventRouter is compat drop-in
         await _workforce_signals.start()
         _log.info("Phase H WorkforceSignals started (Signal A + Signal B subscribers registered)")
 
