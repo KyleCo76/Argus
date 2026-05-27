@@ -24,7 +24,7 @@ _TOOLS = [
 ]
 
 _EXPECTED_PARAMS: dict[str, set[str]] = {
-    "send_message": {"target", "payload", "message_type", "urgency", "effective_sender"},
+    "send_message": {"target", "payload", "effective_sender"},
     "read_message": {"message_id"},
     "ack_message": {"message_id"},
     "list_agents": {"active_only"},
