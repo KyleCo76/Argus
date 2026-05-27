@@ -45,4 +45,4 @@ uris = ["mcp://hermes/agents", "mcp://hermes/audit"]
 type = "events"
 [capabilities.details]
 subscribed = []
-published  = ["hermes.message_sent", "hermes.message_read", "hermes.agent_registered", "hermes.agent_unregistered"]
+published  = ["hermes.message.requested", "hermes.message.read", "hermes.spawn.requested", "hermes.kill.requested"]

@@ -28,8 +28,8 @@ uris = ["mcp://crews", "mcp://crews/{name}", "mcp://crews/{name}/crewmates"]
 [[capabilities]]
 type = "events"
 [capabilities.details]
-subscribed = ["hermes.message_sent", "session_stalled", "session_closed"]
-published  = ["errand_dispatched", "errand_completed", "errand_failed", "errand_auto_closed"]
+subscribed = ["hermes.message.succeeded", "argus.session.stalled", "argus.session.deregistered"]
+published  = ["workforce.errand.requested", "workforce.errand.succeeded", "workforce.errand.failed", "workforce.errand.auto_closed", "workforce.crew.requested", "workforce.crewmate.requested"]
 
 [[capabilities]]
 type = "hook_contributions"
