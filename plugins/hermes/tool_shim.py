@@ -200,15 +200,56 @@ class _LoudSpawnPrimitives:
         self._reject()
 
 
+class _SessionSafetyAdapter:
+    """Thin adapter: delegates SpawnPrimitives to argus.exec.session_safety functions (F2).
+
+    Production default once session_safety is available. Uses module-attribute dispatch
+    so tests can monkeypatch argus.exec.session_safety.{verify_launch,process_tree_sigkill}.
+    """
+
+    async def verify_launch(
+        self,
+        session_id: str,
+        *,
+        pane: str,
+        workdir: Path,
+        timeout_s: float = 15.0,
+        readiness: ReadinessCheck = ReadinessCheck.BOTH,
+    ) -> LaunchResult:
+        import argus.exec.session_safety as _ss  # noqa: PLC0415
+        return await _ss.verify_launch(
+            session_id, pane=pane, workdir=workdir, timeout_s=timeout_s, readiness=readiness
+        )
+
+    async def process_tree_sigkill(
+        self,
+        pane: str,
+        *,
+        session_id: str | None = None,
+    ) -> KillResult:
+        import argus.exec.session_safety as _ss  # noqa: PLC0415
+        return await _ss.process_tree_sigkill(pane, session_id=session_id)
+
+
 # Test injection point: replace with FakeSpawnPrimitives in tests.
 _spawn_primitives_override: SpawnPrimitives | None = None
 
 
 def get_spawn_primitives() -> SpawnPrimitives:
-    """Return the injectable Phase-6 primitive seam (LOUD stub until Phase 6 lands)."""
+    """Return the Phase-6 primitive seam.
+
+    Production: _SessionSafetyAdapter (delegates to argus.exec.session_safety).
+    Fallback: _LoudSpawnPrimitives if session_safety is unavailable.
+    Tests: inject via _spawn_primitives_override.
+    """
     if _spawn_primitives_override is not None:
         return _spawn_primitives_override
-    return _LoudSpawnPrimitives()
+    try:
+        import argus.exec.session_safety  # noqa: PLC0415, F401
+        return _SessionSafetyAdapter()
+    except ImportError:
+        _log.warning("get_spawn_primitives: argus.exec.session_safety unavailable; using LOUD stub")
+        return _LoudSpawnPrimitives()
 
 
 class SpawnSetup(Protocol):
@@ -439,6 +480,8 @@ async def send_message(
                 "error": "effective_sender_acl_denied",
                 "sub_code": permission.sub_code,
             }
+        # Gate passed: deliver AS effective_sender so audit↔delivery stay consistent (#60-B).
+        sender_uuid = effective_sender
 
     # Routing intercept: #name → agent_id (AGREED §2 send_message row).
     # RejectError on unresolvable target → hermes.message.rejected (canonical name §2.3).

@@ -462,23 +462,106 @@ async def test_spawn_failed_loud_self_clean_teardown_parity() -> None:
 
 @pytest.mark.asyncio
 async def test_loud_stub_raises_reject_error_phase6_not_built() -> None:
-    """Default SpawnPrimitives raises RejectError(reason=phase6_primitives_not_built)."""
-    # Clear any override so we hit the LOUD stub
+    """_LoudSpawnPrimitives directly raises RejectError(reason=phase6_primitives_not_built).
+
+    NOTE: after F2 wiring, get_spawn_primitives() now returns _SessionSafetyAdapter by
+    default. This test validates the LOUD stub class behaviour directly (not via factory)
+    so the coverage is preserved even though the factory no longer returns it by default.
+    See test_f2_default_spawn_primitives_is_adapter for the updated factory behaviour.
+    """
+    loud = shim._LoudSpawnPrimitives()
+    with pytest.raises(RejectError) as exc_info:
+        await loud.process_tree_sigkill("argus:some-pane", session_id="some-session")
+    assert exc_info.value.reason == "phase6_primitives_not_built"
+
+    with pytest.raises(RejectError) as exc_info2:
+        await loud.verify_launch(
+            "sess-x",
+            pane="argus:some-pane",
+            workdir=Path("/tmp/unused"),
+        )
+    assert exc_info2.value.reason == "phase6_primitives_not_built"
+
+
+def test_f2_default_spawn_primitives_is_adapter() -> None:
+    """F2: get_spawn_primitives() with no override returns _SessionSafetyAdapter (not LOUD stub).
+
+    REVERT-PROVE: if get_spawn_primitives() still returned _LoudSpawnPrimitives, the
+    isinstance assertion would fail because _LoudSpawnPrimitives is not _SessionSafetyAdapter.
+    """
     old = shim._spawn_primitives_override
     shim._spawn_primitives_override = None
     try:
-        loud = shim.get_spawn_primitives()
-        with pytest.raises(RejectError) as exc_info:
-            await loud.process_tree_sigkill("argus:some-pane", session_id="some-session")
-        assert exc_info.value.reason == "phase6_primitives_not_built"
-
-        with pytest.raises(RejectError) as exc_info2:
-            from pathlib import Path
-            await loud.verify_launch(
-                "sess-x",
-                pane="argus:some-pane",
-                workdir=Path("/tmp/unused"),
-            )
-        assert exc_info2.value.reason == "phase6_primitives_not_built"
+        adapter = shim.get_spawn_primitives()
+        assert isinstance(adapter, shim._SessionSafetyAdapter), (
+            f"F2: default must be _SessionSafetyAdapter, got {type(adapter).__name__}"
+        )
     finally:
         shim._spawn_primitives_override = old
+
+
+@pytest.mark.asyncio
+async def test_f2_adapter_delegates_process_tree_sigkill(monkeypatch: pytest.MonkeyPatch) -> None:
+    """F2: _SessionSafetyAdapter.process_tree_sigkill delegates to session_safety (real path).
+
+    REVERT-PROVE: if the adapter hardcoded a return value instead of delegating, the
+    captured `calls` list would be empty and the assertion would fail. The test exercises
+    the real import+call chain: adapter → import argus.exec.session_safety →
+    _ss.process_tree_sigkill.
+    """
+    import argus.exec.session_safety as ss_mod
+
+    calls: list[dict] = []
+
+    async def _fake_kill(pane: str, *, session_id: str | None = None) -> KillResult:
+        calls.append({"pane": pane, "session_id": session_id})
+        return KillResult(killed_pids=[42], window_killed=True)
+
+    monkeypatch.setattr(ss_mod, "process_tree_sigkill", _fake_kill)
+    adapter = shim._SessionSafetyAdapter()
+    result = await adapter.process_tree_sigkill("argus:test-pane", session_id="sess-x")
+
+    assert len(calls) == 1, "session_safety.process_tree_sigkill must be called"
+    assert calls[0]["pane"] == "argus:test-pane"
+    assert calls[0]["session_id"] == "sess-x"
+    assert result.killed_pids == [42]
+    assert result.window_killed is True
+
+
+@pytest.mark.asyncio
+async def test_f2_adapter_delegates_verify_launch(monkeypatch: pytest.MonkeyPatch) -> None:
+    """F2: _SessionSafetyAdapter.verify_launch delegates to session_safety (real path).
+
+    REVERT-PROVE: if the adapter returned a fixed LaunchResult instead of delegating,
+    the captured `calls` list would be empty and the assertion would fail.
+    """
+    import argus.exec.session_safety as ss_mod
+
+    calls: list[dict] = []
+
+    async def _fake_verify(
+        session_id: str,
+        *,
+        pane: str,
+        workdir: Path,
+        timeout_s: float = 15.0,
+        readiness: ReadinessCheck = ReadinessCheck.BOTH,
+        **_: object,
+    ) -> LaunchResult:
+        calls.append({"session_id": session_id, "pane": pane})
+        return LaunchResult(verified=True, reason=None, signal_seen="pane_ready")
+
+    monkeypatch.setattr(ss_mod, "verify_launch", _fake_verify)
+    adapter = shim._SessionSafetyAdapter()
+    result = await adapter.verify_launch(
+        "sess-y",
+        pane="argus:verify-pane",
+        workdir=Path("/tmp/unused"),
+        timeout_s=5.0,
+        readiness=ReadinessCheck.PANE_READY,
+    )
+
+    assert len(calls) == 1, "session_safety.verify_launch must be called"
+    assert calls[0]["session_id"] == "sess-y"
+    assert calls[0]["pane"] == "argus:verify-pane"
+    assert result.verified is True
