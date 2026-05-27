@@ -26,10 +26,11 @@
 - **P-W4 DONE+VERIFIED+exited** — `tool_shim.spawn` (issue_launch→verify_launch readiness=BOTH/connection_active→register+hermes.spawn.succeeded+argus.session.registered; fail→.failed+launch_failed+sigkill self-clean+teardown-parity rmtree+DELETE row; .succeeded ONLY post-verify) + `kill_agent` (→process_tree_sigkill PA-1, no bare op, emits requested/succeeded/deregistered, KillResult evidence). SpawnPrimitives/SpawnSetup/EmitFn seams; real frozen types imported from argus.exec.session_safety. commit **1557753**; pytest 36/36. No-orphan revert-prove NON-VACUOUS (sigkill_calls populated ONLY by real primitive). 1 tracked note F2.
 - **P-W5 DONE+VERIFIED+exited** — 8 tools wired (ack→broker.read fold, dlq→broker.dlq by caller_ctx, list_agents→claimed_sessions+hermes_names, register/deregister→resolver, audit→audit_log, budget→LOUD provider seam) + hermes.message.* emit call-sites. Manifest already canonical (507f65a) — P-W5 confirmed. commit **9e2aa17**; plugin 46/46. Revert-proves NON-VACUOUS (ack read-state flip, dlq caller-filter w/ negative control, register round-trip).
 
-## NEXT ACTIONS — HOLDING for pm-artemis gate verdict + CEO §13
+## NEXT ACTIONS — HOLDING; Track-P ACCEPT-FLAGGED by pm-artemis (gate's #15 security pass runs POST-COMPACT)
+- pm-artemis ACCEPTED Track-P COMPLETE (accept-flagged). Final gate leg = pm-artemis's **#15 independent security pass, runs POST-COMPACT** — do NOT expect an immediate verdict. Hold.
 - All Track-P implementation + ship-gate work DONE + verified. Nothing to dispatch.
 - On gate verdict: if APPROVED → Track-P closed (Phase 3-P done); if findings → address via fixback.
-- **F1-deeper** (effective_sender II.7 `relationship` semantics in argus/permissions/rules.py) = explicitly DEFERRED to CEO §13 per pm-artemis (highest-risk cross-domain shared infra, fail-closed so safe ship-flagged). NOT mine to fix in Track-P.
+- **F1-deeper** (effective_sender II.7 `relationship` semantics in argus/permissions/rules.py) = pm-artemis's **tracked item #19** — pm-artemis DRIVES it post-ship (cross-TL), CEO final-reviews. NOT mine; do NOT re-raise.
 - **F2 RESOLVED** (W6: get_spawn_primitives() → _SessionSafetyAdapter prod-default over argus.exec.session_safety, LOUD fallback). **R1/R2 RESOLVED** (W7). **F1-bounded RESOLVED** (W6).
 - Downstream consumers of Track-P (Phases 4/5/8/9): artemis_hermes_send_internal (internal_send.py) + scheduler.py + the broker client are ready; Live Hermes transport + the Phase-6 session_safety prod-wiring activate when those land.
 
