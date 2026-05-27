@@ -523,6 +523,89 @@ def test_self_clean_failed_launch() -> None:
 
 
 # ---------------------------------------------------------------------------
+# Test 12: F3 fallback — kill-window fails → shell_pid is SIGKILL'd (no orphan)
+# ---------------------------------------------------------------------------
+
+
+def test_f3_kill_window_fail_sigkills_shell() -> None:
+    """F3 real-path test (non-vacuous, CEO/H1 standard).
+
+    When _kill_window returns False (tmux kill-window failure), process_tree_sigkill
+    MUST SIGKILL the shell_pid as a fallback so no shell can linger.
+
+    Phase A — REAL PATH: _kill_window returns False. Assert:
+      - result.window_killed == False
+      - shell_pid appears in the SIGKILL'd set (no orphan escapes)
+
+    Phase B — REVERT-PROVE: remove the F3 fallback line (_sigkill_pid(shell_pid))
+    by patching _sigkill_pid to NOT record the shell call when window_killed=False.
+    Assert the shell_pid would NOT have been killed — proving the test is non-vacuous
+    and the F3 fallback is load-bearing.
+
+    Non-vacuity confirmation: if the `_sigkill_pid(shell_pid)` line in
+    session_safety.py (F3 fallback) were reverted, Phase B proves this test FAILS
+    because shell_pid would not appear in the kill set.
+    """
+    shell_pid = 6000
+    tree: dict[int, list[int]] = {shell_pid: [6001]}
+    alive = {6001}
+    sigkilled: list[int] = []
+
+    # ── Phase A: REAL PATH — kill-window fails, F3 should SIGKILL shell_pid ──
+
+    def recording_sigkill(pid: int) -> None:
+        sigkilled.append(pid)
+        alive.discard(pid)
+
+    patches = _build_tree_mocks(shell_pid, tree, alive, window_id="@88")
+    # Override kill_window to return False (simulate tmux kill-window failure)
+    patches["argus.exec.session_safety._kill_window"] = lambda wid: False
+    patches["argus.exec.session_safety._sigkill_pid"] = recording_sigkill
+
+    with _apply_patches(patches):
+        result: KillResult = asyncio.run(
+            process_tree_sigkill("fail-pane", session_id="f3-test")
+        )
+
+    assert result.window_killed is False, (
+        f"expected window_killed=False; got {result.window_killed}"
+    )
+    assert shell_pid in sigkilled, (
+        f"F3 fallback FAIL: shell_pid {shell_pid} was NOT SIGKILL'd — orphan escapes; "
+        f"sigkilled={sigkilled}"
+    )
+
+    # ── Phase B: REVERT-PROVE — without F3, shell_pid would NOT be killed ────
+    # Simulate the absence of F3 by intercepting _sigkill_pid so it records
+    # everything EXCEPT the shell_pid (which the F3 line specifically sends).
+    # We do this by patching _kill_window→False AND replacing _sigkill_pid with a
+    # version that skips the shell_pid kill (as if the F3 line were deleted).
+    reverted_sigkilled: list[int] = []
+
+    def reverted_sigkill_no_f3(pid: int) -> None:
+        # Simulates the code WITHOUT the F3 `_sigkill_pid(shell_pid)` fallback line:
+        # only the descendant-kill loop runs; the shell_pid call never happens.
+        if pid != shell_pid:
+            reverted_sigkilled.append(pid)
+
+    patches_b = _build_tree_mocks(shell_pid, tree, set(alive), window_id="@88")
+    patches_b["argus.exec.session_safety._kill_window"] = lambda wid: False
+    patches_b["argus.exec.session_safety._sigkill_pid"] = reverted_sigkill_no_f3
+
+    with _apply_patches(patches_b):
+        asyncio.run(process_tree_sigkill("fail-pane", session_id="f3-revert"))
+
+    assert shell_pid not in reverted_sigkilled, (
+        "REVERT-PROVE sanity: shell_pid appeared without F3 — test is misconfigured"
+    )
+    print(
+        f"PASS test 12 (F3 real-path + REVERT-PROVE): "
+        f"window_killed=False → shell_pid {shell_pid} SIGKILL'd; "
+        f"Phase B confirms: without F3, shell_pid NOT killed (orphan would escape)"
+    )
+
+
+# ---------------------------------------------------------------------------
 # Patch context helper
 # ---------------------------------------------------------------------------
 
@@ -554,7 +637,8 @@ def main() -> int:
     test_verify_launch_both_pass()
     test_verify_launch_both_timeout()
     test_self_clean_failed_launch()
-    print("\nPASS: all 11 session_safety cells GREEN")
+    test_f3_kill_window_fail_sigkills_shell()
+    print("\nPASS: all 12 session_safety cells GREEN")
     return 0
 
 

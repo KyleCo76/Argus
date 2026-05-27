@@ -639,7 +639,11 @@ def apply_bare_bash_deny(
     """
     settings_path = _get_session_settings_path(session_id)
     if settings_path is None:
-        return {"ok": False, "error": "Could not resolve settings.json path"}
+        return {
+            "reason": "settings_path_unresolvable",
+            "human_message": "Could not resolve settings.json path for the session",
+            "correction_hint": "Ensure the session is a valid managed CC session",
+        }
 
     try:
         if settings_path.exists():
@@ -671,7 +675,11 @@ def apply_bare_bash_deny(
         }
     except Exception as exc:
         _log.error("apply_bare_bash_deny: failed for session %s: %s", session_id, exc)
-        return {"ok": False, "error": str(exc)}
+        return {
+            "reason": "settings_write_failed",
+            "human_message": f"Failed to apply Bash deny to settings.json: {exc}",
+            "correction_hint": "Check file permissions on ~/.claude/settings.json",
+        }
 
 
 # ── Scheduled-ping no-op (Phase 3-P integration point) ───────────────────────
@@ -821,7 +829,11 @@ async def handle_artemis_cancel_bash(queue_id: str) -> dict[str, Any]:
     """
     entry = _heavy_registry.get(queue_id)
     if entry is None:
-        return {"ok": False, "error": f"queue_id {queue_id!r} not found"}
+        return {
+            "reason": "queue_not_found",
+            "human_message": f"No command with queue_id {queue_id!r}",
+            "correction_hint": "Use artemis_query_bash to list known queue IDs",
+        }
 
     if entry.status in ("completed", "cancelled", "errored"):
         return {"ok": True, "queue_id": queue_id, "status": entry.status, "already_done": True}
@@ -853,7 +865,11 @@ async def handle_artemis_cancel_bash(queue_id: str) -> dict[str, Any]:
         await _update_queue_status(queue_id, "cancelled")
         return {"ok": True, "queue_id": queue_id, "status": "cancelled"}
 
-    return {"ok": False, "error": f"Unexpected status {entry.status!r} for {queue_id!r}"}
+    return {
+        "reason": "unexpected_status",
+        "human_message": f"Unexpected status {entry.status!r} for queue_id {queue_id!r}",
+        "correction_hint": "Query current status with artemis_query_bash before cancelling",
+    }
 
 
 async def handle_artemis_query_bash(queue_id: str) -> dict[str, Any]:
@@ -892,7 +908,13 @@ async def handle_artemis_query_bash(queue_id: str) -> dict[str, Any]:
     except Exception as exc:
         _log.warning("artemis_query_bash: DB query failed for %s: %s", queue_id, exc)
 
-    return {"ok": False, "error": f"queue_id {queue_id!r} not found"}
+    return {
+        "reason": "queue_not_found",
+        "human_message": f"No command with queue_id {queue_id!r}",
+        "correction_hint": (
+            "Verify the queue_id via artemis_query_bash; it may never have been enqueued"
+        ),
+    }
 
 
 # ── Module initialisation ─────────────────────────────────────────────────────

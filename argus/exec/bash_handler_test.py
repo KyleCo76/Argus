@@ -658,7 +658,7 @@ except AssertionError as exc:
 # ── T19: query unknown queue_id returns error ────────────────────────────────
 
 async def _t19_query_unknown() -> None:
-    """artemis_query_bash for unknown queue_id returns error."""
+    """artemis_query_bash for unknown queue_id returns RejectError shape."""
     db_mock = _setup_db_mock()
     db_mock.fetch_one = AsyncMock(return_value=None)
 
@@ -666,8 +666,11 @@ async def _t19_query_unknown() -> None:
                return_value=db_mock):
         result = await bh.handle_artemis_query_bash("no-such-queue-id")
 
-    assert result.get("ok") is False
-    assert "not found" in result.get("error", "")
+    assert result.get("reason") == "queue_not_found", (
+        f"expected reason=queue_not_found; got {result}"
+    )
+    assert "human_message" in result, f"missing human_message; got {result}"
+    assert "correction_hint" in result, f"missing correction_hint; got {result}"
 
 
 _run("T19 query unknown queue_id returns error", _t19_query_unknown())
