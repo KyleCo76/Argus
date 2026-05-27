@@ -36,9 +36,10 @@ def _make_sessions_conn(
     conn.executescript(
         """
         CREATE TABLE sessions (
-            agent_id TEXT NOT NULL,
-            status   TEXT NOT NULL DEFAULT 'active',
-            is_primary INTEGER NOT NULL DEFAULT 0
+            agent_id   TEXT NOT NULL,
+            status     TEXT NOT NULL DEFAULT 'active',
+            is_primary INTEGER NOT NULL DEFAULT 0,
+            role       TEXT NULL
         );
         CREATE TABLE claimed_sessions (
             claimed_by_agent_id TEXT NOT NULL,
@@ -49,8 +50,8 @@ def _make_sessions_conn(
     )
     for s in sessions:
         conn.execute(
-            "INSERT INTO sessions (agent_id, status, is_primary) VALUES (?, ?, ?)",
-            (s["agent_id"], s.get("status", "active"), s.get("is_primary", 0)),
+            "INSERT INTO sessions (agent_id, status, is_primary, role) VALUES (?, ?, ?, ?)",
+            (s["agent_id"], s.get("status", "active"), s.get("is_primary", 0), s.get("role")),
         )
     for c in claimed:
         conn.execute(

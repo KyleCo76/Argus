@@ -177,6 +177,16 @@ def _get_ancestors(sessions_conn: sqlite3.Connection, caller_id: str) -> set[str
     return set(walk_ancestors(_lookup, caller_id))
 
 
+def _is_primary_aux(sessions_conn: sqlite3.Connection, caller_id: str) -> bool:
+    """Return True if caller_id has role='primary-aux' (includes non-Hermes-wrapped sessions)."""
+    row = sessions_conn.execute(
+        "SELECT 1 FROM sessions"
+        " WHERE agent_id = ? AND role = 'primary-aux' AND status = 'active' LIMIT 1",
+        (caller_id,),
+    ).fetchone()
+    return row is not None
+
+
 # ---------------------------------------------------------------------------
 # T1 §2 core resolution
 # ---------------------------------------------------------------------------
@@ -209,10 +219,48 @@ def resolve_address(
 
     addr = address[1:]
 
-    # ── Reserved aliases ──────────────────────────────────────────────────
+    # #self always allowed — no scope gate needed.
     if addr == "self":
         return caller_id
 
+    # Resolve all other addresses; may raise RejectError.
+    resolved = _resolve_non_self(hermes_conn, sessions_conn, wf_conn, caller_id, addr)
+
+    # Informational dict (#ceo gap-window): skip scope gate.
+    if isinstance(resolved, dict):
+        return resolved
+
+    # Primary-aux comms scoping gate (Track D D2).
+    # primary-aux may communicate ONLY with the primary and own descendants.
+    # Non-Hermes-wrapped sessions (e.g. SysAdmin) follow the same rule.
+    if _is_primary_aux(sessions_conn, caller_id):
+        primary_id = _get_primary_id(sessions_conn)
+        if resolved != primary_id:
+            descendants = _walk_descendants(sessions_conn, caller_id)
+            if resolved not in descendants:
+                raise RejectError(
+                    reason="primary_aux_comms_denied",
+                    human_message=(
+                        "primary-aux may communicate only with the primary"
+                        " and own descendants"
+                    ),
+                    correction_hint=(
+                        "use #ceo to reach the primary, or address own descendants"
+                    ),
+                )
+
+    return resolved
+
+
+def _resolve_non_self(
+    hermes_conn: sqlite3.Connection,
+    sessions_conn: sqlite3.Connection,
+    wf_conn: sqlite3.Connection | None,
+    caller_id: str,
+    addr: str,
+) -> str | dict:
+    """Resolution logic for all non-self addresses. Called by resolve_address."""
+    # ── Reserved aliases ──────────────────────────────────────────────────
     if addr == "parent":
         parent = _get_parent(sessions_conn, caller_id)
         if parent is None:
