@@ -93,10 +93,15 @@ def _init_schema() -> None:
                 created_at      INTEGER NOT NULL,
                 status          TEXT    NOT NULL CHECK (status IN ('active', 'killed')),
                 killed_at       INTEGER,
-                last_cleared_at INTEGER
+                last_cleared_at INTEGER,
+                name            TEXT
             )
             """
         )
+        # Idempotent ALTER for existing DBs (fresh DBs already have the column above)
+        existing = {row[1] for row in conn.execute("PRAGMA table_info(crewmates)")}
+        if "name" not in existing:
+            conn.execute("ALTER TABLE crewmates ADD COLUMN name TEXT")
         conn.execute(
             """
             CREATE INDEX IF NOT EXISTS idx_crewmates_crew_id
