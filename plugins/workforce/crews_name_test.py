@@ -8,7 +8,6 @@ Tests:
 Run: .venv/bin/python plugins/workforce/crews_name_test.py
 """
 
-import os
 import sqlite3
 import tempfile
 from pathlib import Path
@@ -89,7 +88,9 @@ def test_existing_db_without_name_gains_column() -> None:
         conn2 = sqlite3.connect(str(db_path))
         try:
             cols_after = _col_names(conn2, "crewmates")
-            assert "name" in cols_after, f"name column missing after _init_schema (cols={cols_after})"
+            assert "name" in cols_after, (
+                f"name column missing after _init_schema (cols={cols_after})"
+            )
         finally:
             conn2.close()
     print("PASS cell 2: existing DB without name gains it after _init_schema")

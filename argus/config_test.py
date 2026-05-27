@@ -27,6 +27,7 @@ def test_missing_file_returns_defaults() -> None:
         try:
             # Force fresh module state
             import importlib
+
             import argus.config as cfg_mod
             importlib.reload(cfg_mod)
 
@@ -52,6 +53,7 @@ def test_partial_file_merges_with_defaults() -> None:
             _write_yaml(sentinel_path, "check_interval_seconds: 60\n")
 
             import importlib
+
             import argus.config as cfg_mod
             importlib.reload(cfg_mod)
 
@@ -75,9 +77,13 @@ def test_full_file_overrides_defaults() -> None:
         os.environ["ARGUS_CONFIG_DIR"] = tmp
         try:
             bash_path = Path(tmp) / "bash.yaml"
-            _write_yaml(bash_path, "enabled: false\ndefault_timeout_seconds: 60\nmax_output_lines: 200\n")
+            _write_yaml(
+                bash_path,
+                "enabled: false\ndefault_timeout_seconds: 60\nmax_output_lines: 200\n",
+            )
 
             import importlib
+
             import argus.config as cfg_mod
             importlib.reload(cfg_mod)
 
@@ -96,6 +102,7 @@ def test_reload_reads_changed_file_no_restart() -> None:
         os.environ["ARGUS_CONFIG_DIR"] = tmp
         try:
             import importlib
+
             import argus.config as cfg_mod
             importlib.reload(cfg_mod)
 
@@ -128,6 +135,7 @@ def test_get_returns_copy() -> None:
         os.environ["ARGUS_CONFIG_DIR"] = tmp
         try:
             import importlib
+
             import argus.config as cfg_mod
             importlib.reload(cfg_mod)
 

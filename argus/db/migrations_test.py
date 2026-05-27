@@ -201,7 +201,7 @@ def test_scheduled_messages_check_constraint() -> None:
 
 
 def test_bash_queue_check_constraint() -> None:
-    """Cell 7: bash_queue CHECK constraint enforces status ∈ {queued, running, completed, cancelled, errored}."""
+    """Cell 7: bash_queue CHECK constraint enforces status ∈ {queued, running, completed, cancelled, errored}."""  # noqa: E501
     with tempfile.TemporaryDirectory() as tmp:
         db = os.path.join(tmp, "argus.db")
         apply_pending_migrations(db)

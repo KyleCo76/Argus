@@ -74,10 +74,11 @@ def test_sample_rejection_emits_audit_row() -> None:
     audit row using the existing _write_audit_row chain; exactly one row lands
     with the hash chain intact.
     """
+    import json
+
+    from argus.db.schema import apply_pending_migrations
     from argus.errors import RejectError
     from argus.plugin.argus_internal_signals import _write_audit_row
-    from argus.db.schema import apply_pending_migrations
-    import json
 
     with tempfile.TemporaryDirectory() as tmp:
         db_path = os.path.join(tmp, "argus.db")
