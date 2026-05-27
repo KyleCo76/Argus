@@ -263,6 +263,16 @@ async def create_mcp_server(
                     "required": ["from_agent_id", "to_agent_id"],
                 },
             ),
+            # Phase 1 — born-correct artemis_ name
+            mcp_types.Tool(
+                name="artemis_config_reload",
+                description=(
+                    "Re-read all per-subsystem config files (sentinel.yaml, budget.yaml,"
+                    " bash.yaml, event-bus.yaml) without a daemon restart. Returns the"
+                    " freshly resolved config for all subsystems."
+                ),
+                inputSchema={"type": "object", "properties": {}},
+            ),
         ]
         # Phase F: include plugin-contributed prefixed tools
         if aggregator is not None:
@@ -438,6 +448,15 @@ async def create_mcp_server(
                 }
             except PrimaryAuthRequired as exc:
                 return {"ok": False, "error": str(exc)}
+
+        if name == "artemis_config_reload":
+            from argus.config import reload_all  # noqa: PLC0415
+            resolved = reload_all()
+            return {
+                "ok": True,
+                "reloaded_subsystems": list(resolved.keys()),
+                "config": resolved,
+            }
 
         raise ValueError(f"Unknown tool: {name}")
 
