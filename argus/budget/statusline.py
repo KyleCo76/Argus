@@ -182,7 +182,8 @@ def restore_statusline(
         target = candidates[-1]  # most recent (sorted lexicographically — ts is epoch)
 
     backup_of_current = _backup_settings(settings_path)
-    settings_path.write_bytes(target.read_bytes())
+    data = json.loads(target.read_bytes())
+    _atomic_write_settings(settings_path, data)
     _log.info("Restored settings.json from %s (backup of current: %s)", target, backup_of_current)
     return target
 

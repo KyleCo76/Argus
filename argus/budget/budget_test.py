@@ -17,8 +17,9 @@ Coverage (14 cells):
   12. ladder: override-r ≥ 90 → (T)-only; caps at 98%.
   13. ladder: midnight roll resets (R) fired-set + clears override.
   14. plateau: 5 flat readings triggers alert; burn-down resets (no double-alert).
-  REVERT-PROVE: force_exit_all mock verified: process_tree_sigkill NOT called
-  without active sessions (LC-T34 teardown-parity).
+  REVERT-PROVE: non-vacuous — (A) sessions-present → IS awaited (proves patch
+  intercepts real call site); (B) sessions-absent → NOT awaited; (C) buggy
+  force_exit_all ignores session list → assert_not_awaited FAILS (load-bearing).
 """
 
 from __future__ import annotations
@@ -228,9 +229,7 @@ def test_augment_unwraps_existing_wrapper() -> None:
 
         existing_wrapper = tmpdir / "old_wrapper.sh"
         existing_wrapper.write_text(
-            f"{_ARGUS_WRAPPER_MARKER} — auto-generated\n"
-            f"# Original command: {real_orig}\n"
-            "exec ...\n"
+            f"{_ARGUS_WRAPPER_MARKER} — auto-generated\n# Original command: {real_orig}\nexec ...\n"
         )
         existing_wrapper.chmod(0o755)
 
@@ -378,15 +377,72 @@ def test_5h_98pct_force_exit_active_first() -> None:
 
 
 def test_revert_prove_no_sessions_no_sigkill() -> None:
-    session_provider = MagicMock()
-    session_provider.get_sessions = AsyncMock(return_value=[])
-    ladder = _make_ladder(session_provider=session_provider)
+    """Non-vacuous revert-prove (CEO/H1 std).
 
-    with patch("argus.exec.session_safety.process_tree_sigkill") as mock_sigkill:
-        _run(ladder.process_turn(five_hour_pct=99.0, seven_day_pct=None))
-    mock_sigkill.assert_not_awaited()
+    Part A: sessions-PRESENT → mock IS awaited (proves patch intercepts real call site).
+    Part B: sessions-ABSENT  → mock NOT awaited (the correctness guarantee).
+    Part C: revert-prove     → buggy _force_exit_all ignores session list,
+                               calls sigkill unconditionally → assert_not_awaited FAILS
+                               → proves Part B assertion is load-bearing, not vacuous.
+    """
+    from argus.budget import ladder as ladder_mod
 
-    print("PASS: REVERT-PROVE — no sessions → process_tree_sigkill NOT called")
+    # --- Part A: sessions PRESENT → sigkill IS intercepted ---
+    sessions_present: list[tuple[str, bool]] = [("claude:active", True)]
+    sp_present = MagicMock()
+    sp_present.get_sessions = AsyncMock(return_value=sessions_present)
+    ladder_present = _make_ladder(session_provider=sp_present)
+
+    calls_a: list[str] = []
+
+    async def _mock_a(pane: str, *, session_id: str | None = None) -> MagicMock:  # noqa: ARG001
+        calls_a.append(pane)
+        r = MagicMock()
+        r.killed_pids = [1]
+        r.window_killed = True
+        return r
+
+    with patch("argus.exec.session_safety.process_tree_sigkill", _mock_a):
+        _run(ladder_present.process_turn(five_hour_pct=99.0, seven_day_pct=None))
+    assert calls_a, "Part A FAIL: sigkill not called when sessions present — patch not intercepting"
+
+    # --- Part B: sessions ABSENT → sigkill NOT called ---
+    sp_empty = MagicMock()
+    sp_empty.get_sessions = AsyncMock(return_value=[])
+    ladder_empty = _make_ladder(session_provider=sp_empty)
+
+    with patch("argus.exec.session_safety.process_tree_sigkill") as mock_empty:
+        _run(ladder_empty.process_turn(five_hour_pct=99.0, seven_day_pct=None))
+    mock_empty.assert_not_awaited()
+
+    # --- Part C: revert-prove — temporarily break _force_exit_all to call sigkill
+    # unconditionally (ignores session list) and confirm assert_not_awaited catches it ---
+    _orig = ladder_mod.BudgetLadder._force_exit_all
+
+    async def _buggy_force_exit(self: Any, reason: str) -> None:  # noqa: ARG001
+        from argus.exec.session_safety import process_tree_sigkill  # noqa: PLC0415
+
+        await process_tree_sigkill("fake-pane", session_id=None)
+
+    ladder_mod.BudgetLadder._force_exit_all = _buggy_force_exit  # type: ignore[method-assign]
+    try:
+        sp_bug = MagicMock()
+        sp_bug.get_sessions = AsyncMock(return_value=[])
+        ladder_bug = _make_ladder(session_provider=sp_bug)
+        revert_caught = False
+        with patch("argus.exec.session_safety.process_tree_sigkill") as mock_bug:
+            _run(ladder_bug.process_turn(five_hour_pct=99.0, seven_day_pct=None))
+        try:
+            mock_bug.assert_not_awaited()
+        except AssertionError:
+            revert_caught = True
+        assert revert_caught, (
+            "Part C FAIL: buggy force_exit_all should have triggered assert_not_awaited"
+        )
+    finally:
+        ladder_mod.BudgetLadder._force_exit_all = _orig  # type: ignore[method-assign]
+
+    print("PASS: REVERT-PROVE — no sessions → process_tree_sigkill NOT called (non-vacuous)")
 
 
 # ---------------------------------------------------------------------------

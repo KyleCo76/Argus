@@ -291,7 +291,10 @@ class BudgetLadder:
             label = _7DR_ACTION_LABELS[threshold]
             _log.info(
                 "7d(R) ladder: %.1f%% of R-budget(%.1f%%) ≥ %d%% (%s)",
-                r_usage_pct, effective_r, threshold, label,
+                r_usage_pct,
+                effective_r,
+                threshold,
+                label,
             )
             await self._emit_threshold_crossed("7d-R", threshold, r_usage_pct, label)
 
@@ -378,10 +381,13 @@ class BudgetLadder:
 
         for pane in ordered:
             try:
-                result = await process_tree_sigkill(pane, session_id=pane)
+                # session_id=None: pane ≠ session_id; None is documented-acceptable
+                result = await process_tree_sigkill(pane, session_id=None)
                 _log.info(
                     "force-exit pane=%s killed_pids=%d window=%s",
-                    pane, len(result.killed_pids), result.window_killed,
+                    pane,
+                    len(result.killed_pids),
+                    result.window_killed,
                 )
             except Exception:
                 _log.exception("force-exit failed for pane=%s", pane)
