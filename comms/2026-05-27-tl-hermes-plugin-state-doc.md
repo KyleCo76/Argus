@@ -29,10 +29,10 @@
 - **P-W4 DONE+VERIFIED+exited** — `tool_shim.spawn` (issue_launch→verify_launch readiness=BOTH/connection_active→register+hermes.spawn.succeeded+argus.session.registered; fail→.failed+launch_failed+sigkill self-clean+teardown-parity rmtree+DELETE row; .succeeded ONLY post-verify) + `kill_agent` (→process_tree_sigkill PA-1, no bare op, emits requested/succeeded/deregistered, KillResult evidence). SpawnPrimitives/SpawnSetup/EmitFn seams; real frozen types imported from argus.exec.session_safety. commit **1557753**; pytest 36/36. No-orphan revert-prove NON-VACUOUS (sigkill_calls populated ONLY by real primitive). 1 tracked note F2.
 - **P-W5 DONE+VERIFIED+exited** — 8 tools wired (ack→broker.read fold, dlq→broker.dlq by caller_ctx, list_agents→claimed_sessions+hermes_names, register/deregister→resolver, audit→audit_log, budget→LOUD provider seam) + hermes.message.* emit call-sites. Manifest already canonical (507f65a) — P-W5 confirmed. commit **9e2aa17**; plugin 46/46. Revert-proves NON-VACUOUS (ack read-state flip, dlq caller-filter w/ negative control, register round-trip).
 
-## NEXT ACTIONS — STAND-DOWN on Track-P (ACCEPTED + closed); await next pm-artemis tasking
-- Track-P fully accepted (pm-artemis 8/8 security pass → CEO-final). Nothing in flight, nothing pending on me.
-- Open #19 items (F1-deeper effective_sender II.7 relationship; hermes.*-emit-mechanism inline-vs-CP-2) are pm-artemis-owned post-ship — NOT mine, do NOT reopen.
-- Posture: idle/stand-down until pm-artemis dispatches the next work (e.g. a later phase, or Track-P integration when Track-H/Phase-6 land — LiveHermesTransport + session_safety prod-wiring). Comms = L0; substrate notes in the handoff.
+## NEXT ACTIONS — IDLE / STAND-DOWN (Track-P ACCEPTED + closed). Do NOT /exit (pm-artemis: healthy idle is free).
+- Track-P fully accepted (pm-artemis 8/8 security pass → CEO-final). Nothing in flight, nothing pending on me NOW.
+- **#19 WILL re-engage me later (cross-TL), pm-artemis-INITIATED** — F1-deeper (effective_sender II.7 `relationship` in rules.py) + hermes.*-emit-mechanism (inline-gate vs Phase-2 CP-2 Transformer). Timing: AFTER TL-Argus's Phase-4/6 re-ship closes + CEO-final on Track-P clears; coordinated via §2.6 authority gate. **Do NOT proactively start it — wait for pm-artemis's re-engagement.**
+- Posture: stay idle; do NOT /exit; respond to pm-artemis L0 when it re-engages (#19 or other tasking). Substrate/launch notes in the Aletheia handoff.
 - **F2 RESOLVED** (W6: get_spawn_primitives() → _SessionSafetyAdapter prod-default over argus.exec.session_safety, LOUD fallback). **R1/R2 RESOLVED** (W7). **F1-bounded RESOLVED** (W6).
 - Downstream consumers of Track-P (Phases 4/5/8/9): artemis_hermes_send_internal (internal_send.py) + scheduler.py + the broker client are ready; Live Hermes transport + the Phase-6 session_safety prod-wiring activate when those land.
 
