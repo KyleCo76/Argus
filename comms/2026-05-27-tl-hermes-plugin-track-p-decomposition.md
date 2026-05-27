@@ -12,8 +12,7 @@
 [CONTRACT AGREED w/ PM-Hermes] ──┐
                                  ├─→ P-W1 (broker client) ─→ P-W2, P-W3, P-W5(boundary parts)
 [Phase 2 resolver — LANDED] ─────┘
-[Phase 6 SIGKILL iface — concurrent, TL-Argus] ─→ P-W4
-[Core spawn-verify primitive — TL-Argus, §4 invariant] ─→ P-W4
+[verify_launch + process_tree_sigkill ifaces — FROZEN 2026-05-27, impl concurrent Phase 6] ─→ P-W4
 [Canonical event-name table — FINAL] ─→ P-W5 (emit-wiring + manifest)
 ```
 
@@ -39,7 +38,7 @@
 
 ## P-W4 — kill_agent → Phase 6 SIGKILL + spawn launch-verify wiring  *(PA-1 + §4 invariant; CROSS-TL)*
 - **Scope:** route `mcp__hermes__kill_agent` to the **Phase 6 process-tree SIGKILL primitive's INTERFACE** (NOT a bare op) — **verify no orphan `claude`/sidecar PID survives** (the PA-1 fix; V2 returned `ok` while PIDs lived). Wire `mcp__hermes__spawn` to the **core spawn primitive's launch-verify** (contract §5 / event-name table §4): `.succeeded` ONLY after verify → register verified `hermes_id` via `hermes_register`; verify-fail → `.failed` (loud) + `argus.session.launch_failed` + self-clean.
-- **Depends on:** Phase 6 SIGKILL interface (TL-Argus, concurrent — coordinate via pm-artemis) + core spawn-verify primitive (TL-Argus) + contract §5. **Cross-TL: the two interfaces must be pinned before this worker lands.**
+- **Depends on:** the **FROZEN** TL-Argus interfaces `verify_launch` + `process_tree_sigkill` (`comms/2026-05-27-tl-argus-spawn-verify-kill-interface-FROZEN.md`; impl concurrent Phase 6) + contract §5. **Interface pin RESOLVED** — P-W4 targets the frozen signatures. Reciprocal: my contract §5 must pin "registration-completes-post-gate" (verify_launch's REGISTERED check relies on it) — confirm with PM-Hermes.
 
 ## P-W5 — plugin-internal tools + manifest + hermes.* emit-wiring  *(lower-risk; non-boundary)*
 - **Scope:** the **9 non-boundary tools** (contract §2): `list_agents` (session registry), `register_name`/`deregister_name` (delegate to `hermes_name_resolver`), `audit_query` (audit DB), `budget_report`/`budget_set` (Phase 5 — thin/stub to budget iface), and the two **OPEN-question tools** `ack_message`/`dlq_list` (DEFER until PM-Hermes resolves §9 Q2/Q3). Plus: the **`hermes.*` emit call-sites** (`hermes.message.{requested,succeeded,failed,rejected}`, `hermes.spawn.*`, `hermes.kill.*`) + the **manifest event-name update** `plugins/hermes/argus-plugin.toml` per event-name table §3 item 3 (`published = [...]`, `subscribed = []`).
@@ -50,7 +49,7 @@
 
 ## Cross-boundary dependencies (surface to pm-artemis)
 1. **PM-Hermes (contract):** gates P-W1/W2/W3 + boundary parts of W5. Plus the §9 OPEN questions (esp. msg_id shape Q4, `ack`/`dlq` ownership Q2/Q3, SSE-reconnect keying §A).
-2. **TL-Argus (cross-TL, via pm-artemis):** Phase 6 SIGKILL interface + core spawn-verify primitive shape (P-W4); the core event-router registry edit must match my emit names (P-W5).
+2. **TL-Argus (cross-TL, via pm-artemis):** `verify_launch` + `process_tree_sigkill` (P-W4) — **RESOLVED/FROZEN 2026-05-27**; reciprocal "registration-post-gate" guarantee folds into my PM-Hermes contract §5. Still open: the core event-router registry edit must match my `hermes.*` emit names (P-W5).
 3. **Phase 8 (shared w/ TL-Argus):** scheduled-message infra (P-W3) feeds `artemis_cancel_schedule` (P8) + the budget `(R) 105%` action (P5).
 
 ## Sequencing summary

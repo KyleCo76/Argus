@@ -89,15 +89,23 @@ This is the heart of the contract. **Preserve all 12 names** (plan hard constrai
 
 ---
 
-## 5. Launch-verification interface consumed from TL-Argus's spawn primitive (event-name table §4)
+## 5. Launch-verification + SIGKILL interfaces consumed from TL-Argus (event-name table §4) — **FROZEN 2026-05-27**
 
-`mcp__hermes__spawn` and (later) workforce `spawn_crewmate` consume Artemis-core's **spawn primitive**, which TL-Argus owns. Per the §4 taxonomy invariant:
+`mcp__hermes__spawn` / `kill_agent` consume two Artemis-core (Phase 6) primitives TL-Argus owns. **Interface FROZEN** (`comms/2026-05-27-tl-argus-spawn-verify-kill-interface-FROZEN.md`, pm-artemis-approved; change-control via pm-artemis). P-W4 builds against these signatures; impl is concurrent (Phase 6).
 
-**[depends on TL-Argus — cross-TL, route via pm-artemis]:**
-- The core spawn primitive **verifies the spawned session reached an operational/ready state** (past CC folder-trust + `--dangerously-load-development-channels` + MCP/sidecar init) BEFORE returning success — not process-exists alone.
-- **Success path:** returns a verified-ready result → plugin emits `hermes.spawn.succeeded` → core emits `argus.session.registered` (registration happens AFTER verify) + the plugin registers the verified `hermes_id` with Hermes via `hermes_register`.
-- **Failure path:** launch-verify fails → plugin emits `hermes.spawn.failed` (loud, to parent/failure-protocol) + core emits `argus.session.launch_failed` + **self-clean** (tear down the wedged session + its dir/registry entry — no zombie).
-- **Interface shape the plugin needs from the primitive** [OPEN→TL-Argus]: `spawn(agent_id, role, parent_id) -> {verified: bool, hermes_id, session_id, wake_target, failure_reason?}` (or a raise on failure with the self-clean already performed). **Prefer deterministic gate-avoidance** (pre-trust dirs, launch flags) over post-hoc dismissal; verification is the backstop.
+```python
+async def verify_launch(session_id, *, pane, workdir, timeout_s=15.0,
+                        readiness=ReadinessCheck.BOTH) -> LaunchResult
+                        # LaunchResult{verified: bool, reason: str|None, signal_seen: str}
+                        # readiness BOTH = REGISTERED (registry active post-gate) + PANE_READY (responsive ❯ + live claude proc)
+async def process_tree_sigkill(pane, *, session_id=None) -> KillResult
+                        # KillResult{killed_pids: list[int], window_killed: bool}
+                        # pane shell PID → recursive pgrep -P → SIGKILL oldest-first → tmux kill-window; NO orphan PID
+```
+- **`hermes.spawn` caller contract:** launch → `await verify_launch(...)` → `verified` ? emit `hermes.spawn.succeeded` + `argus.session.registered` + register verified `hermes_id` via `hermes_register` : emit `hermes.spawn.failed` (loud) + `argus.session.launch_failed` + `await process_tree_sigkill(...)` self-clean + remove workdir+registry row. **Invariant:** `.succeeded` ONLY after `verified=True`.
+- **`kill_agent` routing:** → `process_tree_sigkill` (NOT a bare op); `hermes.kill.succeeded` only after teardown confirmed → then `argus.session.deregistered`. Verify no orphan `claude`/sidecar PID (PA-1).
+
+**[P-ASSERTS — RECIPROCAL guarantee I owe TL-Argus, to pin with PM-Hermes]:** `verify_launch`'s `REGISTERED` check **relies on the plugin↔Hermes registration contract guaranteeing registration COMPLETES only AFTER the spawned session clears CC folder-trust + `--dangerously-load-development-channels` + MCP/sidecar init** — i.e. a dialog-wedged session never registers (proven: the crews incident — 24 frozen sessions invisible to the orchestrator). I must confirm with PM-Hermes that `hermes_register` / the registry-active transition is downstream of MCP-up-past-dialogs (naturally true since the sidecar/MCP only comes up post-gate, but pinned EXPLICITLY here). Ties to the correlation handshake (§9 Q6).
 
 ---
 
