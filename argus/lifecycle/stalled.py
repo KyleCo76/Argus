@@ -448,7 +448,13 @@ class StalledDetector:
             threshold_used,
         )
 
-        # II.6 internal signal emission (additive — alongside existing session_stalled emission).
+        # TODO(v1.6): add event_bus.broadcast("argus.session.stalled", payload) here so
+        # the workforce subscriber in server.py receives it.  The broadcast is intentionally
+        # absent in v1.5 — only audit_log + session_state_events + emit_internal_signal are
+        # written.  server.py §2.3 subscriber uses the canonical "argus.session.stalled" name
+        # and documents the gap; Signal A is not silently dead once this emit is wired.
+
+        # II.6 internal signal emission (additive).
         # Falls back to "pm-argus" when parent_agent_id is not populated
         # (root agents + migration NULL backfill).
         signal_target = session.parent_agent_id or "pm-argus"

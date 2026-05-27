@@ -35,6 +35,7 @@ from argus._interfaces import PLUGIN_TOOL_NAME_PREFIX_SEP, CallerContext, Databa
 from argus.daemon.event_stream import emit as emit_event
 from argus.daemon.token_issuer import hash_token
 from argus.db import get_db
+from argus.errors import RejectError
 from argus.exec import bg_procs as exec_bg_procs
 from argus.exec import output as exec_output
 from argus.exec import queue as exec_queue
@@ -630,7 +631,11 @@ async def create_mcp_server(
         if name == "artemis_argus_status":
             from argus.sentinel._tools import artemis_argus_status  # noqa: PLC0415
             if _sentinel_monitor is None:
-                return {"error": "sentinel_monitor not initialized"}
+                raise RejectError(
+                    reason="sentinel_not_initialized",
+                    human_message="Sentinel monitor not initialized",
+                    correction_hint="Daemon startup did not complete — check lifespan logs",
+                )
             return await artemis_argus_status(args.get("session"), _sentinel_monitor)
 
         if name == "artemis_foundation_baseline_add":

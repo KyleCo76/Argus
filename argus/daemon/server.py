@@ -491,11 +491,16 @@ async def _async_main() -> None:
         # WorkforceSignals (W3) instantiated at (H-e) below; subscriptions
         # registered here per event_bus.subscribe() API sequence.
         # Unsubscribe is handled by _LifecycleChainHandler._make_on_exit on plugin exit.
-        _event_bus.subscribe("workforce", "session_stalled")    # Signal A — brief §2.3
-        _event_bus.subscribe("workforce", "hermes.message_sent")  # Signal B — brief §2.3
+        # Signal A: canonical name per §2.2 canonical event table.
+        # NOTE: StalledDetector (argus/lifecycle/stalled.py) does NOT yet broadcast
+        # on the event_bus — it writes audit_log + session_state_events + emits
+        # emit_internal_signal only. The event_bus broadcast of "argus.session.stalled"
+        # is pending the StalledDetector v1.6 real-impl (documented gap; not a silent dead signal).
+        _event_bus.subscribe("workforce", "argus.session.stalled")  # Signal A — brief §2.3
+        _event_bus.subscribe("workforce", "hermes.message.succeeded")  # Signal B — brief §2.3
         _log.info(
             "Phase H workforce event_bus subscriptions registered"
-            " (session_stalled, hermes.message_sent)"
+            " (argus.session.stalled, hermes.message.succeeded)"
         )
 
         # (H-e) WorkforceSignals instantiation — B1 fix (CEO §13 CR-H REVISE 2026-05-19).
