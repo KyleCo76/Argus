@@ -44,6 +44,15 @@ _BASH_DEFAULTS: dict[str, Any] = {
     "enabled": True,
     "default_timeout_seconds": 120,
     "max_output_lines": 500,
+    # Phase 6: heavy-command throttle
+    "heavy_concurrent_cap": 2,
+    "heavy_commands": [],  # empty → bash_handler uses _DEFAULT_HEAVY_PATTERNS
+    "handoff_ttl_seconds": 86400,
+    "queue_ping_interval_minutes": 10,
+    # Phase 6: bare-Bash-deny toggle for primary session
+    "built_in_disabled": {
+        "primary_override": False,
+    },
 }
 
 _EVENT_BUS_DEFAULTS: dict[str, Any] = {

@@ -263,6 +263,68 @@ async def create_mcp_server(
                     "required": ["from_agent_id", "to_agent_id"],
                 },
             ),
+            # Phase 6 — artemis_bash: bash execution for managed sessions
+            mcp_types.Tool(
+                name="artemis_bash",
+                description=(
+                    "Run a shell command in the managed session. Output ≤1000 chars"
+                    " with no newlines returns inline; larger/multiline output is written"
+                    " to ~/.argus/bash-handoffs/<id>.txt and recalled via the Read tool"
+                    " (offset/limit for partial reads). Use filter= to pre-process output"
+                    " before the size check. no_trim=true returns raw output regardless"
+                    " of size. Heavy build commands queue at cap-2 and return"
+                    " {queued,queue_id,position} — use artemis_query_bash to poll."
+                ),
+                inputSchema={
+                    "type": "object",
+                    "properties": {
+                        "command": {"type": "string", "description": "Shell command to run"},
+                        "timeout": {
+                            "type": "number",
+                            "description": "Timeout in milliseconds (default 120000)",
+                        },
+                        "description": {
+                            "type": "string",
+                            "description": "Human-readable intent (for audit log)",
+                        },
+                        "filter": {
+                            "type": "string",
+                            "description": "Named filter to apply before size check",
+                        },
+                        "no_trim": {
+                            "type": "boolean",
+                            "description": "Return raw output without handoff (default false)",
+                        },
+                    },
+                    "required": ["command"],
+                },
+            ),
+            mcp_types.Tool(
+                name="artemis_cancel_bash",
+                description=(
+                    "Cancel a queued or running heavy bash command by queue_id."
+                    " Queued commands are removed; running commands receive SIGTERM"
+                    " then SIGKILL after 5s."
+                ),
+                inputSchema={
+                    "type": "object",
+                    "properties": {
+                        "queue_id": {"type": "string", "description": "queue_id from artemis_bash"},
+                    },
+                    "required": ["queue_id"],
+                },
+            ),
+            mcp_types.Tool(
+                name="artemis_query_bash",
+                description="Query the status of a queued or running heavy bash command.",
+                inputSchema={
+                    "type": "object",
+                    "properties": {
+                        "queue_id": {"type": "string", "description": "queue_id from artemis_bash"},
+                    },
+                    "required": ["queue_id"],
+                },
+            ),
             # Phase 1 — born-correct artemis_ name
             mcp_types.Tool(
                 name="artemis_config_reload",
@@ -451,12 +513,42 @@ async def create_mcp_server(
 
         if name == "artemis_config_reload":
             from argus.config import reload_all  # noqa: PLC0415
+            from argus.exec.bash_handler import reload_filters  # noqa: PLC0415
             resolved = reload_all()
+            reload_filters()
             return {
                 "ok": True,
                 "reloaded_subsystems": list(resolved.keys()),
                 "config": resolved,
             }
+
+        if name == "artemis_bash":
+            from argus.exec.bash_handler import handle_artemis_bash  # noqa: PLC0415
+            _caller_id = _caller_agent_id_var.get()
+            _db = await get_db()
+            _sess_row = await _db.fetch_one(
+                "SELECT id FROM sessions WHERE agent_id = ? AND status = 'active' LIMIT 1",
+                (_caller_id,),
+            )
+            if _sess_row is None:
+                return {"ok": False, "error": f"No active session for agent {_caller_id!r}"}
+            _session_id = str(_sess_row[0])
+            return await handle_artemis_bash(
+                session_id=_session_id,
+                command=str(args["command"]),
+                timeout_ms=int(args.get("timeout", 120_000)),
+                description=str(args.get("description", "")),
+                filter_name=args.get("filter") or None,
+                no_trim=bool(args.get("no_trim", False)),
+            )
+
+        if name == "artemis_cancel_bash":
+            from argus.exec.bash_handler import handle_artemis_cancel_bash  # noqa: PLC0415
+            return await handle_artemis_cancel_bash(str(args["queue_id"]))
+
+        if name == "artemis_query_bash":
+            from argus.exec.bash_handler import handle_artemis_query_bash  # noqa: PLC0415
+            return await handle_artemis_query_bash(str(args["queue_id"]))
 
         raise ValueError(f"Unknown tool: {name}")
 
