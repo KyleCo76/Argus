@@ -420,9 +420,13 @@ class EventRouter:
         )
 
     async def broadcast(self, event_topic: str, event_data: dict[str, Any]) -> None:
-        """Route an event through the router. Creates a fresh trace-ID."""
+        """Route an event through the router. Creates a fresh trace-ID.
+        Cleans up reentry counters after the entire causal chain settles."""
         trace_id = str(uuid.uuid4())
-        await self._dispatch(trace_id, event_topic, event_data, self._default_emitter)
+        try:
+            await self._dispatch(trace_id, event_topic, event_data, self._default_emitter)
+        finally:
+            self._cleanup_reentry(trace_id)
 
     # ── Callback registration (for testing + supervisor wiring) ───────────────
 
@@ -723,8 +727,6 @@ class EventRouter:
                     "weight": sub.weight, "sort_name": sub.sort_name,
                 })
                 per_outcome[sub.plugin_id] = {"status": "skipped"}
-
-        self._cleanup_reentry(trace_id)
 
         if aborted_reason is not None:
             # Fire .rejected to Listeners
