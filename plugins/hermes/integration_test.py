@@ -547,6 +547,9 @@ async def test_e2e_spawn_verified_registers_and_emits_succeeded() -> None:
     assert result["session_id"] == _SESSION_ID
 
     event_names = [e[0] for e in events]
+    assert "hermes.spawn.requested" in event_names, (
+        "hermes.spawn.requested must be emitted (R1 — authority-gate / firehose interposition)"
+    )
     assert "hermes.spawn.succeeded" in event_names, "hermes.spawn.succeeded must be emitted"
     assert "argus.session.registered" in event_names
     assert "hermes.spawn.failed" not in event_names
@@ -594,6 +597,9 @@ async def test_e2e_spawn_failed_self_cleans_no_succeeded() -> None:
     assert exc_info.value.reason == "spawn_verify_failed"
 
     event_names = [e[0] for e in events]
+    assert "hermes.spawn.requested" in event_names, (
+        "hermes.spawn.requested must be emitted even on the failed path (R1)"
+    )
     assert "hermes.spawn.failed" in event_names
     assert "hermes.spawn.succeeded" not in event_names, (
         "hermes.spawn.succeeded must NOT be emitted on verified=False"

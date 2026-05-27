@@ -610,6 +610,9 @@ async def spawn(
     primitives = get_spawn_primitives()
     broker = get_broker()
 
+    # Authority-gate / firehose interposition point (hold-eligible per canonical table §2.3)
+    await emit("hermes.spawn.requested", {"agent_id": str(agent_id), "role": role})
+
     # Issue launch: tmux new-window + workdir + launch config (stubbed until Phase 6)
     spec: LaunchSpec = await setup.issue_launch(agent_id, role, parent_id)
 
@@ -763,6 +766,23 @@ async def kill_agent(agent_id: AgentId) -> dict[str, Any]:
         },
     )
     await emit("argus.session.deregistered", {"agent_id": str(agent_id)})
+
+    # Teardown-parity: remove the claimed_sessions row so list_agents + future kills are correct
+    conns = get_resolver_conns()
+    _owns_conn = _resolver_conns_override is None
+    try:
+        conns.sessions_conn.execute(
+            "DELETE FROM claimed_sessions WHERE claimed_by_agent_id = ?",
+            (str(agent_id),),
+        )
+        conns.sessions_conn.commit()
+    except Exception:
+        _log.warning(
+            "kill_agent: failed to remove claimed_sessions row for %s", agent_id, exc_info=True
+        )
+    finally:
+        if _owns_conn:
+            conns.sessions_conn.close()
 
     return {
         "status": "ok",

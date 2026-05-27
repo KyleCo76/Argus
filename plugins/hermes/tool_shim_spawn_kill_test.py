@@ -456,6 +456,134 @@ async def test_spawn_failed_loud_self_clean_teardown_parity() -> None:
 
 
 # ---------------------------------------------------------------------------
+# R1: hermes.spawn.requested emitted on BOTH verified and failed paths
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_spawn_requested_emitted_verified_path() -> None:
+    """R1 REVERT-PROVE: hermes.spawn.requested fires at start of spawn() on the verified path.
+
+    REVERT-PROVE: without the emit("hermes.spawn.requested", ...) call, the captured events
+    list would NOT contain "hermes.spawn.requested" and this assertion would fail.
+    The test drives the real spawn() function (not a synthetic stand-in).
+    """
+    transport = FakeHermesTransport()
+    broker = HermesBrokerClient(transport)
+    primitives = FakeSpawnPrimitives(
+        verify_result=LaunchResult(verified=True, reason=None, signal_seen="both"),
+    )
+    conns, _ = _make_conns()
+
+    with tempfile.TemporaryDirectory() as td:
+        spec = _make_launch_spec(Path(td) / "workdir")
+        setup = FakeSpawnSetup(spec)
+
+        with _spawn_kill_ctx(
+            primitives=primitives, setup=setup, conns=conns, broker=broker
+        ) as events:
+            await shim.spawn(_AGENT_ID, "worker", None)
+
+    event_names = [e[0] for e in events]
+    assert "hermes.spawn.requested" in event_names, (
+        "hermes.spawn.requested must be emitted on the verified path"
+    )
+    # requested must come before succeeded (authority-gate ordering)
+    assert event_names.index("hermes.spawn.requested") < event_names.index(
+        "hermes.spawn.succeeded"
+    ), "hermes.spawn.requested must fire before hermes.spawn.succeeded"
+
+    # Payload carries agent_id and role
+    req_payload = next(p for n, p in events if n == "hermes.spawn.requested")
+    assert req_payload["agent_id"] == str(_AGENT_ID)
+    assert req_payload["role"] == "worker"
+
+
+@pytest.mark.asyncio
+async def test_spawn_requested_emitted_failed_path() -> None:
+    """R1 REVERT-PROVE: hermes.spawn.requested fires at start of spawn() on the failed path.
+
+    REVERT-PROVE: without the emit("hermes.spawn.requested", ...) call, the captured events
+    list would NOT contain "hermes.spawn.requested" and this assertion would fail.
+    """
+    transport = FakeHermesTransport()
+    broker = HermesBrokerClient(transport)
+    primitives = FakeSpawnPrimitives(
+        verify_result=LaunchResult(
+            verified=False, reason="test_readiness_timeout", signal_seen="none"
+        ),
+    )
+    conns, conn = _make_conns()
+    conn.execute(
+        "INSERT INTO claimed_sessions (tmux_session_name, claimed_by_agent_id, status)"
+        " VALUES (?, ?, ?)",
+        (_PANE, _AGENT_ID, "active"),
+    )
+    conn.commit()
+
+    with tempfile.TemporaryDirectory() as td:
+        workdir = Path(td) / "workdir"
+        workdir.mkdir()
+        spec = _make_launch_spec(workdir)
+        setup = FakeSpawnSetup(spec)
+
+        with _spawn_kill_ctx(
+            primitives=primitives, setup=setup, conns=conns, broker=broker
+        ) as events:
+            with pytest.raises(RejectError):
+                await shim.spawn(_AGENT_ID, "worker", None)
+
+    event_names = [e[0] for e in events]
+    assert "hermes.spawn.requested" in event_names, (
+        "hermes.spawn.requested must be emitted even on the failed path"
+    )
+    # requested must come before failed
+    assert event_names.index("hermes.spawn.requested") < event_names.index(
+        "hermes.spawn.failed"
+    ), "hermes.spawn.requested must fire before hermes.spawn.failed"
+
+
+# ---------------------------------------------------------------------------
+# R2: kill_agent teardown-parity — claimed_sessions row deleted on success
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_kill_agent_deletes_claimed_sessions_row() -> None:
+    """R2 REVERT-PROVE: successful kill_agent removes the claimed_sessions row.
+
+    Injects an in-memory DB seeded with an active row. After kill_agent succeeds,
+    queries the DB and asserts the row is GONE.
+
+    REVERT-PROVE: without the DELETE block, the row would remain with status='active'
+    and the query would return a non-None row, failing the `assert row is None`.
+    """
+    primitives = FakeSpawnPrimitives(
+        verify_result=LaunchResult(verified=True, reason=None, signal_seen="both"),
+        sigkill_result=KillResult(killed_pids=[4242], window_killed=True),
+    )
+    conns, conn = _make_conns(with_agent_row=True)
+
+    with _spawn_kill_ctx(primitives=primitives, conns=conns) as events:
+        result = await shim.kill_agent(_AGENT_ID)
+
+    assert result["status"] == "ok"
+
+    # Teardown-parity: the claimed_sessions row must be gone
+    row = conn.execute(
+        "SELECT 1 FROM claimed_sessions WHERE claimed_by_agent_id = ?", (_AGENT_ID,)
+    ).fetchone()
+    assert row is None, (
+        "claimed_sessions row must be removed after successful kill_agent (teardown-parity)"
+    )
+
+    # Sanity: success events still emitted
+    event_names = [e[0] for e in events]
+    assert "hermes.kill.succeeded" in event_names
+    assert "argus.session.deregistered" in event_names
+
+
+# ---------------------------------------------------------------------------
 # LOUD stub test
 # ---------------------------------------------------------------------------
 
