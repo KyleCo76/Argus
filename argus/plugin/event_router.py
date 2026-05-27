@@ -281,6 +281,13 @@ def build_default_type_registry() -> EventTypeRegistry:
         "workforce.errand.auto_closed",
     ]
     hold_eligible = [
+        # ⚠️ DORMANT base keys (CEO R1 / see #19): the Argus-Hermes plugin emits
+        # hermes.* as FLAT full-names (hermes.message.succeeded/.read/…) and gates
+        # INLINE — it does NOT call broadcast("hermes.message"/…). These bases are
+        # therefore NEVER two-phase-dispatched here: a transformer registered on base
+        # hermes.message/spawn/kill will SILENTLY NEVER FIRE. Registered for taxonomy
+        # completeness only; do NOT assume a gate here works until #19 resolves the
+        # plugin-emit architecture. (Silent footgun → loud, per CEO ship-verdict R1.)
         "hermes.message",
         "hermes.spawn",
         "hermes.kill",
