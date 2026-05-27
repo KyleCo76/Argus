@@ -9,11 +9,12 @@
 - P-W worker launcher `launch-phase-3p-worker.sh` (commit **54c9810**).
 - **P-W1 FULLY PREPPED:** key `~/.aletheia/keys/phase-3p-broker-client-w1.key` (minted) + brief `/tmp/phase-3p-broker-client-w1-initial-prompt.txt` (written).
 
-## CURRENT BLOCKER
+## CURRENT BLOCKER — PARKED (restart window)
 - **orchestrator-daemon DOWN** — `orchestrator-ctl agent-list` → "Resource temporarily unavailable"; no daemon proc; sidecars orphaned-alive. Can't mint worker token → P-W1 dispatch blocked.
-- Reported to pm-artemis via L0; asked: restart-window (→ park) or leak-crash (→ hold). **Awaiting disposition.**
+- **pm-artemis CONFIRMED: daemon-down = the restart window. PARKED CLEANLY** (this state-doc + Aletheia handoff). P-W1 prepped state PRESERVED. Do NOT retry launch; do NOT re-register sidecar.
+- **RESUME PRECONDITION:** pm-artemis's explicit **daemon-back + re-register signal**. Only then dispatch.
 
-## NEXT ACTIONS (on daemon recovery / pm-artemis go)
+## NEXT ACTIONS (on pm-artemis's daemon-back + re-register signal)
 1. Dispatch P-W1: `cd /home/claude/Projects/kyle-projects/argus && ./launch-phase-3p-worker.sh phase-3p-broker-client-w1` → verify via capture-pane (sidecar reg may lapse; worker reports via L0).
 2. On P-W1 land: dispatch P-W2/W3/W4/W5 **BOUNDED** (RAM pressure — don't burst). Briefs bake §8 shape-agreement tests (revert-proves + 6-msg status) + [P-ASSERTS]. P-W4 builds vs the **connection_active-refined** `verify_launch`.
 3. Mint each worker's Aletheia sub-key (`mcp__aletheia__create_key`, scope pm-artemis, create-sub-entries) + write key file + author brief before each launch.
