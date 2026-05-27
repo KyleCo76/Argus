@@ -45,3 +45,20 @@ what already exists in the codebase. New files added:
   path flips in Phase 10.
 - `plugins/workforce/crews_tools.py` — no new structural `argus`/`~/.argus/` refs introduced.
 - `plugins/workforce/spawn_crewmate_collision_test.py` — test file; no structural refs.
+
+## Phase 2 Track D (phase-2-primary-w1)
+
+- `argus/db/migrations/0016_primary_bootstrap.sql` — new migration; no namespace in SQL.
+- `argus/lifecycle/primary_bootstrap.py` — primary bootstrap + designation module;
+  package under `argus.*`; rename in Phase 10.
+- `argus/lifecycle/primary_bootstrap_test.py` — test module; package under `argus.*`; rename in Phase 10.
+- `argus/ctl/mint_bootstrap_token.py` — argus-ctl subcommand; `argus-ctl` flips to
+  `artemis-ctl` in Phase 10.
+- `argus/permissions/rules.py` — extended with `primary_aux_spawn_rule`,
+  `primary_aux_depth_rule`, new `PermissionSubCode` entries `PRIMARY_AUX_SPAWN_ONLY_BY_PRIMARY`
+  / `PRIMARY_AUX_DEPTH_DENIED`, and 3 new registry ops; package under `argus.*`; rename Phase 10.
+- `argus/permissions/rules_phase2_test.py` — extended with Track D D2 tests; rename Phase 10.
+- `argus/plugin/hermes_name_resolver.py` — extended with `_is_primary_aux()` helper +
+  primary-aux comms scoping gate; package under `argus.*`; rename in Phase 10.
+- `argus/plugin/hermes_name_resolver_t1s2_test.py` — sessions fixture updated with `role`
+  column (0016 addition); rename in Phase 10.
