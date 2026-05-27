@@ -114,6 +114,8 @@ async def _async_main() -> None:
         _workforce_signals = None
         _launch_spec_consumer = None
         _budget_monitor_task = None
+        _sentinel_task = None
+        _bash_prune_task = None
         # NOTE: disambiguated from _drift_detector (Phase B HOOKS) at line 189.
         _function_surface_drift_detector = None
 
@@ -424,6 +426,45 @@ async def _async_main() -> None:
         )
         _log.info("Phase 5 budget monitor started (poll_interval=30s)")
 
+        # === W6b: bash_handler event-bus wiring + prune_handoffs housekeeping ===
+        # Registers artemis_bash safety-gate transformer + enables EventRouter emit.
+        from argus.exec.bash_handler import prune_handoffs  # noqa: PLC0415
+        from argus.exec.bash_handler import set_event_bus as _set_bash_event_bus  # noqa: PLC0415
+        _set_bash_event_bus(_event_bus)
+        _log.info("W6b bash_handler.set_event_bus wired (safety-gate + EventRouter broadcast)")
+
+        async def _bash_prune_loop() -> None:
+            while True:
+                await asyncio.sleep(86400)  # daily
+                try:
+                    await prune_handoffs()
+                except asyncio.CancelledError:
+                    raise
+                except Exception:
+                    _log.exception("W6b bash prune_handoffs failed; will retry next day")
+
+        _bash_prune_task = asyncio.create_task(_bash_prune_loop(), name="bash-handoff-prune-daily")
+        _log.info("W6b bash prune_handoffs daily task scheduled")
+
+        # === Phase 4: Sentinel background task (~15s cycle, 4 native roles) ===
+        from argus.config import get as _cfg_get  # noqa: PLC0415
+        from argus.daemon.mcp_server import (
+            set_sentinel_monitor as _set_sentinel_monitor,  # noqa: PLC0415
+        )
+        from argus.sentinel import SentinelMonitor  # noqa: PLC0415
+        _sentinel_cfg = _cfg_get("sentinel")
+        _sentinel_monitor = SentinelMonitor(
+            db=_db,
+            event_bus=_event_bus,
+            tmux_session=str(_sentinel_cfg.get("tmux_session", "claude")),
+        )
+        _sentinel_task = asyncio.create_task(
+            _sentinel_monitor.run_loop(), name="phase4-sentinel-monitor"
+        )
+        _log.info("Phase 4 Sentinel monitor started (~15s cycle, 4 native roles)")
+        _app.state.sentinel_monitor = _sentinel_monitor
+        _set_sentinel_monitor(_sentinel_monitor)
+
         # === Phase H Workforce plugin composition (W6 path-a wiring) ===
         # Carve-out authorized per precedent: 53e8d19 (Phase F), 3fdb220 (Phase G),
         # e45e6a4 (Phase D). Ordering: Phase G admin_socket_client BEFORE this block
@@ -531,6 +572,21 @@ async def _async_main() -> None:
         finally:
             _log.info("Argus daemon shutting down")
             sd_notify("STOPPING=1")
+            # Phase 4 sentinel teardown.
+            if _sentinel_task is not None and not _sentinel_task.done():
+                _sentinel_task.cancel()
+                try:
+                    await _sentinel_task
+                except asyncio.CancelledError:
+                    pass
+                _log.info("Phase 4 Sentinel monitor cancelled")
+            # W6b bash prune task teardown.
+            if _bash_prune_task is not None and not _bash_prune_task.done():
+                _bash_prune_task.cancel()
+                try:
+                    await _bash_prune_task
+                except asyncio.CancelledError:
+                    pass
             # Phase 5 budget monitor teardown.
             if _budget_monitor_task is not None and not _budget_monitor_task.done():
                 _budget_monitor_task.cancel()

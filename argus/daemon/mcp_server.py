@@ -123,6 +123,16 @@ def _auth_error(message: str) -> Response:
     )
 
 
+# Phase 4 Sentinel monitor reference — set by server.py lifespan after monitor starts.
+_sentinel_monitor: Any = None
+
+
+def set_sentinel_monitor(monitor: Any) -> None:
+    """Register the Phase 4 SentinelMonitor instance for MCP tool dispatch."""
+    global _sentinel_monitor
+    _sentinel_monitor = monitor
+
+
 class XArgusTokenAuthMiddleware(BaseHTTPMiddleware):
     """Per-request auth: validates X-Argus-Token against sessions.token_hash.
 
@@ -324,6 +334,72 @@ async def create_mcp_server(
                     },
                     "required": ["queue_id"],
                 },
+            ),
+            # Phase 4 — Sentinel status + foundation baseline management
+            mcp_types.Tool(
+                name="artemis_argus_status",
+                description=(
+                    "Return per-role Sentinel state snapshot: last action per role, "
+                    "cycle count, foundation mismatch files, etc. "
+                    "Optional session filter: '#session-name' to scope the response."
+                ),
+                inputSchema={
+                    "type": "object",
+                    "properties": {
+                        "session": {
+                            "type": "string",
+                            "description": "Session name filter (optional, e.g. '#tl-argus')",
+                        },
+                    },
+                },
+            ),
+            mcp_types.Tool(
+                name="artemis_foundation_baseline_add",
+                description=(
+                    "Add a file path to foundation integrity tracking. "
+                    "Computes and stores the current SHA256 hash."
+                ),
+                inputSchema={
+                    "type": "object",
+                    "properties": {
+                        "path": {"type": "string", "description": "Absolute file path to track"},
+                    },
+                    "required": ["path"],
+                },
+            ),
+            mcp_types.Tool(
+                name="artemis_foundation_baseline_update",
+                description=(
+                    "Re-ground stored hash(es) from current on-disk state. "
+                    "If path is omitted, updates ALL tracked baselines (ergonomic default)."
+                ),
+                inputSchema={
+                    "type": "object",
+                    "properties": {
+                        "path": {
+                            "type": "string",
+                            "description": "File path to update (omit to update all tracked files)",
+                        },
+                    },
+                },
+            ),
+            mcp_types.Tool(
+                name="artemis_foundation_baseline_remove",
+                description="Stop tracking a file path in foundation integrity checks.",
+                inputSchema={
+                    "type": "object",
+                    "properties": {
+                        "path": {"type": "string", "description": "File path to stop tracking"},
+                    },
+                    "required": ["path"],
+                },
+            ),
+            mcp_types.Tool(
+                name="artemis_foundation_baseline_list",
+                description=(
+                    "List all tracked foundation baseline file paths and their stored hashes."
+                ),
+                inputSchema={"type": "object", "properties": {}},
             ),
             # Phase 1 — born-correct artemis_ name
             mcp_types.Tool(
@@ -549,6 +625,33 @@ async def create_mcp_server(
         if name == "artemis_query_bash":
             from argus.exec.bash_handler import handle_artemis_query_bash  # noqa: PLC0415
             return await handle_artemis_query_bash(str(args["queue_id"]))
+
+        # Phase 4 — Sentinel status + foundation baseline tools
+        if name == "artemis_argus_status":
+            from argus.sentinel._tools import artemis_argus_status  # noqa: PLC0415
+            if _sentinel_monitor is None:
+                return {"error": "sentinel_monitor not initialized"}
+            return await artemis_argus_status(args.get("session"), _sentinel_monitor)
+
+        if name == "artemis_foundation_baseline_add":
+            from argus.sentinel._tools import foundation_baseline_add  # noqa: PLC0415
+            _fdb = await get_db()
+            return await foundation_baseline_add(str(args["path"]), _fdb)
+
+        if name == "artemis_foundation_baseline_update":
+            from argus.sentinel._tools import foundation_baseline_update  # noqa: PLC0415
+            _fdb = await get_db()
+            return await foundation_baseline_update(args.get("path"), _fdb)
+
+        if name == "artemis_foundation_baseline_remove":
+            from argus.sentinel._tools import foundation_baseline_remove  # noqa: PLC0415
+            _fdb = await get_db()
+            return await foundation_baseline_remove(str(args["path"]), _fdb)
+
+        if name == "artemis_foundation_baseline_list":
+            from argus.sentinel._tools import foundation_baseline_list  # noqa: PLC0415
+            _fdb = await get_db()
+            return await foundation_baseline_list(_fdb)
 
         raise ValueError(f"Unknown tool: {name}")
 
