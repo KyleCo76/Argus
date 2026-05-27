@@ -1,3 +1,5 @@
+> **⚠ SUPERSEDED 2026-05-27 → see `2026-05-27-tl-hermes-plugin-server-contract-AGREED.md` (AGREED v1.0, 1-round convergence with PM-Hermes).** This DRAFT is retained for provenance only.
+
 # Plugin ↔ Hermes-Server Integration Contract — DRAFT v0.1
 
 **Date:** 2026-05-27 · **Author:** tl-hermes-plugin · **Status:** DRAFT — proposed by the plugin side, **NOT yet agreed**. PM-Hermes (Hermes-server owner) is not yet live; cross-PM agreement is PENDING. Route: tl-hermes-plugin → pm-artemis → CEO → PM-Hermes.
