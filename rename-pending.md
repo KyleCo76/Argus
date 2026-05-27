@@ -18,6 +18,12 @@ what already exists in the codebase. New files added:
 - `argus/daemon/mcp_server.py` — new tool `artemis_config_reload` is already born-correct
   (`artemis_` prefix); no rename needed.
 
+## Phase 2 Track B (phase-2-resolver-w1)
+
+- `argus/plugin/hermes_name_resolver.py` — extended with T1 §2 model; package under `argus.*`; rename in Phase 10.
+- `argus/plugin/workforce_name_accessor.py` — new core-internal read-only workforce accessor; package under `argus.*`; reads `~/.argus/plugins/workforce/crews.db` (path flips in Phase 10).
+- `argus/plugin/hermes_name_resolver_t1s2_test.py` — test module; package under `argus.*`; rename in Phase 10.
+
 ## Phase 2 Track C (phase-2-authority-w1)
 
 - `argus/permissions/rules.py` — package under `argus.*`; new predicates
