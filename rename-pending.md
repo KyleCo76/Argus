@@ -17,3 +17,15 @@ what already exists in the codebase. New files added:
   `~/.argus/bash.yaml`, `~/.argus/event-bus.yaml` — path flips in Phase 10.
 - `argus/daemon/mcp_server.py` — new tool `artemis_config_reload` is already born-correct
   (`artemis_` prefix); no rename needed.
+
+## Phase 2 Track C (phase-2-authority-w1)
+
+- `argus/permissions/rules.py` — package under `argus.*`; new predicates
+  `crew_create_self_only_rule` and `lifecycle_authority_rule` + new
+  `PermissionSubCode` entries `CREW_OP_SELF_ONLY`/`PEER_LIFECYCLE_DENIED`;
+  rename in Phase 10.
+- `argus/permissions/rules_phase2_test.py` — test file under `argus.*`; rename in Phase 10.
+- `plugins/workforce/crews.py` — `_db_path()` returns `~/.argus/plugins/workforce/crews.db`;
+  path flips in Phase 10.
+- `plugins/workforce/crews_tools.py` — no new structural `argus`/`~/.argus/` refs introduced.
+- `plugins/workforce/spawn_crewmate_collision_test.py` — test file; no structural refs.
