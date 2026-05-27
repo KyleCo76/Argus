@@ -444,9 +444,6 @@ async def _exec_and_process(
     try:
         result = await pending.future
     except asyncio.CancelledError:
-        await _emit("artemis.bash.failed", {
-            "call_id": call_id, "session_id": session_id, "reason": "cancelled",
-        })
         raise
 
     # Get full raw output (falls back to truncated stdout on KeyError)
@@ -772,10 +769,6 @@ async def handle_artemis_bash(
         _heavy_registry[queue_id] = entry
         await _write_queue_row(entry)
 
-        await _emit("artemis.bash", {
-            "call_id": call_id, "session_id": session_id, "command": command,
-            "description": description,
-        })
         try:
             result = await _exec_and_process(
                 call_id, session_id, command, timeout_ms, filter_name, no_trim
@@ -785,40 +778,31 @@ async def handle_artemis_bash(
             await _update_queue_status(
                 queue_id, "completed", exit_code=entry.exit_code
             )
-            await _emit("artemis.bash.succeeded", {
-                "call_id": call_id, "session_id": session_id,
-                "exit_code": entry.exit_code, "was_trimmed": result.get("was_trimmed"),
+            await _emit("artemis.bash", {
+                "call_id": call_id, "session_id": session_id, "command": command,
+                "description": description,
+                "exit_code": entry.exit_code,
+                "was_trimmed": result.get("was_trimmed"),
             })
             return result
-        except Exception as exc:
+        except Exception:
             entry.status = "errored"
             await _update_queue_status(queue_id, "errored")
-            await _emit("artemis.bash.failed", {
-                "call_id": call_id, "session_id": session_id, "error": str(exc),
-            })
             raise
         finally:
             await _release_heavy_slot()
 
     # Non-heavy path
+    result = await _exec_and_process(
+        call_id, session_id, command, timeout_ms, filter_name, no_trim
+    )
     await _emit("artemis.bash", {
         "call_id": call_id, "session_id": session_id, "command": command,
         "description": description,
+        "exit_code": result.get("exit_code"),
+        "was_trimmed": result.get("was_trimmed"),
     })
-    try:
-        result = await _exec_and_process(
-            call_id, session_id, command, timeout_ms, filter_name, no_trim
-        )
-        await _emit("artemis.bash.succeeded", {
-            "call_id": call_id, "session_id": session_id,
-            "exit_code": result.get("exit_code"), "was_trimmed": result.get("was_trimmed"),
-        })
-        return result
-    except Exception as exc:
-        await _emit("artemis.bash.failed", {
-            "call_id": call_id, "session_id": session_id, "error": str(exc),
-        })
-        raise
+    return result
 
 
 async def handle_artemis_cancel_bash(queue_id: str) -> dict[str, Any]:

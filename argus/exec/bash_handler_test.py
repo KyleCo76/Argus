@@ -95,10 +95,12 @@ def _setup_db_mock() -> MagicMock:
 # ── T1: inline output (≤1000 chars, no newline) ───────────────────────────────
 
 async def _t1_inline() -> None:
-    """Short output with no newline returns inline, was_trimmed=False."""
+    """Short output with no newline returns inline, was_trimmed=False.
+    Single base broadcast carries exit_code + was_trimmed; no flat .succeeded/.failed."""
     cmd_id = "abc123"
     raw_output = "hello world"  # short, no newline
 
+    emit_mock = AsyncMock()
     with (
         patch("argus.exec.bash_handler.exec_queue.enqueue",
               new_callable=AsyncMock,
@@ -107,7 +109,7 @@ async def _t1_inline() -> None:
               return_value=raw_output),
         patch("argus.exec.bash_handler.get_db", new_callable=AsyncMock,
               return_value=_setup_db_mock()),
-        patch("argus.exec.bash_handler._emit", new_callable=AsyncMock),
+        patch("argus.exec.bash_handler._emit", emit_mock),
     ):
         result = await bh.handle_artemis_bash(
             session_id="sess-1", command="echo hello world"
@@ -116,6 +118,17 @@ async def _t1_inline() -> None:
     assert result["was_trimmed"] is False, f"Expected was_trimmed=False, got {result}"
     assert result["output"] == raw_output, f"Output mismatch: {result['output']!r}"
     assert "original_size_chars" not in result
+    # Emit: exactly one base broadcast with outcome in payload; no flat terminals
+    base_calls = [c for c in emit_mock.call_args_list if c[0][0] == "artemis.bash"]
+    assert len(base_calls) == 1, (
+        f"Expected 1 base broadcast, got {len(base_calls)}: {emit_mock.call_args_list}"
+    )
+    payload = base_calls[0][0][1]
+    assert "exit_code" in payload, f"exit_code missing from payload: {payload}"
+    assert "was_trimmed" in payload, f"was_trimmed missing from payload: {payload}"
+    flat = [c[0][0] for c in emit_mock.call_args_list
+            if c[0][0] in ("artemis.bash.succeeded", "artemis.bash.failed")]
+    assert not flat, f"Unexpected flat emits: {flat}"
 
 
 _run("T1 inline output (≤1000 chars, no newline)", _t1_inline())
@@ -224,10 +237,12 @@ _run("T4 filter runs before size check", _t4_filter_pre_size_check())
 # ── T5: handoff pointer contains recall hint ──────────────────────────────────
 
 async def _t5_handoff_pointer_format() -> None:
-    """Handoff pointer contains path, size, exit_code, and recall hint."""
+    """Handoff pointer contains path, size, exit_code, and recall hint.
+    Non-zero exit_code rides in the base broadcast payload, NOT a .failed event."""
     cmd_id = "mno111"
     raw_output = "a" * 5000  # large enough to trigger handoff (no newlines but >1000)
 
+    emit_mock = AsyncMock()
     with tempfile.TemporaryDirectory() as tmpdir:
         bh._HANDOFF_DIR = Path(tmpdir) / "bash-handoffs"
 
@@ -239,7 +254,7 @@ async def _t5_handoff_pointer_format() -> None:
                   return_value=raw_output),
             patch("argus.exec.bash_handler.get_db", new_callable=AsyncMock,
                   return_value=_setup_db_mock()),
-            patch("argus.exec.bash_handler._emit", new_callable=AsyncMock),
+            patch("argus.exec.bash_handler._emit", emit_mock),
         ):
             result = await bh.handle_artemis_bash(
                 session_id="sess-5", command="cat bigfile"
@@ -251,6 +266,14 @@ async def _t5_handoff_pointer_format() -> None:
     assert "size:" in pointer
     assert "exit_code:" in pointer
     assert "Read tool" in pointer
+    # Non-zero exit_code rides in base payload, NOT a .failed event
+    base_calls = [c for c in emit_mock.call_args_list if c[0][0] == "artemis.bash"]
+    assert len(base_calls) == 1, f"Expected 1 base broadcast, got {len(base_calls)}"
+    payload = base_calls[0][0][1]
+    assert payload.get("exit_code") == 1, f"Expected exit_code=1 in payload: {payload}"
+    assert payload.get("was_trimmed") is True, f"Expected was_trimmed=True in payload: {payload}"
+    assert not any(c[0][0] == "artemis.bash.failed" for c in emit_mock.call_args_list), \
+        "artemis.bash.failed must NOT be emitted for non-zero exit_code"
 
 
 _run("T5 handoff pointer format", _t5_handoff_pointer_format())
