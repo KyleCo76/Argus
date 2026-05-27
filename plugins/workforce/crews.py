@@ -218,15 +218,16 @@ def insert_crewmate(
     crew_id: str,
     parent_id: str,
     created_at: int,
+    name: str | None = None,
 ) -> None:
-    """Insert a new crewmate in 'active' status."""
+    """Insert a new crewmate in 'active' status. name stored if provided."""
     with sqlite3.connect(_db_path()) as conn:
         conn.execute(
             """
-            INSERT INTO crewmates (crewmate_id, crew_id, parent_id, created_at, status)
-            VALUES (?, ?, ?, ?, 'active')
+            INSERT INTO crewmates (crewmate_id, crew_id, parent_id, created_at, status, name)
+            VALUES (?, ?, ?, ?, 'active', ?)
             """,
-            (crewmate_id, crew_id, parent_id, created_at),
+            (crewmate_id, crew_id, parent_id, created_at, name),
         )
 
 
@@ -258,6 +259,21 @@ def list_crewmates_by_parent(parent_id: str) -> list[dict]:
             "SELECT * FROM crewmates WHERE parent_id = ?", (parent_id,)
         ).fetchall()
     return [dict(r) for r in rows]
+
+
+def get_active_crewmate_by_name_in_crew(crew_id: str, name: str) -> dict | None:
+    """Return the first active crewmate in crew with the given name, or None.
+
+    Used by spawn_crewmate C3 collision guard (§2.6): raises crewmate_name_collision
+    if this returns non-None before insert.
+    """
+    with sqlite3.connect(_db_path()) as conn:
+        _row_factory(conn)
+        row = conn.execute(
+            "SELECT * FROM crewmates WHERE crew_id = ? AND name = ? AND status = 'active'",
+            (crew_id, name),
+        ).fetchone()
+    return dict(row) if row is not None else None
 
 
 def mark_crewmate_killed(crewmate_id: str, killed_at: int) -> None:

@@ -18,13 +18,16 @@ Sealed invariants:
 from __future__ import annotations
 
 import logging
+import re
 import subprocess
 import time
 import uuid
 from typing import Any
 
+from argus.errors import RejectError
 from argus.permissions.rules import ResolvedRequest
 from plugins.workforce.crews import (
+    get_active_crewmate_by_name_in_crew,
     get_crew_by_name,
     get_crewmate,
     insert_crew,
@@ -41,6 +44,9 @@ from plugins.workforce.dispatch import (
     _get_pane_pid,
     spawn_crewmate_session,
 )
+
+# AgentId format: ^[a-z][a-z0-9-]{0,62}[a-z0-9]$ (minimum 2 chars)
+_AGENT_ID_RE = re.compile(r"^[a-z][a-z0-9\-]{0,62}[a-z0-9]$")
 
 _log = logging.getLogger(__name__)
 
@@ -171,8 +177,23 @@ def spawn_crewmate(
     resolved: ResolvedRequest,
     crew_name: str,
     prompt: str,
+    name: str,
 ) -> dict[str, Any]:
-    """Spawn a Crewmate into the named Crew. Caller must be ancestor of the Crew."""
+    """Spawn a Crewmate into the named Crew. Caller must be ancestor of the Crew.
+
+    name must match AgentId format (^[a-z][a-z0-9-]{0,62}[a-z0-9]$) and must
+    be unique among active crewmates in the same crew (C3 §2.6 collision guard).
+    """
+    if not _AGENT_ID_RE.match(name):
+        raise RejectError(
+            reason="crewmate_name_invalid",
+            human_message=f"Crewmate name {name!r} does not match AgentId format.",
+            correction_hint=(
+                "Name must match ^[a-z][a-z0-9-]{0,62}[a-z0-9]$ (min 2 chars, "
+                "lowercase letters/digits/hyphens, e.g. 'my-worker-1')."
+            ),
+        )
+
     # Ancestor-of-crew permission enforced at router-gate (crews-permissions-w1 scope)
     crew = get_crew_by_name(crew_name)
     if crew is None:
@@ -184,6 +205,18 @@ def spawn_crewmate(
 
     crew_id: str = crew["crew_id"]
     crew_parent_id: str = crew["parent_id"]
+
+    # C3 §2.6: per-crew crewmate-name uniqueness (active only)
+    if get_active_crewmate_by_name_in_crew(crew_id, name) is not None:
+        raise RejectError(
+            reason="crewmate_name_collision",
+            human_message=(
+                f"An active crewmate named {name!r} already exists in crew {crew_name!r}."
+            ),
+            correction_hint=(
+                "Choose a different name or kill the existing crewmate first."
+            ),
+        )
 
     crewmate_id = str(uuid.uuid4())
 
@@ -197,7 +230,7 @@ def spawn_crewmate(
     )
 
     try:
-        insert_crewmate(crewmate_id, crew_id, crew_parent_id, int(time.time()))
+        insert_crewmate(crewmate_id, crew_id, crew_parent_id, int(time.time()), name)
     except Exception as exc:
         _log.error(
             "crews_tools: registry insert failed for crewmate %s; killing spawned pane: %s",
@@ -211,6 +244,7 @@ def spawn_crewmate(
     return {
         "crewmate_id": crewmate_id,
         "crew_id": crew_id,
+        "name": name,
         "status": "active",
         "dispatched_at": result["dispatched_at"],
     }
