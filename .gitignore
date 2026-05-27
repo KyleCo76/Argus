@@ -10,3 +10,11 @@ __pycache__/
 
 # TL working directories at project root (per aletheia-v2 launch-tl-*.sh convention)
 tl-*/
+
+# Daemon-less worker session-homes (phase-*-w*/ etc.) — LOCAL-ONLY, never committed.
+# Their .claude/settings.json carries the authorized bypassPermissions pre-trust (the
+# CEO-endorsed daemon-less launch pattern; folder-trust must be pre-cleared or workers
+# freeze = the crews-spawn OOM class). Interim-accepted on the trusted single-operator
+# fleet; sandboxing/key-isolation is a deferred fleet/V3 (Aletheia) decision. Git-ignored
+# so the bypass setting stays out of tracked git (security review 2026-05-27).
+phase-*/
