@@ -24,9 +24,15 @@ build-backend = "hatchling.build"
 [tool.hatch.build.targets.wheel]
 packages = ["argus"]
 
+[tool.pytest.ini_options]
+markers = [
+    "e2e_live: live e2e tests against a running Hermes server (require HERMES_E2E_LIVE=1)",
+]
+
 [tool.pyright]
 pythonVersion = "3.12"
 include = ["argus"]
+extraPaths = ["."]
 reportMissingImports = "error"
 reportUnusedParameter = "none"
 reportMissingTypeStubs = "warning"
