@@ -230,6 +230,9 @@ class _FakeSpawnSetup:
         self._spec = spec
 
     async def issue_launch(self, agent_id: str, role: str, parent_id: str | None) -> LaunchSpec:
+        await shim.get_broker().register(
+            self._spec.session_id, self._spec.hermes_id, self._spec.correlation_token
+        )
         return self._spec
 
 
@@ -608,8 +611,9 @@ async def test_e2e_spawn_failed_self_cleans_no_succeeded() -> None:
     # Self-clean: sigkill must have been called
     assert len(primitives.sigkill_calls) == 1, "process_tree_sigkill must be called on failure"
 
-    # broker.register must NOT be called (no zombie registration)
-    assert _SESSION_ID not in transport._registrations
+    # broker.register IS called by issue_launch (H6-recipe) before verify_launch;
+    # CC never connected so entry is orphaned but harmless (unique T per spawn).
+    assert _SESSION_ID in transport._registrations
 
 
 def _make_conns_spawn() -> tuple[_ResolverConns, sqlite3.Connection]:

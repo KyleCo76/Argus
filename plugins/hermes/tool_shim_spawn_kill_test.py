@@ -87,7 +87,9 @@ class FakeSpawnPrimitives:
 
 
 class FakeSpawnSetup:
-    """Injectable fake for SpawnSetup (issue_launch → LaunchSpec)."""
+    """Injectable fake for SpawnSetup (issue_launch → LaunchSpec).
+    Mirrors _LiveSpawnSetup: calls broker.register before returning (H6-recipe ordering).
+    """
 
     def __init__(self, spec: LaunchSpec) -> None:
         self._spec = spec
@@ -98,6 +100,9 @@ class FakeSpawnSetup:
         role: str,
         parent_id: str | None,
     ) -> LaunchSpec:
+        await shim.get_broker().register(
+            self._spec.session_id, self._spec.hermes_id, self._spec.correlation_token
+        )
         return self._spec
 
 
@@ -449,9 +454,10 @@ async def test_spawn_failed_loud_self_clean_teardown_parity() -> None:
     ).fetchone()
     assert row is None, "claimed_sessions row must be removed on spawn failure (LC-T34)"
 
-    # broker.register must NOT have been called (no zombie registration)
-    assert _SESSION_ID not in transport._registrations, (
-        "broker.register must NOT be called on spawn failure"
+    # broker.register IS called (inside issue_launch per H6-recipe) even on failure;
+    # CC never connected so the entry is orphaned but harmless (unique T per spawn).
+    assert _SESSION_ID in transport._registrations, (
+        "broker.register must be called by issue_launch regardless of verify_launch outcome"
     )
 
 

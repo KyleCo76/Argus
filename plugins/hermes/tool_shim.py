@@ -448,6 +448,11 @@ class _LiveSpawnSetup:
         # refactors that might skip or weaken the brick-wall write.
         _verify_brick_wall_or_raise(claude_md_path, agent_id)
 
+        # Register BEFORE spawn: server _async_bind on CC's ?ht=T connect requires T in
+        # session_registry at connect-time; no retroactive bind (D1 binding-race).
+        broker = get_broker()
+        await broker.register(session_id, hermes_id, T)
+
         # Launch the worker pane.
         # DEPENDENCY NOTE: verify_launch (argus.exec.session_safety) does NOT send the
         # triple-Enter dialog dismiss. bypassPermissions pre-trusts the folder so the
@@ -835,16 +840,16 @@ async def spawn(
 
     Caller contract (AGREED §5 + FROZEN v1.1):
       issue_launch → verify_launch(readiness=BOTH, keys on connection_active)
-      verified=True  → broker.register + hermes.spawn.succeeded + argus.session.registered
+      verified=True  → hermes.spawn.succeeded + argus.session.registered
       verified=False → hermes.spawn.failed + argus.session.launch_failed
                        + process_tree_sigkill self-clean + workdir/registry teardown (LC-T34)
 
     Invariant: hermes.spawn.succeeded is emitted ONLY after verified=True.
+    broker.register is called inside issue_launch (H6-recipe: register BEFORE spawn).
     """
     emit = get_emit_fn()
     setup = get_spawn_setup()
     primitives = get_spawn_primitives()
-    broker = get_broker()
 
     # Authority-gate / firehose interposition point (hold-eligible per canonical table §2.3)
     await emit("hermes.spawn.requested", {"agent_id": str(agent_id), "role": role})
@@ -862,8 +867,6 @@ async def spawn(
     )
 
     if result.verified:
-        # Register verified session with Hermes broker (AGREED §4)
-        await broker.register(spec.session_id, spec.hermes_id, spec.correlation_token)
         await emit(
             "hermes.spawn.succeeded",
             {

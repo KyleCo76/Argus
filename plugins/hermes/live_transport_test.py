@@ -257,11 +257,14 @@ async def test_live_spawn_setup_single_token_invariant(
     a different one for ?ht=), this assertion fails.
     """
     agent_id = "test-spawn-agent"
+    mock_broker = MagicMock()
+    mock_broker.register = AsyncMock()
 
     with (
         patch("plugins.hermes.tool_shim._SPAWN_REPO_ROOT", tmp_path),
         patch("subprocess.run", MagicMock()),
         patch("plugins.hermes.tool_shim.asyncio.sleep", AsyncMock()),
+        patch("plugins.hermes.tool_shim.get_broker", return_value=mock_broker),
     ):
         spec: LaunchSpec = await _LiveSpawnSetup().issue_launch(agent_id, "worker", None)
 
@@ -301,11 +304,14 @@ async def test_live_spawn_setup_writes_pre_trust_settings(
     the json.loads assertion fails.
     """
     agent_id = "test-pretrust-agent"
+    mock_broker = MagicMock()
+    mock_broker.register = AsyncMock()
 
     with (
         patch("plugins.hermes.tool_shim._SPAWN_REPO_ROOT", tmp_path),
         patch("subprocess.run", MagicMock()),
         patch("plugins.hermes.tool_shim.asyncio.sleep", AsyncMock()),
+        patch("plugins.hermes.tool_shim.get_broker", return_value=mock_broker),
     ):
         await _LiveSpawnSetup().issue_launch(agent_id, "worker", None)
 
@@ -333,10 +339,13 @@ async def test_live_spawn_setup_includes_channels_flag(tmp_path: Path) -> None:
     _LiveSpawnSetup breaks this assertion.
     """
     mock_run = MagicMock()
+    mock_broker = MagicMock()
+    mock_broker.register = AsyncMock()
     with (
         patch("plugins.hermes.tool_shim._SPAWN_REPO_ROOT", tmp_path),
         patch("subprocess.run", mock_run),
         patch("plugins.hermes.tool_shim.asyncio.sleep", AsyncMock()),
+        patch("plugins.hermes.tool_shim.get_broker", return_value=mock_broker),
     ):
         await _LiveSpawnSetup().issue_launch("test-channels-agent", "worker", None)
 
@@ -373,10 +382,13 @@ async def test_live_spawn_setup_writes_brick_wall_claude_md(tmp_path: Path) -> N
     breaks the BRICK-WALL marker assertion AND the constraint-count assertion.
     """
     agent_id = "test-brick-wall-agent"
+    mock_broker = MagicMock()
+    mock_broker.register = AsyncMock()
     with (
         patch("plugins.hermes.tool_shim._SPAWN_REPO_ROOT", tmp_path),
         patch("subprocess.run", MagicMock()),
         patch("plugins.hermes.tool_shim.asyncio.sleep", AsyncMock()),
+        patch("plugins.hermes.tool_shim.get_broker", return_value=mock_broker),
     ):
         await _LiveSpawnSetup().issue_launch(agent_id, "worker", None)
 
@@ -441,4 +453,57 @@ def test_verify_brick_wall_raises_when_marker_missing(tmp_path: Path) -> None:
         _verify_brick_wall_or_raise(bogus_path, "test-agent")
     assert exc_info.value.reason == "brick_wall_claude_md_malformed", (
         f"expected reason='brick_wall_claude_md_malformed', got {exc_info.value.reason!r}"
+    )
+
+
+# ---------------------------------------------------------------------------
+# Test 12: broker.register called BEFORE tmux new-window (H6-recipe ordering)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_live_spawn_setup_registers_before_tmux_new_window(
+    tmp_path: Path,
+) -> None:
+    """broker.register must be called BEFORE tmux new-window in issue_launch (H6-recipe).
+
+    Root cause (D1): server _async_bind fires on CC's ?ht=T SSE connect; if T is not
+    in session_registry at connect-time → session marked unbound, NO retroactive bind,
+    wake deliveries silently dropped. Fix = register before spawn (D1 binding-race).
+
+    Ordering is verified via a shared call_order list: side_effect closures on both
+    mocks append a tag; post-call assertion checks broker_register precedes tmux_new_window.
+
+    LC-T32 REVERT-PROVE (NON-VACUOUS):
+      Mutation: swap the register call to AFTER subprocess.run in issue_launch.
+      Result: call_order == ["tmux_new_window", "broker_register"] → assertion FAILS.
+      Revert: restore register-before-spawn → call_order == ["broker_register",
+              "tmux_new_window"] → assertion PASSES.
+      Verified by running the mutant manually; test is load-bearing, not vacuous.
+    """
+    call_order: list[str] = []
+
+    def record_subprocess_run(args: object, **kwargs: object) -> None:
+        if isinstance(args, list) and args and args[0] == "tmux" and "new-window" in args:
+            call_order.append("tmux_new_window")
+
+    async def record_broker_register(*args: object, **kwargs: object) -> None:
+        call_order.append("broker_register")
+
+    mock_run = MagicMock(side_effect=record_subprocess_run)
+    mock_broker = MagicMock()
+    mock_broker.register = AsyncMock(side_effect=record_broker_register)
+
+    with (
+        patch("plugins.hermes.tool_shim._SPAWN_REPO_ROOT", tmp_path),
+        patch("subprocess.run", mock_run),
+        patch("plugins.hermes.tool_shim.asyncio.sleep", AsyncMock()),
+        patch("plugins.hermes.tool_shim.get_broker", return_value=mock_broker),
+    ):
+        await _LiveSpawnSetup().issue_launch("test-order-agent", "worker", None)
+
+    assert "broker_register" in call_order, "broker.register was never called"
+    assert "tmux_new_window" in call_order, "tmux new-window was never called"
+    assert call_order.index("broker_register") < call_order.index("tmux_new_window"), (
+        f"broker.register must precede tmux new-window; got order: {call_order}"
     )

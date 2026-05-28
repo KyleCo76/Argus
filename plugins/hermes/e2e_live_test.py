@@ -174,18 +174,15 @@ def _make_agent_id(suffix: str) -> str:
 
 
 async def _spawn_pair(id_a: str, id_b: str) -> tuple[LaunchSpec, LaunchSpec]:
-    """Spawn two channel-connected CC sessions and register both with the broker.
+    """Spawn two channel-connected CC sessions.
 
     Uses production _LiveSpawnSetup (DO NOT inject fakes) so each session gets
     brick-wall CLAUDE.md + .mcp.json with ?ht=T + --dangerously-load-development-channels.
-    Registers both with broker.register so wake delivery is bound.
+    issue_launch registers each session with the broker (H6-recipe: register before spawn).
     """
-    broker = get_broker()
     setup = get_spawn_setup()
     spec_a = await setup.issue_launch(id_a, "e2e-worker", None)
     spec_b = await setup.issue_launch(id_b, "e2e-worker", None)
-    await broker.register(spec_a.session_id, spec_a.hermes_id, spec_a.correlation_token)
-    await broker.register(spec_b.session_id, spec_b.hermes_id, spec_b.correlation_token)
     return spec_a, spec_b
 
 
@@ -529,6 +526,10 @@ async def _respawn_with_token(spec: LaunchSpec) -> LaunchSpec:
         encoding="utf-8",
     )
 
+    # H6-recipe ordering: register BEFORE spawn (same T, new session_id for C2).
+    broker = get_broker()
+    await broker.register(new_session_id, spec.hermes_id, spec.correlation_token)
+
     subprocess.run(
         [
             "tmux", "new-window", "-d", "-t", "claude:", "-n", str(spec.hermes_id),
@@ -572,15 +573,11 @@ async def test_e2e_sse_reconnect() -> None:
         broker = get_broker()
         setup = get_spawn_setup()
 
-        # Spawn C1 (hermes_id=H) + sender; register both
+        # Spawn C1 (hermes_id=H) + sender; issue_launch registers each before spawn.
         spec_h = await setup.issue_launch(id_h, "e2e-worker", None)
         spec_sender = await setup.issue_launch(id_sender, "e2e-worker", None)
         # spec_h NOT added to spawned yet: its workdir will be torn down and reused by C2
         spawned = [spec_sender]
-        await broker.register(spec_h.session_id, spec_h.hermes_id, spec_h.correlation_token)
-        await broker.register(
-            spec_sender.session_id, spec_sender.hermes_id, spec_sender.correlation_token
-        )
 
         # Kill C1 pane; wait for server disconnect processing
         subprocess.run(["tmux", "kill-window", "-t", spec_h.pane], check=False)
@@ -589,9 +586,6 @@ async def test_e2e_sse_reconnect() -> None:
         # Respawn C2 with same ?ht=T → server rebinds hermes_id→C2 (evicts stale C1)
         spec_h2 = await _respawn_with_token(spec_h)
         spawned.append(spec_h2)  # track C2 for teardown (C1 workdir replaced by C2)
-        await broker.register(
-            spec_h2.session_id, spec_h2.hermes_id, spec_h2.correlation_token
-        )
         await asyncio.sleep(5.0)  # allow async bind task to settle (2s→5s pm-artemis path-a probe)
 
         # Send to hermes_id H; wake must arrive at C2's pane (not C1 — it's dead)
