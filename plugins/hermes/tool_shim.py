@@ -325,6 +325,58 @@ _CLAUDEMD_EXCLUDES: list[str] = [
 ]
 
 
+# Brick-wall CLAUDE.md template — placed in every spawned session's workdir
+# BEFORE launch (CEO directive 2026-05-28; H6 near-miss). Without this, a CC
+# session under ~/Projects/claude-projects/ inherits ancestor CLAUDE.md (CEO
+# instructions), starts CEO-bootstrap, and may claim live CEO Aletheia → safety
+# incident. Canonical: comms/2026-05-28-brick-wall-claude-md-template.md.
+# Template stored as a co-located .md data file (verbatim copy of
+# ~/Projects/claude-projects/hermes-h6-2-1-153/CLAUDE.md), loaded once at module
+# import; .format(workdir=..., agent_id=...) is applied at write-time.
+_BRICK_WALL_CLAUDE_MD_TEMPLATE: str = (
+    Path(__file__).parent / "brick_wall_template.md"
+).read_text(encoding="utf-8")
+
+
+def _verify_brick_wall_or_raise(claude_md_path: Path, agent_id: AgentId) -> None:
+    """Pre-spawn verify: CLAUDE.md present + contains BRICK-WALL marker (CEO 2026-05-28).
+
+    Mandatory check per the brick-wall template's "How to verify before spawn" section:
+        test -f "$TEST_DIR/CLAUDE.md" && grep -q "BRICK-WALL" "$TEST_DIR/CLAUDE.md"
+    Missing or non-brick-wall → abort spawn (fail loud). Without the brick-wall a
+    spawned CC session inherits ancestor CLAUDE.md (CEO instructions), starts
+    CEO-bootstrap, and may claim live CEO Aletheia — a safety incident (H6 near-miss).
+
+    Raises:
+        RejectError(reason="brick_wall_claude_md_missing"): CLAUDE.md file absent.
+        RejectError(reason="brick_wall_claude_md_malformed"): "BRICK-WALL" marker absent.
+    """
+    if not claude_md_path.is_file():
+        raise RejectError(
+            reason="brick_wall_claude_md_missing",
+            human_message=(
+                f"brick-wall CLAUDE.md missing at {claude_md_path} for agent {agent_id!r}; "
+                "refusing to spawn (would inherit ancestor CLAUDE.md → contamination)."
+            ),
+            correction_hint=(
+                "_LiveSpawnSetup must write the brick-wall CLAUDE.md before tmux new-window. "
+                "See comms/2026-05-28-brick-wall-claude-md-template.md (CEO directive 2026-05-28)."
+            ),
+        )
+    if "BRICK-WALL" not in claude_md_path.read_text(encoding="utf-8"):
+        raise RejectError(
+            reason="brick_wall_claude_md_malformed",
+            human_message=(
+                f"CLAUDE.md at {claude_md_path} for agent {agent_id!r} does not contain "
+                "the 'BRICK-WALL' marker; refusing to spawn."
+            ),
+            correction_hint=(
+                "Required marker per template §'How to verify before spawn'. "
+                "See comms/2026-05-28-brick-wall-claude-md-template.md."
+            ),
+        )
+
+
 class _LiveSpawnSetup:
     """Production spawn-setup: tmux new-window + workdir + .mcp.json + CLAUDE.md.
 
@@ -379,17 +431,19 @@ class _LiveSpawnSetup:
         mcp_json_path.write_text(json.dumps(mcp_json), encoding="utf-8")
         os.chmod(mcp_json_path, 0o600)
 
-        # Minimal CLAUDE.md (spawn prompt is the source of truth).
-        parent_str = str(parent_id) if parent_id is not None else "parent"
-        (workdir / "CLAUDE.md").write_text(
-            f"# {agent_id} — Argus V3 worker (sonnet)\n\n"
-            f"You are a bounded one-shot implementation worker for the Artemis V3 build.\n"
-            f"Parent: **{parent_str}**. Your full task lives in your spawn prompt "
-            f"(/tmp/{agent_id}-initial-prompt.txt) — read it and follow it exactly.\n"
-            f"Do NOT assume any TL/PM/CEO identity. This CLAUDE.md is intentionally minimal;\n"
-            f"the spawn prompt is your only source of truth. Comms = send-keys (L0).\n",
+        # Brick-wall CLAUDE.md (CEO directive 2026-05-28 — H6 near-miss). MUST be in
+        # place BEFORE the CC session launches, else it inherits ancestor CLAUDE.md
+        # (CEO instructions) and may claim live CEO Aletheia → safety incident.
+        claude_md_path = workdir / "CLAUDE.md"
+        claude_md_path.write_text(
+            _BRICK_WALL_CLAUDE_MD_TEMPLATE.format(workdir=workdir, agent_id=agent_id),
             encoding="utf-8",
         )
+
+        # MANDATORY pre-spawn VERIFY: fail loud if brick-wall missing/malformed
+        # (template §"How to verify before spawn"). Defense-in-depth — catches future
+        # refactors that might skip or weaken the brick-wall write.
+        _verify_brick_wall_or_raise(claude_md_path, agent_id)
 
         # Launch the worker pane.
         # DEPENDENCY NOTE: verify_launch (argus.exec.session_safety) does NOT send the
@@ -408,7 +462,14 @@ class _LiveSpawnSetup:
                 str(agent_id),
                 "-c",
                 str(workdir),
-                f"claude --model sonnet --session-id {session_id}",
+                # AGREED Phase-2 A1 (PM-Hermes H6=PASS on CC 2.1.153): the channel-wake
+                # patch loads via --dangerously-load-development-channels server:hermes.
+                # Without it the CHANNEL session won't receive server wake-push.
+                (
+                    "claude --model sonnet "
+                    "--dangerously-load-development-channels server:hermes "
+                    f"--session-id {session_id}"
+                ),
             ],
             check=True,
         )
@@ -429,9 +490,13 @@ _spawn_setup_override: SpawnSetup | None = None
 def get_spawn_setup() -> SpawnSetup:
     """Return the spawn-setup (issue_launch) seam.
 
-    Production: _LiveSpawnSetup (tmux new-window + workdir + .mcp.json + correlation token).
-    Fallback: _LoudSpawnSetup if _LiveSpawnSetup is unavailable (should not happen in practice).
-    Tests: inject via _spawn_setup_override.
+    Production: _LiveSpawnSetup — writes workdir + .claude/{settings.json,settings.local.json}
+        + .mcp.json (0o600, channel-conn ?ht=T) + brick-wall CLAUDE.md (CEO 2026-05-28),
+        runs the mandatory pre-spawn brick-wall verify (fail-loud), then tmux new-window
+        with `claude --model sonnet --dangerously-load-development-channels server:hermes
+        --session-id <id>`. Returns LaunchSpec with the single-token T as correlation_token.
+    Fallback: _LoudSpawnSetup (raises RejectError on issue_launch). Not expected in practice.
+    Tests: inject via _spawn_setup_override (FakeSpawnSetup, etc.).
     """
     if _spawn_setup_override is not None:
         return _spawn_setup_override

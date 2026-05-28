@@ -9,6 +9,7 @@ and fails when the code under test is reverted to stub/wrong behavior.
 from __future__ import annotations
 
 import json
+import stat
 import urllib.parse
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -266,6 +267,11 @@ async def test_live_spawn_setup_single_token_invariant(
     mcp_json_path = tmp_path / agent_id / ".mcp.json"
     assert mcp_json_path.exists(), ".mcp.json was not written"
 
+    # LOW-2 (TL-verify obs#1): .mcp.json is per-session credential; owner-only read.
+    # Revert-prove: removing the os.chmod(..., 0o600) in production fails this assertion.
+    mode = stat.S_IMODE(mcp_json_path.stat().st_mode)
+    assert mode == 0o600, f".mcp.json mode must be 0o600 (per-session credential); got {oct(mode)}"
+
     mcp_cfg = json.loads(mcp_json_path.read_text())
     url_with_ht = mcp_cfg["mcpServers"]["hermes"]["url"]
 
@@ -306,3 +312,126 @@ async def test_live_spawn_setup_writes_pre_trust_settings(
 
     settings = json.loads(settings_path.read_text())
     assert settings == {"permissions": {"defaultMode": "bypassPermissions"}}
+
+
+# ---------------------------------------------------------------------------
+# Test 9: issue_launch invokes claude with the channel-wake flag (AGREED Phase-2 A1)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_live_spawn_setup_includes_channels_flag(tmp_path: Path) -> None:
+    """issue_launch invokes claude with --dangerously-load-development-channels server:hermes.
+
+    Phase-2 e2e A1 (PM-Hermes H6=PASS on CC 2.1.153): the channel-wake patch
+    loads via this flag. Without it the bound CHANNEL session won't receive
+    server-side wake pushes → Phase-2 test 3 (6-msg no-multi-fire gate) fails.
+
+    Revert-prove: removing the flag from the production claude command in
+    _LiveSpawnSetup breaks this assertion.
+    """
+    mock_run = MagicMock()
+    with (
+        patch("plugins.hermes.tool_shim._SPAWN_REPO_ROOT", tmp_path),
+        patch("subprocess.run", mock_run),
+    ):
+        await _LiveSpawnSetup().issue_launch("test-channels-agent", "worker", None)
+
+    # _LiveSpawnSetup makes one subprocess.run call: the tmux new-window invocation
+    # whose last positional arg is the inline claude command.
+    assert mock_run.call_count == 1, f"expected 1 subprocess.run call, got {mock_run.call_count}"
+    tmux_args = mock_run.call_args.args[0]
+    assert tmux_args[0] == "tmux" and "new-window" in tmux_args, (
+        f"unexpected subprocess args (expected tmux new-window): {tmux_args!r}"
+    )
+    claude_cmd = tmux_args[-1]
+    assert "--dangerously-load-development-channels server:hermes" in claude_cmd, (
+        f"channel-wake flag missing in claude command: {claude_cmd!r}"
+    )
+
+
+# ---------------------------------------------------------------------------
+# Test 10: issue_launch writes brick-wall CLAUDE.md (CEO 2026-05-28 safety directive)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_live_spawn_setup_writes_brick_wall_claude_md(tmp_path: Path) -> None:
+    """issue_launch writes brick-wall CLAUDE.md with the BRICK-WALL marker + 6 constraints.
+
+    CEO directive 2026-05-28 (H6 near-miss): without the brick-wall, a spawned CC
+    session inherits ancestor CLAUDE.md (CEO instructions), starts CEO-bootstrap,
+    and may claim live CEO Aletheia (safety incident).
+
+    Revert-prove: reverting the brick-wall write back to the minimal CLAUDE.md
+    breaks the BRICK-WALL marker assertion AND the constraint-count assertion.
+    """
+    agent_id = "test-brick-wall-agent"
+    with (
+        patch("plugins.hermes.tool_shim._SPAWN_REPO_ROOT", tmp_path),
+        patch("subprocess.run", MagicMock()),
+    ):
+        await _LiveSpawnSetup().issue_launch(agent_id, "worker", None)
+
+    claude_md = tmp_path / agent_id / "CLAUDE.md"
+    assert claude_md.exists(), "CLAUDE.md was not written"
+
+    content = claude_md.read_text()
+    # The "BRICK-WALL" marker the verify-grep checks for (template §How to verify).
+    assert "BRICK-WALL" in content, "CLAUDE.md missing 'BRICK-WALL' marker"
+    # All 6 hard-constraints present (template §HARD CONSTRAINTS).
+    for n in (1, 2, 3, 4, 5, 6):
+        assert f"\n{n}. **DO NOT" in content, f"hard-constraint #{n} missing from brick-wall"
+    # The "DO NOT use any `mcp__aletheia__*` tool" constraint specifically — the
+    # primary safety constraint per template §contamination failure mode.
+    assert "mcp__aletheia__" in content and "claim" in content, (
+        "brick-wall missing the aletheia-claim safety constraint (template §3)"
+    )
+    # Workdir substitution landed (template's {workdir} placeholder resolved).
+    assert str(tmp_path / agent_id) in content, (
+        "brick-wall did not substitute the actual workdir path"
+    )
+
+
+# ---------------------------------------------------------------------------
+# Test 11: pre-spawn VERIFY fails LOUD when brick-wall is missing/malformed
+# ---------------------------------------------------------------------------
+
+
+def test_verify_brick_wall_raises_when_missing(tmp_path: Path) -> None:
+    """_verify_brick_wall_or_raise raises RejectError when the CLAUDE.md file is absent.
+
+    Defense-in-depth gate per template §How to verify before spawn. If a future refactor
+    skips the brick-wall write, this verify catches it BEFORE subprocess.run for tmux.
+
+    Revert-prove: removing the is_file() check or the raise from the helper makes this
+    test fail (no RejectError, pytest.raises errors).
+    """
+    from plugins.hermes.tool_shim import _verify_brick_wall_or_raise
+
+    missing_path = tmp_path / "does-not-exist" / "CLAUDE.md"
+    with pytest.raises(RejectError) as exc_info:
+        _verify_brick_wall_or_raise(missing_path, "test-agent")
+    assert exc_info.value.reason == "brick_wall_claude_md_missing", (
+        f"expected reason='brick_wall_claude_md_missing', got {exc_info.value.reason!r}"
+    )
+
+
+def test_verify_brick_wall_raises_when_marker_missing(tmp_path: Path) -> None:
+    """_verify_brick_wall_or_raise raises RejectError when CLAUDE.md lacks 'BRICK-WALL' marker.
+
+    Catches a CLAUDE.md that exists but isn't the brick-wall (e.g., a minimal
+    placeholder, or contamination by an unrelated file).
+
+    Revert-prove: removing the marker check from the helper makes this test fail
+    (no RejectError raised on a non-brick-wall CLAUDE.md).
+    """
+    from plugins.hermes.tool_shim import _verify_brick_wall_or_raise
+
+    bogus_path = tmp_path / "CLAUDE.md"
+    bogus_path.write_text("# Some random CLAUDE.md content without the marker\n")
+    with pytest.raises(RejectError) as exc_info:
+        _verify_brick_wall_or_raise(bogus_path, "test-agent")
+    assert exc_info.value.reason == "brick_wall_claude_md_malformed", (
+        f"expected reason='brick_wall_claude_md_malformed', got {exc_info.value.reason!r}"
+    )
