@@ -18,6 +18,11 @@ Tests:
   T14 argus_exemptions present in output (with migration applied)
   T15 team_membership no-crews graceful — mode null, empty rows
 
+  T_C1_ownership_PASS     artemis_crew_status: caller leads crew → Mode-1B returned
+  T_C1_ownership_FAIL     artemis_crew_status: caller does NOT lead crew → RejectError
+  T_C1_nonexistent_crew   artemis_crew_status: crew_name absent → RejectError
+  T_C1_revert_prove       LC-T32: 3-step revert-prove for rules.py entry
+
 Run: .venv/bin/python argus/daemon/phase7_resources_test.py
 """
 from __future__ import annotations
@@ -33,6 +38,7 @@ sys.path.insert(0, str(Path(__file__).parent.parent.parent))
 
 from argus.daemon.mcp_resources_phase7 import (
     _build_visible_set,
+    artemis_crew_status,
     read_session_state_argus,
     read_team_membership_argus,
 )
@@ -642,6 +648,130 @@ def test_t15b_crews_db_absent() -> None:
 
 
 # ---------------------------------------------------------------------------
+# artemis_crew_status tests (FIX-1 + LC-T32 revert-prove)
+# ---------------------------------------------------------------------------
+
+def test_tc1_ownership_pass() -> None:
+    """T_C1_ownership_PASS: caller leads the crew → Mode-1B returned."""
+    with tempfile.TemporaryDirectory() as tmp:
+        db_path = _make_crews_db(
+            tmp,
+            crews=[{"crew_id": "c1", "name": "Alpha", "parent_id": "tl-lead"}],
+            crewmates=[
+                {"crewmate_id": "cm-1", "crew_id": "c1", "name": "Alice"},
+                {"crewmate_id": "cm-2", "crew_id": "c1", "name": "Bob"},
+            ],
+        )
+        result = artemis_crew_status("Alpha", "tl-lead", workforce_db_path=db_path)
+        _check("T_C1_PASS: mode is 1B", result.get("mode") == "1B", f"got {result.get('mode')}")
+        rows = result.get("rows", [])
+        _check("T_C1_PASS: two member rows", len(rows) == 2, f"got {len(rows)}")
+        for r in rows:
+            _check("T_C1_PASS: row has agent_id", "agent_id" in r)
+            _check("T_C1_PASS: row has name", "name" in r)
+            _check("T_C1_PASS: row has status", "status" in r)
+
+
+def test_tc1_ownership_fail() -> None:
+    """T_C1_ownership_FAIL: caller does NOT lead crew → RejectError(reason='crew_not_owned')."""
+    from argus.errors import RejectError  # noqa: PLC0415
+    with tempfile.TemporaryDirectory() as tmp:
+        db_path = _make_crews_db(
+            tmp,
+            crews=[{"crew_id": "c1", "name": "Alpha", "parent_id": "tl-lead"}],
+            crewmates=[{"crewmate_id": "cm-1", "crew_id": "c1", "name": "Alice"}],
+        )
+        raised = False
+        reason_ok = False
+        try:
+            artemis_crew_status("Alpha", "pm-other", workforce_db_path=db_path)
+        except RejectError as exc:
+            raised = True
+            reason_ok = exc.reason == "crew_not_owned"
+        _check("T_C1_FAIL: raises RejectError", raised)
+        _check("T_C1_FAIL: reason=crew_not_owned", reason_ok)
+
+
+def test_tc1_nonexistent_crew() -> None:
+    """T_C1_nonexistent_crew: crew_name absent → RejectError(reason='crew_not_owned')."""
+    from argus.errors import RejectError  # noqa: PLC0415
+    with tempfile.TemporaryDirectory() as tmp:
+        db_path = _make_crews_db(
+            tmp,
+            crews=[{"crew_id": "c1", "name": "Alpha", "parent_id": "tl-lead"}],
+            crewmates=[],
+        )
+        raised = False
+        reason_ok = False
+        try:
+            artemis_crew_status("Nonexistent", "tl-lead", workforce_db_path=db_path)
+        except RejectError as exc:
+            raised = True
+            reason_ok = exc.reason == "crew_not_owned"
+        _check("T_C1_nonexistent: raises RejectError", raised)
+        _check("T_C1_nonexistent: reason=crew_not_owned", reason_ok)
+
+
+def test_tc1_revert_prove() -> None:
+    """T_C1_revert_prove: LC-T32 3-step mini-revert-prove for rules.py entry.
+
+    Step 1: artemis_crew_status entry in OP_RULE_REGISTRY → evaluate() → allowed=True.
+    Step 2: entry popped (temporarily) → evaluate() → allowed=False (UNKNOWN_OP).
+    Step 3: entry restored → evaluate() → allowed=True.
+
+    Proves the rules.py entry is required (not redundant). Uses evaluate() direct
+    path (same predicate logic as RouterGate.check()).
+    """
+    from argus._interfaces import CallerContext  # noqa: PLC0415
+    from argus.permissions.rules import OP_RULE_REGISTRY, ResolvedRequest, evaluate  # noqa: PLC0415
+
+    caller_ctx: CallerContext = {
+        "caller_session_id": "sess-lead",
+        "caller_role": "tl",
+        "target_plugin_id": "",
+        "issued_at": 0.0,
+        "hmac_signature": "",
+    }
+    req = ResolvedRequest(
+        caller_context=caller_ctx,
+        target_agent_id="sess-lead",
+        relationship="self",
+        is_primary=False,
+        is_direct_parent=False,
+        break_glass_token_present=False,
+        op_name="artemis_crew_status",
+    )
+
+    # Step 1: entry in place → PASS
+    result1 = evaluate(req)
+    _check(
+        "T_C1_revert_prove step 1: entry in → allowed=True",
+        result1.allowed,
+        f"allowed={result1.allowed}",
+    )
+
+    # Step 2: pop entry → FAIL (UNKNOWN_OP; allowed=False)
+    saved = OP_RULE_REGISTRY.pop("artemis_crew_status")
+    try:
+        result2 = evaluate(req)
+        _check(
+            "T_C1_revert_prove step 2: entry removed → allowed=False",
+            not result2.allowed,
+            f"allowed={result2.allowed}",
+        )
+    finally:
+        OP_RULE_REGISTRY["artemis_crew_status"] = saved
+
+    # Step 3: entry restored → PASS
+    result3 = evaluate(req)
+    _check(
+        "T_C1_revert_prove step 3: entry restored → allowed=True",
+        result3.allowed,
+        f"allowed={result3.allowed}",
+    )
+
+
+# ---------------------------------------------------------------------------
 # Main
 # ---------------------------------------------------------------------------
 
@@ -671,6 +801,12 @@ def main() -> int:
     test_t11_mode_2()
     test_t15_no_crew_membership()
     test_t15b_crews_db_absent()
+
+    print("\n=== artemis_crew_status tests (FIX-1 + LC-T32 revert-prove) ===")
+    test_tc1_ownership_pass()
+    test_tc1_ownership_fail()
+    test_tc1_nonexistent_crew()
+    test_tc1_revert_prove()
 
     print(f"\nResults: {_PASS} PASS, {_FAIL} FAIL")
     return 0 if _FAIL == 0 else 1

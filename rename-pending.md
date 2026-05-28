@@ -62,3 +62,23 @@ what already exists in the codebase. New files added:
   primary-aux comms scoping gate; package under `argus.*`; rename in Phase 10.
 - `argus/plugin/hermes_name_resolver_t1s2_test.py` — sessions fixture updated with `role`
   column (0016 addition); rename in Phase 10.
+
+## Phase 7 (phase7-resources-w1, 2026-05-28)
+
+**Decision:** BORN-CORRECT ADD (not a rename).
+
+**Investigation:**
+- `argus_exemptions` column: neither `sentinel_exemptions` nor `argus_exemptions` existed in
+  any migration, column, or code before Phase 7. V1-era planning referenced `sentinel_exemptions`
+  but the column was never shipped.
+
+**Action taken:** Created migration `0018_argus_exemptions.sql` adding
+`claimed_sessions.argus_exemptions TEXT` (JSON array of exempt Sentinel role names).
+
+**Migration file:** `argus/db/migrations/0018_argus_exemptions.sql`
+**New files:**
+- `argus/daemon/mcp_resources_phase7.py` — Phase 7 resources + `artemis_crew_status` tool;
+  package under `argus.*`; rename in Phase 10.
+- `argus/daemon/phase7_resources_test.py` — test file; package under `argus.*`; rename Phase 10.
+**Owner:** phase7-resources-w1 (546afc1) / phase7-fixback-w1 (this fixback)
+**Date:** 2026-05-28

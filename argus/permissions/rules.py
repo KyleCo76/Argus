@@ -328,6 +328,11 @@ OP_RULE_REGISTRY: Final[
     # PM/TL/sub-TL spawn ops: denied if caller is primary-aux (depth bounded).
     "spawn_pm_session": (primary_aux_depth_rule, "PRIMARY_AUX_DEPTH_DENIED", "admin"),
     "spawn_tl_session": (primary_aux_depth_rule, "PRIMARY_AUX_DEPTH_DENIED", "admin"),
+    # ── Phase 7: crew status observation tool ─────────────────────────────
+    # Gate allows ancestor/self/primary; ownership enforced inline via SQL
+    # (SELECT crews WHERE name=? AND parent_id=caller). Self-relationship
+    # resolves because RouterGate v1 defaults target_agent_id=caller_session_id.
+    "artemis_crew_status": (action_rule, "ACTION_REQUIRES_ANCESTOR_OR_PRIMARY", "action"),
 }
 """Sealed op-type → (predicate, sub_code, rule_class) dispatch (28 ops).
 

@@ -402,6 +402,26 @@ async def create_mcp_server(
                 ),
                 inputSchema={"type": "object", "properties": {}},
             ),
+            # Phase 7 — crew status tool (caller must be crew lead; ownership via SQL)
+            mcp_types.Tool(
+                name="artemis_crew_status",
+                description=(
+                    "Return Mode-1B crew status for the named crew. "
+                    "Caller must be the crew lead (parent_id == caller). "
+                    "Returns: {mode: '1B', rows: [{agent_id, name, status}]}. "
+                    "Use team_membership_argus for a read-only multi-crew view."
+                ),
+                inputSchema={
+                    "type": "object",
+                    "properties": {
+                        "crew_name": {
+                            "type": "string",
+                            "description": "Name of the crew to query (must be owned by caller)",
+                        },
+                    },
+                    "required": ["crew_name"],
+                },
+            ),
             # Phase 1 — born-correct artemis_ name
             mcp_types.Tool(
                 name="artemis_config_reload",
@@ -657,6 +677,38 @@ async def create_mcp_server(
             from argus.sentinel._tools import foundation_baseline_list  # noqa: PLC0415
             _fdb = await get_db()
             return await foundation_baseline_list(_fdb)
+
+        # Phase 7 — artemis_crew_status: gate check + ownership-SQL in tool body
+        if name == "artemis_crew_status":
+            from argus.daemon import server as _server_mod  # noqa: PLC0415
+            from argus.daemon.mcp_resources_phase7 import (  # noqa: PLC0415
+                artemis_crew_status as _crew_status,
+            )
+            from argus.permissions.denial import (  # noqa: PLC0415
+                PermissionDenied,
+                format_denial_error,
+            )
+            _gate = _server_mod.get_router_gate()
+            _ctx7 = _caller_context_var.get()
+            _caller_a_id = _ctx7.agent_id if _ctx7 is not None else _caller_agent_id_var.get()
+            _p7c_ctx: CallerContext = {
+                "caller_session_id": (_ctx7.session_id if _ctx7 is not None else "<unknown>"),
+                "caller_role": _resolve_caller_role(_caller_a_id),
+                "target_plugin_id": "",
+                "issued_at": time.time(),
+                "hmac_signature": "",
+            }
+            if not _gate.check(_p7c_ctx, "artemis_crew_status"):
+                _denial = PermissionDenied(
+                    sub_code="ACTION_REQUIRES_ANCESTOR_OR_PRIMARY",
+                    message="artemis_crew_status: action permission denied",
+                    caller_session_id=_p7c_ctx["caller_session_id"],
+                    target_agent_id="",
+                    op_name="artemis_crew_status",
+                    rule_class="action",
+                )
+                return format_denial_error(_denial)
+            return _crew_status(str(args["crew_name"]), _caller_a_id)
 
         raise ValueError(f"Unknown tool: {name}")
 

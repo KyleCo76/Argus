@@ -1,7 +1,8 @@
 """Phase 7 MCP resources: session_state_argus + team_membership_argus.
 
 Read-only observation surfaces. Pull-based: serve current SQLite state per read.
-No rules.py touch — reuses mcp_resource_sessions_read op_name from Phase E.
+No rules.py touch for resources — reuses mcp_resource_sessions_read op_name from Phase E.
+artemis_crew_status tool uses its own rules.py entry (action_rule).
 
 Graceful degrades:
   - ctx_usage_percent: NULL (Phase 5 storage path not yet written by listeners)
@@ -17,6 +18,8 @@ import logging
 import sqlite3
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
+
+from argus.errors import RejectError
 
 if TYPE_CHECKING:
     from argus.db import Database
@@ -79,7 +82,13 @@ def _agent_role(
 # ---------------------------------------------------------------------------
 
 def _get_descendants(agent_id: str, children_map: dict[str, list[str]]) -> set[str]:
-    """Return all descendant agent_ids via BFS."""
+    """Return all descendant agent_ids via BFS.
+
+    # NOTE: V4 task #21 will unify this BFS with Phase 2's HierarchyResolver
+    # (argus/daemon/hierarchy_resolver.py:18) + ancestor_walk.resolve_relationship
+    # (argus/permissions/ancestor_walk.py:147). Phase 7 BFS is tested + correct;
+    # inlined here per gate-3 accept (refactor adds risk for zero runtime gain).
+    """
     result: set[str] = set()
     queue = list(children_map.get(agent_id, []))
     while queue:
@@ -132,21 +141,13 @@ def _build_visible_set(
 
     if caller_role == "tl":
         caller_parent = parent_map.get(caller_id)
-        parent_role = session_roles.get(caller_parent) if caller_parent else None
         visible = {caller_id}
         visible |= _get_descendants(caller_id, children_map)
         if caller_parent:
             visible.add(caller_parent)
-        if parent_role == "tl":
-            # sub-TL: parent TL + peer sub-TLs (same parent TL)
-            for aid in all_agent_ids:
-                if parent_map.get(aid) == caller_parent and session_roles.get(aid) == "tl":
-                    visible.add(aid)
-        else:
-            # top-level TL: parent PM + peer TLs (same parent PM)
-            for aid in all_agent_ids:
-                if parent_map.get(aid) == caller_parent and session_roles.get(aid) == "tl":
-                    visible.add(aid)
+        for aid in all_agent_ids:
+            if parent_map.get(aid) == caller_parent and session_roles.get(aid) == "tl":
+                visible.add(aid)
         return visible
 
     if caller_role in ("worker", "errand"):
@@ -232,7 +233,8 @@ async def read_session_state_argus(
     crews_db: sqlite3.Connection | None = None
     try:
         if _errand_path.exists():
-            errand_db = sqlite3.connect(str(_errand_path))
+            uri = f"file:{_errand_path}?mode=ro"
+            errand_db = sqlite3.connect(uri, uri=True)
     except Exception:
         pass
     try:
@@ -468,3 +470,49 @@ def _mode_2(
         rows.append({"agent_id": mate_id, "name": mate_name, "role_in_crew": role_in_crew})
 
     return {"mode": "2", "rows": rows}
+
+
+# ---------------------------------------------------------------------------
+# artemis_crew_status (Phase 7 tool — Mode-1B for owned crew)
+# ---------------------------------------------------------------------------
+
+def artemis_crew_status(
+    crew_name: str,
+    caller_agent_id: str,
+    *,
+    workforce_db_path: Path | None = None,
+) -> dict[str, Any]:
+    """Return Mode-1B crew status for the named crew.
+
+    Caller must own the crew (parent_id == caller_agent_id AND status='active').
+    Raises RejectError(reason='crew_not_owned') if not owned or crew absent.
+    """
+    _path = workforce_db_path if workforce_db_path is not None else _DEFAULT_WORKFORCE_DB_PATH
+    conn = _open_workforce_db(_path)
+    if conn is None:
+        raise RejectError(
+            reason="crew_not_owned",
+            human_message=f"Crew {crew_name!r} is not owned by caller",
+            correction_hint=(
+                "Only the crew lead may call artemis_crew_status; "
+                "use team_membership_argus for visible-set view."
+            ),
+        )
+    try:
+        row = conn.execute(
+            "SELECT crew_id FROM crews"
+            " WHERE name = ? AND parent_id = ? AND status = 'active'",
+            (crew_name, caller_agent_id),
+        ).fetchone()
+        if row is None:
+            raise RejectError(
+                reason="crew_not_owned",
+                human_message=f"Crew {crew_name!r} is not owned by caller",
+                correction_hint=(
+                    "Only the crew lead may call artemis_crew_status; "
+                    "use team_membership_argus for visible-set view."
+                ),
+            )
+        return _mode_1b(conn, row[0])
+    finally:
+        conn.close()
