@@ -1,6 +1,8 @@
-# Plugin ↔ Hermes-Server Integration Contract — **AGREED v1.0**
+# Plugin ↔ Hermes-Server Integration Contract — **AGREED v1.1**
 
 **Date:** 2026-05-27 · **Parties:** tl-hermes-plugin (plugin/Track P) ↔ pm-hermes (Hermes server/Track H), umbrella pm-artemis. **Status:** **AGREED — 1-round convergence (LC-T9).** Both sides independently reached the same resolutions on all 7 §9 questions + the reciprocal launch-verify pin.
+
+> **CHANGE LOG — v1.1 (2026-05-27, #19 CEO-blessed "(a) ratify-inline"):** real contract change to the authority-gating + event-emit model — see the NEW **§2.1**. In short: authority/reachability gating is the sealed **synchronous `RouterGate` inline gate** (fail-CLOSED, returns a verdict), **NOT** an event transformer; `hermes.*` lifecycle events are **flat observability emits** (not hold-eligible two-phase / interposition points). Transformer-based gating is deferred to V4/V5. (Supersedes any earlier "reachability/authority Transformer (P2 CP-2)" framing carried from the DRAFT / event-table §2.3.)
 
 **Provenance:** plugin DRAFT v0.1 (`2026-05-27-tl-hermes-plugin-server-contract-DRAFT.md`, commit `cdb3807`) → server RESPONSE (`/home/claude/Projects/claude-projects/hermes/comms/2026-05-27-pm-hermes-server-contract-response.md`) → plugin §9 convergence proposal (`2026-05-27-tl-hermes-plugin-to-pm-hermes-section9-convergence.md`, `24a2aa5`) → server ACCEPT (`/home/claude/Projects/claude-projects/hermes/comms/2026-05-27-pm-hermes-to-tl-hermes-plugin-section9-convergence-ACCEPT.md`). This file is the folded, authoritative artifact P-W worker briefs cite.
 
@@ -55,7 +57,7 @@ ONE row per message holding BOTH axes (`send_state` pending|ack|failed; `read_st
 
 | Tool | Crosses to Hermes? | Routes to |
 |---|---|---|
-| `send_message` | **YES** → `hermes_message` | `resolve_address` (Phase 2) `#name→agent_id` → attribute sender → `hermes_message`. **Drops V2 `message_type`/`urgency`** (pure binary reachability). |
+| `send_message` | **YES** → `hermes_message` | `resolve_address` (Phase 2) `#name→agent_id` → attribute sender → `hermes_message`. **Drops V2 `message_type`/`urgency`** (pure binary reachability). Authority/reachability decided by the **RouterGate inline gate (§2.1)**, not a transformer. |
 | `read_message` | **YES** → `hermes_read` | direct (bare). |
 | `spawn` | **PARTIAL** → `hermes_register` (post launch-verify) | core spawn primitive (§5) → register verified session. |
 | `kill_agent` | **NO** | **Phase 6 `process_tree_sigkill`** (PA-1; no orphan PID) + deregister. |
@@ -65,6 +67,12 @@ ONE row per message holding BOTH axes (`send_state` pending|ack|failed; `read_st
 | `audit_query` | **NO** | plugin/core audit DB (`_write_audit_row` chain). |
 | `budget_report`/`budget_set` | **NO** | Phase 5 budget (Argus-core). |
 | `register_name`/`deregister_name` | **NO** | friendly-name resolver (Hermes is pure-UUID, no name table). |
+
+### 2.1 Authority/reachability gating + `hermes.*` emit model (#19 amendment — CEO-blessed "(a) ratify-inline")
+- **Gating mechanism = the sealed SYNCHRONOUS `RouterGate` inline gate** (composing `OP_RULE_REGISTRY`), which every MCP request / hook / forwarded call crosses and which returns a **fail-CLOSED verdict** to the caller. Authority/reachability for `send_message` (including `effective_sender` cross-attribution) is decided here. **NOT an event transformer:** a transformer on the frozen `broadcast()` cannot return a verdict to DENY → non-enforcing → fail-OPEN for a gate; the synchronous RouterGate is the enforcing central interposition point.
+- **`hermes.*` lifecycle events** (`hermes.message.{requested,succeeded,failed,rejected}`, `hermes.message.read`, `hermes.spawn.*`, `hermes.kill.*`) are **flat observability emits** — fire-and-forget for listeners/firehose, **NOT** hold-eligible two-phase interposition points. The plugin emits them via the emit seam; they do not gate. (The dormant two-phase `hermes.*` BASE registry entries are removed/loud-marked by TL-Argus, core item-2.)
+- **Deferred V4/V5:** transformer-based gating (and the `broadcast()`-returns-verdict / sole-executor enforcement extension) is built once-for-all-gates later (alongside `artemis_bash`'s safety gate, currently a fail-OPEN stub).
+- **§2.6 relationship (item 3, plugin-wiring — PENDING TL-Argus's interface):** `send_message`'s `effective_sender` authority uses the RouterGate's **real §2.6 relationship computation**, replacing the hardcoded `relationship='unrelated'` at `tool_shim.py:465`. The plugin consumes TL-Argus's RouterGate relationship interface at that site (cross-TL integration contract); the gate logic stays in the RouterGate (core), not the plugin. Wired when TL-Argus posts the interface.
 
 ---
 
