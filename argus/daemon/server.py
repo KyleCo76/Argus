@@ -116,6 +116,7 @@ async def _async_main() -> None:
         _budget_monitor_task = None
         _sentinel_task = None
         _bash_prune_task = None
+        _send_keys_prune_task = None  # LC-T19: distinct from _bash_prune_task
         # NOTE: disambiguated from _drift_detector (Phase B HOOKS) at line 189.
         _function_surface_drift_detector = None
 
@@ -446,6 +447,25 @@ async def _async_main() -> None:
         _bash_prune_task = asyncio.create_task(_bash_prune_loop(), name="bash-handoff-prune-daily")
         _log.info("W6b bash prune_handoffs daily task scheduled")
 
+        # === Phase 8 Track-C: send_keys handoff prune housekeeping ===
+        # LC-T19: import alias _sk_prune_handoffs avoids shadowing 'prune_handoffs' above.
+        from argus.send_keys.handoff import prune_handoffs as _sk_prune_handoffs  # noqa: PLC0415
+
+        async def _send_keys_prune_loop() -> None:
+            while True:
+                await asyncio.sleep(86400)  # daily
+                try:
+                    await _sk_prune_handoffs()
+                except asyncio.CancelledError:
+                    raise
+                except Exception:
+                    _log.exception("send_keys prune_handoffs failed; will retry next day")
+
+        _send_keys_prune_task = asyncio.create_task(
+            _send_keys_prune_loop(), name="send-keys-handoff-prune-daily"
+        )
+        _log.info("Phase 8 Track-C send_keys prune_handoffs daily task scheduled")
+
         # === Phase 4: Sentinel background task (~15s cycle, 4 native roles) ===
         from argus.config import get as _cfg_get  # noqa: PLC0415
         from argus.daemon.mcp_server import (
@@ -590,6 +610,13 @@ async def _async_main() -> None:
                 _bash_prune_task.cancel()
                 try:
                     await _bash_prune_task
+                except asyncio.CancelledError:
+                    pass
+            # Phase 8 Track-C send_keys prune task teardown.
+            if _send_keys_prune_task is not None and not _send_keys_prune_task.done():
+                _send_keys_prune_task.cancel()
+                try:
+                    await _send_keys_prune_task
                 except asyncio.CancelledError:
                     pass
             # Phase 5 budget monitor teardown.
