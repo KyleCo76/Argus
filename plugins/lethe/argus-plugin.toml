@@ -1,0 +1,28 @@
+[plugin]
+name        = "lethe"
+version     = "0.1.0"
+entrypoint  = ["python", "-m", "plugins.lethe.plugin"]
+description = "Argus ctx-monitor plugin — context-threshold alerts (V3 Phase 9, alert-only)"
+
+[permissions]
+required_relationship = ["ancestor_of_target", "primary"]
+
+[lifecycle]
+priority = 50
+spawning_timeout_seconds = 15
+
+[lifecycle.dependencies]
+required = ["hermes"]
+optional = []
+
+[[capabilities]]
+type = "tools"
+[capabilities.details]
+tools = ["artemis_lethe_disable"]
+
+[[capabilities]]
+type = "events"
+subscriptions = [
+    {topic = "argus.session.ctx_changed", mode = "listener"},
+    {topic = "artemis.config.reloaded",   mode = "listener"},
+]

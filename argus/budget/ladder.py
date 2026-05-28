@@ -166,7 +166,7 @@ class BudgetLadder:
             await self._midnight_roll(now_date)
         self._last_roll_date = now_date
 
-        # Emit argus.session.ctx_changed (LOAD-BEARING — Lethe/P9 listens).
+        # Emit argus.session.ctx_changed (LOAD-BEARING — ctx-monitor plugin listens).
         ctx_payload: dict[str, Any] = {
             "five_hour_pct": five_hour_pct,
             "seven_day_pct": seven_day_pct,
