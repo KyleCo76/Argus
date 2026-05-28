@@ -704,6 +704,37 @@ async def create_mcp_server(
                 )
         return static_templates
 
+    # Phase 7: static (non-templated) resources — session_state_argus + team_membership_argus.
+    # Listed via list_resources(); gated with reused mcp_resource_sessions_read op_name.
+    @mcp.list_resources()
+    async def _list_resources() -> list[mcp_types.Resource]:
+        return [
+            mcp_types.Resource(
+                uri=AnyUrl("mcp://argus/session_state_argus"),  # type: ignore[arg-type]
+                name="Session state (Argus)",
+                description=(
+                    "Role-scoped snapshot: one row per visible session. "
+                    "Columns: agent_id, name, role, status, last_active_at, "
+                    "ctx_usage_percent, parent_agent_id, spawned_at, "
+                    "argus_exemptions, is_primary. "
+                    "Visibility cascades by caller role per Phase 7 spec. "
+                    "Gated by mcp_resource_sessions_read."
+                ),
+                mimeType="application/json",
+            ),
+            mcp_types.Resource(
+                uri=AnyUrl("mcp://argus/team_membership_argus"),  # type: ignore[arg-type]
+                name="Team membership (Argus)",
+                description=(
+                    "Crew membership snapshot. Mode 1A (≥2 crews led): nested members. "
+                    "Mode 1B (1 crew led): flat crewmate list. "
+                    "Mode 2 (caller is crewmate): own crew with lead/member roles. "
+                    "Gated by mcp_resource_sessions_read."
+                ),
+                mimeType="application/json",
+            ),
+        ]
+
     @mcp.read_resource()
     async def _read_resource(uri: AnyUrl) -> Iterable[ReadResourceContents]:
         uri_str = str(uri)
@@ -774,6 +805,65 @@ async def create_mcp_server(
             return [
                 ReadResourceContents(
                     content=json.dumps(_state),
+                    mime_type="application/json",
+                )
+            ]
+
+        # Phase 7: session_state_argus + team_membership_argus.
+        # Both reuse mcp_resource_sessions_read op_name (no rules.py touch).
+        # Lazy import to avoid circular dep (server.py imports mcp_server.py).
+        if uri_str in (
+            "mcp://argus/session_state_argus",
+            "mcp://argus/team_membership_argus",
+        ):
+            from argus.daemon import server as _server_mod  # noqa: PLC0415
+            from argus.daemon.mcp_resources_phase7 import (  # noqa: PLC0415
+                read_session_state_argus,
+                read_team_membership_argus,
+            )
+            from argus.permissions.denial import (  # noqa: PLC0415
+                PermissionDenied,
+                format_denial_error,
+            )
+            _gate = _server_mod.get_router_gate()
+            _ctx7 = _caller_context_var.get()
+            _caller_a_id = _ctx7.agent_id if _ctx7 is not None else _caller_agent_id_var.get()
+            _p7_caller_ctx: CallerContext = {
+                "caller_session_id": (_ctx7.session_id if _ctx7 is not None else "<unknown>"),
+                "caller_role": _resolve_caller_role(_caller_a_id),
+                "target_plugin_id": "",
+                "issued_at": time.time(),
+                "hmac_signature": "",
+            }
+            if not _gate.check(_p7_caller_ctx, "mcp_resource_sessions_read"):
+                _p7_denial = PermissionDenied(
+                    sub_code="READ_NOT_PERMITTED",
+                    message=f"{uri_str}: read permission denied",
+                    caller_session_id=_p7_caller_ctx["caller_session_id"],
+                    target_agent_id="",
+                    op_name="mcp_resource_sessions_read",
+                    rule_class="read",
+                )
+                return [
+                    ReadResourceContents(
+                        content=json.dumps(format_denial_error(_p7_denial)),
+                        mime_type="application/json",
+                    )
+                ]
+            _p7_db = await get_db()
+            if uri_str == "mcp://argus/session_state_argus":
+                _rows = await read_session_state_argus(_p7_db, _caller_a_id)
+                return [
+                    ReadResourceContents(
+                        content=json.dumps(_rows),
+                        mime_type="application/json",
+                    )
+                ]
+            # team_membership_argus — sync crews.db call
+            _membership = read_team_membership_argus(_caller_a_id)
+            return [
+                ReadResourceContents(
+                    content=json.dumps(_membership),
                     mime_type="application/json",
                 )
             ]
