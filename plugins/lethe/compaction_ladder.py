@@ -25,9 +25,9 @@ from argus.errors import RejectError
 _log = logging.getLogger(__name__)
 
 _DEFAULT_THRESHOLDS: list[int] = [50, 70, 80, 90, 95]
-_DEFAULT_CONFIG_DIR = pathlib.Path.home() / ".argus" / "plugins" / "lethe"
+DEFAULT_CONFIG_DIR = pathlib.Path.home() / ".argus" / "plugins" / "lethe"
 _LADDER_FILENAME = "compaction-ladder.yaml"
-_STATE_FILENAME = "state.json"
+STATE_FILENAME = "state.json"
 
 
 # ── Config model ──────────────────────────────────────────────────────────────
@@ -113,7 +113,7 @@ class ConfigLoader:
     last-known-good in _cache or defaults if no prior good config.
     """
 
-    def __init__(self, config_dir: pathlib.Path = _DEFAULT_CONFIG_DIR) -> None:
+    def __init__(self, config_dir: pathlib.Path = DEFAULT_CONFIG_DIR) -> None:
         self._config_dir = config_dir
         self._last_good_global: dict[str, Any] = {}
         self._cache: dict[str, LadderConfig] = {}

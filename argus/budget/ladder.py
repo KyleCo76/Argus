@@ -167,6 +167,8 @@ class BudgetLadder:
         self._last_roll_date = now_date
 
         # Emit argus.session.ctx_changed (LOAD-BEARING — ctx-monitor plugin listens).
+        # V3: emitter is "argus" (daemon-wide budget); no session_name in payload.
+        # Per-session ctx emit is V5.L scope (requires BudgetLadder per-session support).
         ctx_payload: dict[str, Any] = {
             "five_hour_pct": five_hour_pct,
             "seven_day_pct": seven_day_pct,

@@ -62,10 +62,14 @@ class _FakeEventBus:
     def __init__(self) -> None:
         self._listeners: dict[tuple[str, str], Any] = {}
         self._subs: set[tuple[str, str]] = set()
+        self._transformer_subs: set[tuple[str, str]] = set()
 
     def register_listener_callback(self, plugin_id: str, topic: str, cb: Any) -> None:
         self._subs.add((plugin_id, topic))
         self._listeners[(plugin_id, topic)] = cb
+
+    def register_transformer_callback(self, plugin_id: str, topic: str, cb: Any) -> None:
+        self._transformer_subs.add((plugin_id, topic))
 
     def unsubscribe(self, plugin_id: str, topic: str | None = None) -> None:
         to_remove = [k for k in self._subs if k[0] == plugin_id]
@@ -80,7 +84,7 @@ class _FakeEventBus:
         return (plugin_id, topic) in self._listeners
 
     def has_transformer(self, plugin_id: str, topic: str) -> bool:
-        return False  # Lethe never registers transformers — V5 fence
+        return (plugin_id, topic) in self._transformer_subs
 
 
 # ── Config parse tests ────────────────────────────────────────────────────────
@@ -442,6 +446,12 @@ def test_negative_l1019_no_auto_compact_no_tool_interception(tmp_path: pathlib.P
     """V5 fence: Lethe registers NO tool-call interception hook + NEVER triggers /compact.
 
     This test mutation-fails if V5.L scope is accidentally introduced.
+
+    LC-T32 revert-prove (FIX-3, non-vacuous): transformer-arm verified by temporarily
+    adding self._event_bus.register_transformer_callback(LETHE_PLUGIN_ID,
+    _EVENT_CTX_CHANGED, lambda: None) to LethePlugin.__init__; the arm-2 assertion
+    failed (has_transformer returned True for ("lethe", ctx_changed)); mutation
+    reverted.  Transformer-check arm has teeth.
     """
     import inspect
 
@@ -466,10 +476,13 @@ def test_negative_l1019_no_auto_compact_no_tool_interception(tmp_path: pathlib.P
                 f"V5 FENCE VIOLATION: compact-invocation pattern {pattern!r} in {fname}"
             )
 
-    # 2. Lethe does NOT register transformers (only listeners)
+    # 2. Lethe does NOT register transformers (only listeners).
+    # has_transformer inspects _transformer_subs (populated only by
+    # register_transformer_callback).  This arm FAILS if LethePlugin ever calls
+    # register_transformer_callback.  LC-T32 revert-prove: verified non-vacuous
+    # (see docstring).
     bus = _FakeEventBus()
     LethePlugin(event_bus=bus, config_dir=tmp_path)
-    # FakeEventBus.has_transformer always returns False — confirms no transformer hook
     assert not bus.has_transformer("lethe", _EVENT_CTX_CHANGED), (
         "V5 FENCE VIOLATION: Lethe registered a transformer for ctx_changed"
     )

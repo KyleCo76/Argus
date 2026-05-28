@@ -19,8 +19,8 @@ from typing import Any
 
 from plugins.lethe import LETHE_PLUGIN_ID
 from plugins.lethe.compaction_ladder import (
-    _DEFAULT_CONFIG_DIR,
-    _STATE_FILENAME,
+    DEFAULT_CONFIG_DIR,
+    STATE_FILENAME,
     AlertDispatcher,
     ConfigLoader,
     ThresholdState,
@@ -50,11 +50,11 @@ class LethePlugin:
         event_bus: Any,
         *,
         send_fn: Callable[..., Any] | None = None,
-        config_dir: pathlib.Path = _DEFAULT_CONFIG_DIR,
+        config_dir: pathlib.Path = DEFAULT_CONFIG_DIR,
     ) -> None:
         self._event_bus = event_bus
         self._config_loader = ConfigLoader(config_dir=config_dir)
-        self._threshold_state = ThresholdState(config_dir / _STATE_FILENAME)
+        self._threshold_state = ThresholdState(config_dir / STATE_FILENAME)
         self._config_loader.reload()
         self._alert_dispatcher = AlertDispatcher(
             config_loader=self._config_loader,
@@ -90,6 +90,12 @@ class LethePlugin:
     async def _on_ctx_changed(self, ctx: Any) -> None:
         """Handle argus.session.ctx_changed — check thresholds, dispatch alerts."""
         body = dict(ctx.body)
+        # V3 scope: ctx.emitter is "argus" (daemon-wide budget; BudgetLadder emits
+        # a single daemon-wide ctx_changed event, not per-session).  The body has no
+        # session_name key in V3, so session_name falls back to ctx.emitter ("argus").
+        # Per-session config paths (sessions/<name>/compaction-ladder.yaml) are wired
+        # for V5.L evolution and will activate when BudgetLadder gains per-session emit
+        # (V5.L scope, NOT V3).  Do NOT add session_name to ctx_payload here.
         session_name = body.get("session_name") or ctx.emitter
         five_hour_pct = body.get("five_hour_pct")
         seven_day_pct = body.get("seven_day_pct")
