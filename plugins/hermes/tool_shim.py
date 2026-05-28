@@ -372,9 +372,12 @@ class _LiveSpawnSetup:
         )
 
         # Write .mcp.json: channel-conn URL with ?ht=T (single-token invariant).
+        # 0o600: correlation token is per-session credential; owner-only read.
         server_url = os.environ.get("HERMES_SERVER_URL", _HERMES_SERVER_URL_DEFAULT)
         mcp_json = {"mcpServers": {"hermes": {"type": "http", "url": f"{server_url}?ht={T}"}}}
-        (workdir / ".mcp.json").write_text(json.dumps(mcp_json), encoding="utf-8")
+        mcp_json_path = workdir / ".mcp.json"
+        mcp_json_path.write_text(json.dumps(mcp_json), encoding="utf-8")
+        os.chmod(mcp_json_path, 0o600)
 
         # Minimal CLAUDE.md (spawn prompt is the source of truth).
         parent_str = str(parent_id) if parent_id is not None else "parent"
