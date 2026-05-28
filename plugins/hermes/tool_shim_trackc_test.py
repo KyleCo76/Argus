@@ -302,7 +302,12 @@ async def test_integration_auto_handoff_e2e() -> None:
     handoff_path = Path(result["handoff_file"])
     assert handoff_path.exists(), f"Handoff file not written: {handoff_path}"
     content = handoff_path.read_text()
-    assert "[ARGUS-HANDOFF]" in content
+    # FILE stores the verbatim payload (per write_handoff: handoff_file.write_text(payload));
+    # the [ARGUS-HANDOFF] marker appears only in the DELIVERED message (asserted below at line 312).
+    assert content == oversize_payload, (
+        f"Handoff file must store verbatim payload; got {len(content)} chars, "
+        f"first 50: {content[:50]!r}"
+    )
 
     # Broker received the pointer (≤300 chars, not the original 350-char payload)
     msgs = list(transport._messages.values())
