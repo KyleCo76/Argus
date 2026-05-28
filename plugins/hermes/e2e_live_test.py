@@ -542,6 +542,12 @@ async def _respawn_with_token(spec: LaunchSpec) -> LaunchSpec:
         check=True,
     )
 
+    # Dismiss CC 2.1.153 channels-flag dialog (same as _LiveSpawnSetup; respawn path).
+    await asyncio.sleep(5.0)
+    subprocess.run(["tmux", "send-keys", "-t", spec.pane, "Enter"], check=False)
+    await asyncio.sleep(2.0)
+    subprocess.run(["tmux", "send-keys", "-t", spec.pane, "Enter"], check=False)
+
     return LaunchSpec(
         session_id=new_session_id,
         pane=spec.pane,                       # same tmux window name → same pane target
