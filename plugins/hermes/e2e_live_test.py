@@ -80,7 +80,10 @@ def _count_msg_wakes_in_pane(pane: str, msg_id: str, *, _pane_text: str | None =
     """
     if _pane_text is None:
         result = subprocess.run(
-            ["tmux", "capture-pane", "-p", "-t", pane],
+            # -S -2000: capture last 2000 lines of scrollback. Bare -p captures visible
+            # only; markers scroll off in long-running tests (test_e2e_6msg_no_multi_fire
+            # runs ~6 min, brick-walled session ACKs each wake → many lines). pm-artemis path-a.
+            ["tmux", "capture-pane", "-p", "-S", "-2000", "-t", pane],
             capture_output=True,
             text=True,
             check=False,
@@ -570,7 +573,7 @@ async def test_e2e_sse_reconnect() -> None:
         await broker.register(
             spec_h2.session_id, spec_h2.hermes_id, spec_h2.correlation_token
         )
-        await asyncio.sleep(2.0)  # allow async bind task to settle
+        await asyncio.sleep(5.0)  # allow async bind task to settle (2s→5s pm-artemis path-a probe)
 
         # Send to hermes_id H; wake must arrive at C2's pane (not C1 — it's dead)
         count_before = _count_msg_wakes_in_pane(spec_h2.pane, "reconnect-probe")
