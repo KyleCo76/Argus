@@ -21,6 +21,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, NoReturn, Protocol
 
+from argus.send_keys.handoff import write_handoff
+from argus.send_keys.validator import validate_send_payload
 from pydantic import BaseModel
 
 from argus.errors import RejectError
@@ -733,6 +735,18 @@ async def send_message(
 
     # Emit requested before broker.send (canonical lifecycle — §2.3 hold-eligible)
     await emit("hermes.message.requested", {"sender": sender_uuid, "recipient": recipient_uuid})
+
+    # Phase-8 Track-C: validate payload; oversize/malformed → auto-handoff (plan L899-901)
+    vr = validate_send_payload(payload)
+    if not vr.ok:
+        hr = write_handoff(payload, sender_id=str(sender_uuid), recipient_id=str(recipient_uuid))
+        await get_broker().send(sender_uuid, recipient_uuid, hr.pointer_text)
+        return {
+            "status": "delivered_via_handoff",
+            "handoff_file": str(hr.handoff_file),
+            "original_size_chars": hr.original_size_chars,
+            "pointer_delivered_to": str(recipient_uuid),
+        }
 
     # Deliver via broker (sender_uuid always from caller_ctx — attribution enforced above)
     broker = get_broker()
