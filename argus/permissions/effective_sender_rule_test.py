@@ -15,11 +15,13 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from argus._interfaces import CallerContext
 from argus.daemon.hierarchy_resolver import HierarchyResolver
 from argus.permissions.effective_sender_rule import (
     SIBLING_PM_IMPERSONATION_FORBIDDEN,
     effective_sender_allowed,
 )
+from argus.permissions.rules import ResolvedRequest, evaluate
 
 
 class _StubHierarchyResolver(HierarchyResolver):
@@ -57,6 +59,105 @@ class _StubHierarchyResolver(HierarchyResolver):
         if not (a.startswith("pm-") and b.startswith("pm-")):
             return False
         return not self.is_descendant(b, a) and not self.is_descendant(a, b)
+
+
+class _TrackingResolver(_StubHierarchyResolver):
+    """Wraps _StubHierarchyResolver and records whether is_sibling_pm was invoked.
+
+    Non-vacuity probe: if effective_sender_rule.py:40-41 are deleted, is_sibling_pm
+    is never called — sibling_pm_called stays False → assertion in
+    test_sibling_pm_deny_non_vacuous fails, proving lines 40-41 are load-bearing.
+    """
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.sibling_pm_called = False
+        self.sibling_pm_result: bool | None = None
+
+    def is_sibling_pm(self, a: str, b: str) -> bool:
+        result = super().is_sibling_pm(a, b)
+        self.sibling_pm_called = True
+        self.sibling_pm_result = result
+        return result
+
+
+def test_sibling_pm_deny_non_vacuous() -> None:
+    """REGRESSION + REVERT-PROVE: sibling-PM deny is load-bearing (non-vacuous).
+
+    Uses _TrackingResolver (faithful semantics + call recorder) to prove that
+    effective_sender_rule.py:40-41 are actually exercised on the sibling-PM path.
+
+    Non-vacuity: if lines 40-41 are deleted, is_sibling_pm is never called,
+    sibling_pm_called stays False, and the assertion below FAILS — demonstrating
+    that the explicit deny is not redundant with the fallthrough logic.
+
+    3-step empirical proof (see report):
+      (1) lines 40-41 in place    → test PASSES (sibling_pm_called=True)
+      (2) lines 40-41 deleted     → test FAILS  (sibling_pm_called=False)
+      (3) lines 40-41 restored    → test PASSES
+    """
+    stub = _TrackingResolver()
+    result = effective_sender_allowed(
+        caller_agent_id="pm-argus",
+        caller_role="pm",
+        proposed_effective_sender="pm-hermes",
+        hierarchy_resolver=stub,
+    )
+    assert result is False, (
+        f"sibling-PM impersonation MUST be denied; got {result!r}"
+    )
+    assert stub.sibling_pm_called, (
+        "is_sibling_pm MUST be invoked on the sibling-PM code path "
+        "(if this fails: effective_sender_rule.py:40-41 were deleted — "
+        "the explicit sibling deny is absent)"
+    )
+    assert stub.sibling_pm_result is True, (
+        f"is_sibling_pm(pm-argus, pm-hermes) must return True (they ARE siblings); "
+        f"got {stub.sibling_pm_result!r}"
+    )
+    print(
+        "PASS sibling-PM non-vacuous regression: denied + is_sibling_pm called + "
+        "returned True (sibling confirmed: pm-argus ↔ pm-hermes)"
+    )
+
+
+def test_sibling_pm_deny_via_evaluate() -> None:
+    """Verify sub_code=SIBLING_PM_IMPERSONATION_FORBIDDEN through the full evaluate() path.
+
+    Exercises: evaluate() → _effective_sender_predicate → HierarchyResolver →
+    effective_sender_allowed. With no DB on disk, is_descendant returns False
+    for both directions → is_sibling_pm returns True for two pm- agents →
+    explicit deny fires → PermissionResult(allowed=False, sub_code=SIBLING_PM_...).
+    """
+    ctx: CallerContext = {
+        "caller_session_id": "pm-caller-session",
+        "caller_role": "pm",
+        "target_plugin_id": "hermes",
+        "issued_at": 1_700_000_000.0,
+        "hmac_signature": "",
+    }
+    request = ResolvedRequest(
+        op_name="send_message_effective_sender",
+        caller_context=ctx,
+        target_agent_id="pm-victim",
+        relationship="unrelated",  # inert on this path; see _RELATIONSHIP_UNUSED in tool_shim
+        is_primary=False,
+        is_direct_parent=False,
+        break_glass_token_present=False,
+        caller_agent_id="pm-caller",
+        effective_sender_target="pm-victim",
+    )
+    perm = evaluate(request)
+    assert perm.allowed is False, (
+        f"sibling-PM impersonation via evaluate() must be denied; got allowed={perm.allowed!r}"
+    )
+    assert perm.sub_code == SIBLING_PM_IMPERSONATION_FORBIDDEN, (
+        f"sub_code must be SIBLING_PM_IMPERSONATION_FORBIDDEN; got {perm.sub_code!r}"
+    )
+    print(
+        f"PASS sibling-PM via evaluate(): allowed={perm.allowed}, "
+        f"sub_code={perm.sub_code}"
+    )
 
 
 def _run_tests() -> None:
@@ -103,6 +204,11 @@ def _run_tests() -> None:
     )
 
     print(f"{passed}/{passed + failed} PASS")
+
+    # #19 OPT-1 regression tests: non-vacuous sibling-PM deny
+    test_sibling_pm_deny_non_vacuous()
+    test_sibling_pm_deny_via_evaluate()
+
     if failed:
         raise SystemExit(1)
 

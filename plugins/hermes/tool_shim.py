@@ -20,6 +20,7 @@ from pydantic import BaseModel
 
 from argus.errors import RejectError
 from argus.exec.session_safety import KillResult, LaunchResult, ReadinessCheck
+from argus.permissions.ancestor_walk import Relationship
 from argus.permissions.rules import PermissionResult, ResolvedRequest, evaluate
 from argus.plugin.argus_internal_signals import _write_audit_row
 from argus.plugin.hermes_name_resolver import (
@@ -43,6 +44,14 @@ from plugins.hermes.hermes_client import (
 _log = logging.getLogger(__name__)
 
 _acl_warning_emitted = False  # emit II.7 ACL gate warning once per process (CEO A2)
+
+# Inert placeholder for the ResolvedRequest.relationship field on the effective_sender path.
+# _effective_sender_predicate ignores relationship/is_primary/is_direct_parent/break_glass —
+# it decides exclusively via HierarchyResolver(caller_agent_id, effective_sender_target).
+# See comms/2026-05-27-tl-argus-19-item1-premise-finding.md for the full evidence chain.
+# DO NOT read this value as a live gate input; the field is required by the ResolvedRequest
+# shape (RouterGate uses it for session-targeted ops) but inert here.
+_RELATIONSHIP_UNUSED: Relationship = "unrelated"
 
 _STUB: dict[str, str] = {
     "status": "not_wired",
@@ -458,11 +467,15 @@ async def send_message(
             "issued_at": time.time(),
             "hmac_signature": "",  # Phase E stub; not enforced pre-E
         }
+        # NOTE: relationship/_RELATIONSHIP_UNUSED/is_primary/is_direct_parent/
+        # break_glass_token_present are INERT on this path — _effective_sender_predicate
+        # decides via HierarchyResolver; these fields are required by the ResolvedRequest
+        # shape but ignored. Do NOT treat them as live gate inputs. See _RELATIONSHIP_UNUSED.
         request = ResolvedRequest(
             op_name="send_message_effective_sender",
             caller_context=cc,
             target_agent_id=effective_sender,
-            relationship="unrelated",
+            relationship=_RELATIONSHIP_UNUSED,
             is_primary=False,
             is_direct_parent=False,
             break_glass_token_present=False,

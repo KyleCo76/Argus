@@ -26,6 +26,7 @@ from argus.plugin.event_router import (
     TransformerInstruction,
     _sort_name_key,
     _topic_matches,
+    build_default_type_registry,
     create_event_router,
 )
 from argus.plugin.manifest import EventsCapability, TopicSubscription
@@ -697,6 +698,59 @@ def test_v2_compat_unregister_stops_delivery() -> None:
 
 
 # ---------------------------------------------------------------------------
+# test_default_registry_counts (#19 Part D)
+# ---------------------------------------------------------------------------
+
+
+def test_default_registry_counts() -> None:
+    """Verify canonical #19 post-cleanup counts: 26 passive / 8 hold_eligible.
+
+    Confirms:
+      - 3 dormant hermes.message/spawn/kill BASE keys removed from hold_eligible
+      - 4 flat hermes.message.* names added to passive (taxonomy completeness)
+      - No hermes.* base key remains hold_eligible
+      - hermes.message.requested/.succeeded/.failed/.rejected are passive
+    """
+    reg = build_default_type_registry()
+    entries = reg._entries
+
+    passive_names = [e.name for e in entries if not e.hold_eligible]
+    hold_names = [e.name for e in entries if e.hold_eligible]
+
+    assert len(passive_names) == 26, (
+        f"Expected 26 passive entries (#19 post-cleanup); got {len(passive_names)}: "
+        f"{passive_names}"
+    )
+    assert len(hold_names) == 8, (
+        f"Expected 8 hold_eligible entries (#19 post-cleanup); got {len(hold_names)}: "
+        f"{hold_names}"
+    )
+
+    # Removed bases must NOT be in hold_eligible
+    for removed in ("hermes.message", "hermes.spawn", "hermes.kill"):
+        assert removed not in hold_names, (
+            f"Dormant base {removed!r} must have been removed from hold_eligible"
+        )
+
+    # Flat hermes lifecycle names must be passive
+    for flat in (
+        "hermes.message.read",
+        "hermes.message.requested",
+        "hermes.message.succeeded",
+        "hermes.message.failed",
+        "hermes.message.rejected",
+    ):
+        assert flat in passive_names, (
+            f"Flat observability name {flat!r} must be registered passive"
+        )
+
+    print(
+        f"PASS default_registry_counts: {len(passive_names)} passive / "
+        f"{len(hold_names)} hold_eligible"
+    )
+
+
+# ---------------------------------------------------------------------------
 # main
 # ---------------------------------------------------------------------------
 
@@ -726,6 +780,7 @@ def main() -> int:
         test_v2_compat_subscribe_then_register_plugin_callback,
         test_v2_compat_register_then_subscribe_plugin_callback,
         test_v2_compat_unregister_stops_delivery,
+        test_default_registry_counts,
     ]
 
     passed = 0
