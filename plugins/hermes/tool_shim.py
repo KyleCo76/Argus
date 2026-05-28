@@ -21,8 +21,6 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, NoReturn, Protocol
 
-from argus.send_keys.handoff import write_handoff
-from argus.send_keys.validator import validate_send_payload
 from pydantic import BaseModel
 
 from argus.errors import RejectError
@@ -40,6 +38,8 @@ from argus.plugin.hermes_name_resolver import (
 from argus.plugin.hermes_name_resolver import (
     register_name as _resolver_register_name,
 )
+from argus.send_keys.handoff import write_handoff
+from argus.send_keys.validator import validate_send_payload
 from plugins.hermes.hermes_client import (
     HermesBrokerClient,
     LiveHermesTransport,
