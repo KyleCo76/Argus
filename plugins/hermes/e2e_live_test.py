@@ -635,9 +635,15 @@ async def test_e2e_backpressure_coalescer() -> None:
 
         count_before = _count_msg_wakes_in_pane(spec_b.pane, "burst-probe")
 
-        # 5 sends in rapid succession — no reads (all unread at coalescer fire time)
-        for i in range(5):
-            await broker.send(spec_a.hermes_id, spec_b.hermes_id, f"burst-{i}")
+        # 5 sends as a TRUE burst (asyncio.gather concurrent, not sequential await loop) —
+        # AGREED §8 spec is "fire N sends → ≤1 wake" assuming actual burst timing.
+        # Sequential await loop with ~30-100ms RTT-per-call falls outside server's 50ms
+        # coalesce window → partial coalescing only. Gather sends all 5 within ms.
+        # pm-artemis path-(α) RUN-7 directive.
+        await asyncio.gather(*[
+            broker.send(spec_a.hermes_id, spec_b.hermes_id, f"burst-{i}")
+            for i in range(5)
+        ])
 
         # Brief settle for coalescer _fire() asyncio.sleep(0) yield + actual send
         await asyncio.sleep(5.0)
