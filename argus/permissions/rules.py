@@ -333,8 +333,46 @@ OP_RULE_REGISTRY: Final[
     # (SELECT crews WHERE name=? AND parent_id=caller). Self-relationship
     # resolves because RouterGate v1 defaults target_agent_id=caller_session_id.
     "artemis_crew_status": (action_rule, "ACTION_REQUIRES_ANCESTOR_OR_PRIMARY", "action"),
+    # ── Phase 8 Track-A: lifecycle + scheduling + send-keys tools ─────────
+    # Scheduling (action class): ancestor/self/primary allowed; peers denied.
+    "artemis_self_wake": (
+        action_rule,
+        "ACTION_REQUIRES_ANCESTOR_OR_PRIMARY",
+        "action",
+    ),
+    "artemis_schedule_message": (
+        action_rule,
+        "ACTION_REQUIRES_ANCESTOR_OR_PRIMARY",
+        "action",
+    ),
+    # Caller-scoped read: caller reads own schedules; read_rule allows self.
+    "artemis_view_scheduled": (read_rule, "READ_NOT_PERMITTED", "read"),
+    # Cancel: errand-class — direct parent or primary; errand callers denied.
+    "artemis_cancel_schedule": (
+        errand_rule,
+        "ERRAND_REQUIRES_DIRECT_PARENT_OR_PRIMARY",
+        "errand",
+    ),
+    # Lifecycle (action class): lifecycle_authority_rule — self/ancestor/primary;
+    # peer → PEER_LIFECYCLE_DENIED; descendant/unrelated denied.
+    "artemis_relaunch": (
+        lifecycle_authority_rule,
+        "PEER_LIFECYCLE_DENIED",
+        "action",
+    ),
+    "artemis_close": (
+        lifecycle_authority_rule,
+        "PEER_LIFECYCLE_DENIED",
+        "action",
+    ),
+    # Send-keys (action class): ancestor/self/primary allowed; peers denied.
+    "artemis_send_keys": (
+        action_rule,
+        "ACTION_REQUIRES_ANCESTOR_OR_PRIMARY",
+        "action",
+    ),
 }
-"""Sealed op-type → (predicate, sub_code, rule_class) dispatch (28 ops).
+"""Sealed op-type → (predicate, sub_code, rule_class) dispatch (36 ops).
 
 W3 looks up ops by name; unknown op names get a default-deny via the
 fallback in W3 (NOT in this module — registry-miss is W3's concern).

@@ -304,24 +304,36 @@ _EXPECTED_REGISTRY: dict[str, tuple[object, str, str]] = {
     "send_message_effective_sender": (
         None, "SIBLING_PM_IMPERSONATION_FORBIDDEN", "action"
     ),
-    # Track D D2: primary-aux ops (3 new entries — total 28)
+    # Track D D2: primary-aux ops (3 new entries)
     "spawn_primary_aux": (
         primary_aux_spawn_rule, "PRIMARY_AUX_SPAWN_ONLY_BY_PRIMARY", "admin"
     ),
     "spawn_pm_session": (primary_aux_depth_rule, "PRIMARY_AUX_DEPTH_DENIED", "admin"),
     "spawn_tl_session": (primary_aux_depth_rule, "PRIMARY_AUX_DEPTH_DENIED", "admin"),
+    # Phase 7: crew status observation tool (1 new entry)
+    "artemis_crew_status": (action_rule, _AP, "action"),
+    # Phase 8 Track-A: lifecycle + scheduling + send-keys (7 new entries — total 36)
+    "artemis_self_wake": (action_rule, _AP, "action"),
+    "artemis_schedule_message": (action_rule, _AP, "action"),
+    "artemis_view_scheduled": (read_rule, "READ_NOT_PERMITTED", "read"),
+    "artemis_cancel_schedule": (errand_rule, _EDP, "errand"),
+    "artemis_relaunch": (lifecycle_authority_rule, "PEER_LIFECYCLE_DENIED", "action"),
+    "artemis_close": (lifecycle_authority_rule, "PEER_LIFECYCLE_DENIED", "action"),
+    "artemis_send_keys": (action_rule, _AP, "action"),
 }
 
 
 def test_25op_regression() -> None:
-    """All 28 OP_RULE_REGISTRY entries have expected predicate + sub_code + rule_class.
+    """All 36 OP_RULE_REGISTRY entries have expected predicate + sub_code + rule_class.
 
-    Original 25 ops (Track C baseline) must be unchanged + 3 new Track D D2 ops.
+    Baseline 25 ops (Track C) + 3 Track D D2 ops + 1 Phase 7 op + 7 Phase 8 Track-A ops.
     Track C delta: create_crew/spawn_crew/spawn_crewmate use crew_create_self_only_rule.
     Track D delta: spawn_primary_aux/spawn_pm_session/spawn_tl_session added (admin class).
+    Phase 7 delta: artemis_crew_status added (action class).
+    Phase 8 Track-A delta: 7 lifecycle/scheduling/send-keys ops added.
     """
-    assert len(OP_RULE_REGISTRY) == 28, (
-        f"Expected 28 ops in OP_RULE_REGISTRY, got {len(OP_RULE_REGISTRY)}: "
+    assert len(OP_RULE_REGISTRY) == 36, (
+        f"Expected 36 ops in OP_RULE_REGISTRY, got {len(OP_RULE_REGISTRY)}: "
         f"{sorted(OP_RULE_REGISTRY)}"
     )
     assert set(OP_RULE_REGISTRY) == set(_EXPECTED_REGISTRY), (

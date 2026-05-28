@@ -422,6 +422,137 @@ async def create_mcp_server(
                     "required": ["crew_name"],
                 },
             ),
+            # Phase 8 Track-A — lifecycle + scheduling + send-keys tools
+            mcp_types.Tool(
+                name="artemis_self_wake",
+                description=(
+                    "Schedule a deferred wake-up message to this session. "
+                    "Convenience wrapper: schedules message to #self at the given timer."
+                ),
+                inputSchema={
+                    "type": "object",
+                    "properties": {
+                        "timer": {
+                            "type": "string",
+                            "description": "Relative ('30m', '1h', '2h30m') or ISO-8601 datetime",
+                        },
+                        "message": {
+                            "type": "string",
+                            "description": "Optional message text (default: 'wake')",
+                        },
+                    },
+                    "required": ["timer"],
+                },
+            ),
+            mcp_types.Tool(
+                name="artemis_schedule_message",
+                description=(
+                    "Schedule a one-shot deferred message to any T1-allowed recipient. "
+                    "Returns {schedule_id, fires_at}."
+                ),
+                inputSchema={
+                    "type": "object",
+                    "properties": {
+                        "timer": {
+                            "type": "string",
+                            "description": "Relative ('30m', '1h') or ISO-8601 datetime",
+                        },
+                        "recipient": {
+                            "type": "string",
+                            "description": "T1 #-prefixed address (e.g. '#self', '#parent')",
+                        },
+                        "message": {
+                            "type": "string",
+                            "description": "Message content (optional; default: 'wake')",
+                        },
+                    },
+                    "required": ["timer", "recipient"],
+                },
+            ),
+            mcp_types.Tool(
+                name="artemis_view_scheduled",
+                description=(
+                    "List this session's pending scheduled messages (caller-scoped). "
+                    "Returns only schedules created by the calling session."
+                ),
+                inputSchema={"type": "object", "properties": {}},
+            ),
+            mcp_types.Tool(
+                name="artemis_cancel_schedule",
+                description=(
+                    "Cancel a pending scheduled message owned by this session. "
+                    "Ownership violation raises RejectError. "
+                    "Already-fired or unknown schedule returns informational error."
+                ),
+                inputSchema={
+                    "type": "object",
+                    "properties": {
+                        "schedule_id": {
+                            "type": "string",
+                            "description": "schedule_id returned by artemis_schedule_message",
+                        },
+                    },
+                    "required": ["schedule_id"],
+                },
+            ),
+            mcp_types.Tool(
+                name="artemis_relaunch",
+                description=(
+                    "Relaunch a session. target=None → self-relaunch. "
+                    "Authority via lifecycle predicate: self/ancestor/primary allowed; "
+                    "peer/descendant denied. Primary self-relaunch calls "
+                    "primary_self_relaunch (Track-B)."
+                ),
+                inputSchema={
+                    "type": "object",
+                    "properties": {
+                        "target": {
+                            "type": "string",
+                            "description": "Agent ID to relaunch (omit for self-relaunch)",
+                        },
+                    },
+                },
+            ),
+            mcp_types.Tool(
+                name="artemis_close",
+                description=(
+                    "Close a session: cancel pending scheduled messages (LC-T34) then "
+                    "SIGKILL the process tree. target=None → close self. "
+                    "Authority via lifecycle predicate; primary may close any orphan."
+                ),
+                inputSchema={
+                    "type": "object",
+                    "properties": {
+                        "target": {
+                            "type": "string",
+                            "description": "Agent ID to close (omit for self)",
+                        },
+                    },
+                },
+            ),
+            mcp_types.Tool(
+                name="artemis_send_keys",
+                description=(
+                    "Send literal keys to a target session's tmux pane. "
+                    "Payload must be ≤300 chars with no newlines/CR (shared validator). "
+                    "Informational RejectError on violation — no auto-handoff. "
+                    "Use hermes_message for large content."
+                ),
+                inputSchema={
+                    "type": "object",
+                    "properties": {
+                        "target_session_id": {
+                            "type": "string",
+                            "description": "Agent ID of the target session",
+                        },
+                        "payload": {
+                            "type": "string",
+                            "description": "Literal key sequence to send (≤300 chars, no CR)",
+                        },
+                    },
+                    "required": ["target_session_id", "payload"],
+                },
+            ),
             # Phase 1 — born-correct artemis_ name
             mcp_types.Tool(
                 name="artemis_config_reload",
@@ -709,6 +840,85 @@ async def create_mcp_server(
                 )
                 return format_denial_error(_denial)
             return _crew_status(str(args["crew_name"]), _caller_a_id)
+
+        # Phase 8 Track-A — lifecycle + scheduling + send-keys tools
+        if name in (
+            "artemis_self_wake",
+            "artemis_schedule_message",
+            "artemis_view_scheduled",
+            "artemis_cancel_schedule",
+            "artemis_relaunch",
+            "artemis_close",
+            "artemis_send_keys",
+        ):
+            from argus.daemon import server as _server_mod  # noqa: PLC0415
+            from argus.daemon.mcp_tools_phase8 import (  # noqa: PLC0415
+                handle_artemis_cancel_schedule,
+                handle_artemis_close,
+                handle_artemis_relaunch,
+                handle_artemis_schedule_message,
+                handle_artemis_self_wake,
+                handle_artemis_send_keys,
+                handle_artemis_view_scheduled,
+            )
+            from argus.permissions.denial import (  # noqa: PLC0415
+                PermissionDenied,
+                format_denial_error,
+            )
+
+            _gate8 = _server_mod.get_router_gate()
+            _ctx8 = _caller_context_var.get()
+            _caller8_aid = _ctx8.agent_id if _ctx8 is not None else _caller_agent_id_var.get()
+            _caller8_sid = _ctx8.session_id if _ctx8 is not None else "<unknown>"
+            _p8_ctx: CallerContext = {
+                "caller_session_id": _caller8_sid,
+                "caller_role": _resolve_caller_role(_caller8_aid),
+                "target_plugin_id": "",
+                "issued_at": time.time(),
+                "hmac_signature": "",
+            }
+
+            # Sub-code + rule_class per OP_RULE_REGISTRY for denial envelope
+            _P8_DENIAL: dict[str, tuple[str, str]] = {
+                "artemis_self_wake": ("ACTION_REQUIRES_ANCESTOR_OR_PRIMARY", "action"),
+                "artemis_schedule_message": ("ACTION_REQUIRES_ANCESTOR_OR_PRIMARY", "action"),
+                "artemis_view_scheduled": ("READ_NOT_PERMITTED", "read"),
+                "artemis_cancel_schedule": ("ERRAND_REQUIRES_DIRECT_PARENT_OR_PRIMARY", "errand"),
+                "artemis_relaunch": ("PEER_LIFECYCLE_DENIED", "action"),
+                "artemis_close": ("PEER_LIFECYCLE_DENIED", "action"),
+                "artemis_send_keys": ("ACTION_REQUIRES_ANCESTOR_OR_PRIMARY", "action"),
+            }
+
+            if not _gate8.check(_p8_ctx, name):
+                _p8_sub, _p8_cls = _P8_DENIAL[name]
+                _p8_denial = PermissionDenied(
+                    sub_code=_p8_sub,  # type: ignore[arg-type]
+                    message=f"{name}: permission denied",
+                    caller_session_id=_p8_ctx["caller_session_id"],
+                    target_agent_id="",
+                    op_name=name,
+                    rule_class=_p8_cls,  # type: ignore[arg-type]
+                )
+                return format_denial_error(_p8_denial)
+
+            _p8_db = await get_db()
+
+            if name == "artemis_self_wake":
+                return await handle_artemis_self_wake(_p8_db, _caller8_aid, args)
+            if name == "artemis_schedule_message":
+                return await handle_artemis_schedule_message(_p8_db, _caller8_aid, args)
+            if name == "artemis_view_scheduled":
+                return await handle_artemis_view_scheduled(_p8_db, _caller8_aid, args)
+            if name == "artemis_cancel_schedule":
+                return await handle_artemis_cancel_schedule(_p8_db, _caller8_aid, args)
+            if name == "artemis_relaunch":
+                return await handle_artemis_relaunch(
+                    _p8_db, _caller8_aid, _caller8_sid, args
+                )
+            if name == "artemis_close":
+                return await handle_artemis_close(_p8_db, _caller8_aid, args)
+            if name == "artemis_send_keys":
+                return await handle_artemis_send_keys(_p8_db, _caller8_aid, args)
 
         raise ValueError(f"Unknown tool: {name}")
 
