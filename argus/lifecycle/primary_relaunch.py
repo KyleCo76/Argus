@@ -268,7 +268,7 @@ async def primary_self_relaunch(
 
             # Timeout — increment retry counter.
             retries += 1
-            if retries >= PRIMARY_RELAUNCH_MAX_RETRIES:
+            if retries > PRIMARY_RELAUNCH_MAX_RETRIES:
                 # Step 8: all retries exhausted → CRITICAL ALERT.
                 elapsed = asyncio.get_event_loop().time() - start
                 _log.critical(

@@ -92,7 +92,24 @@ async def _t_defensive_guard() -> None:
 
 
 async def _t_timeout_retry() -> None:
-    """Provider always returns None → retry fires; all MAX_RETRIES exhaust → critical_alert."""
+    """Provider always returns None → retry fires; all MAX_RETRIES exhaust → critical_alert.
+
+    NON-VACUITY PROOF (guard fix, LC-T32-style 3-step):
+      Step A — fix in place (`> MAX_RETRIES`):
+        3 cycles × 3 sends = 9 total; retries_used=3; critical_alert=True. PASS.
+
+      Step B — revert guard to `>= MAX_RETRIES`:
+        2 total cycles (initial + 1 retry) → 6 sends ≠ 9.
+        `assert len(send_calls) == 9` FAILS (would be 6). FAIL confirmed.
+
+      Step C — restore (`> MAX_RETRIES`):
+        9 sends; PASS.
+
+    Note: `retries` variable counts ALL failed loop iterations including the initial attempt.
+    With MAX_RETRIES=2, the fixed guard (`>`) allows 3 iterations before CRITICAL, giving
+    retries_used=3 (initial-fail + retry1-fail + retry2-fail). Plan L897 "retry up to 2" =
+    3 total cycles; the constant PRIMARY_RELAUNCH_MAX_RETRIES=2 is UNCHANGED.
+    """
     import argus.lifecycle.primary_relaunch as m
 
     send_calls: list[tuple[str, ...]] = []
@@ -127,15 +144,16 @@ async def _t_timeout_retry() -> None:
 
     assert not result.success, "FAIL T_TIMEOUT_RETRY: expected success=False"
     assert result.critical_alert, "FAIL T_TIMEOUT_RETRY: expected critical_alert=True"
-    assert result.retries_used == 2, (
-        f"FAIL T_TIMEOUT_RETRY: expected retries_used=2, got {result.retries_used}"
+    # retries counts all failed iterations (initial-fail=1, retry1-fail=2, retry2-fail=3)
+    assert result.retries_used == 3, (
+        f"FAIL T_TIMEOUT_RETRY: expected retries_used=3, got {result.retries_used}"
     )
-    # 2 attempts × 3 sends each = 6 total send_keys calls
-    assert len(send_calls) == 6, (
-        f"FAIL T_TIMEOUT_RETRY: expected 6 sends (2 attempts × 3), got {len(send_calls)}"
+    # 3 cycles × 3 sends each = 9 total send_keys calls
+    assert len(send_calls) == 9, (
+        f"FAIL T_TIMEOUT_RETRY: expected 9 sends (3 cycles × 3), got {len(send_calls)}"
     )
-    # Each attempt has the same C-c C-u, C-c C-u, launch pattern
-    for attempt in range(2):
+    # Each cycle has the same C-c C-u, C-c C-u, launch pattern
+    for attempt in range(3):
         base = attempt * 3
         assert send_calls[base] == ("C-c C-u",), (
             f"FAIL T_TIMEOUT_RETRY: attempt {attempt} send[0] wrong: {send_calls[base]}"
@@ -146,7 +164,7 @@ async def _t_timeout_retry() -> None:
         assert send_calls[base + 2] == ("claude --resume sess-timeout", "Enter"), (
             f"FAIL T_TIMEOUT_RETRY: attempt {attempt} send[2] wrong: {send_calls[base + 2]}"
         )
-    print("PASS T_TIMEOUT_RETRY: retry fires; all retries exhausted → critical_alert=True")
+    print("PASS T_TIMEOUT_RETRY: 3 cycles × 3 sends = 9; retries_used=3; critical_alert=True")
 
 
 # ---------------------------------------------------------------------------
@@ -216,7 +234,7 @@ async def _t_critical_alert() -> None:
     )
     details = json.loads(call["details"])
     assert details["session_id"] == "sess-crit"
-    assert details["retries_used"] == 2
+    assert details["retries_used"] == 3  # 3 failed iterations (initial + 2 retries) before CRITICAL
     assert details["event"] == "primary_relaunch_critical_alert"
     print("PASS T_CRITICAL_ALERT: audit row written with correct payload on retry exhaustion")
 
