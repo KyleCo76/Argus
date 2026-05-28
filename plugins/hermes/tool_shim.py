@@ -6,6 +6,7 @@ established here — leave their stubs intact.
 """
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import os
@@ -473,6 +474,16 @@ class _LiveSpawnSetup:
             ],
             check=True,
         )
+
+        # Post-launch: dismiss CC 2.1.153 channels-flag confirmation dialog. Option 1
+        # ("I am using this for local development") is default-highlighted; Enter alone
+        # confirms. Two Enters spaced for resilience (mirrors launcher triple-Enter).
+        # pm-artemis path-a (C-i) Fix (I) post-RUN-3 diagnostic: without dismiss, the
+        # spawned CC sits at the dialog → channel-conn never established → no wakes land.
+        await asyncio.sleep(5.0)
+        subprocess.run(["tmux", "send-keys", "-t", pane, "Enter"], check=False)
+        await asyncio.sleep(2.0)
+        subprocess.run(["tmux", "send-keys", "-t", pane, "Enter"], check=False)
 
         return LaunchSpec(
             session_id=session_id,

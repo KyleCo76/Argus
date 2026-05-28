@@ -261,6 +261,7 @@ async def test_live_spawn_setup_single_token_invariant(
     with (
         patch("plugins.hermes.tool_shim._SPAWN_REPO_ROOT", tmp_path),
         patch("subprocess.run", MagicMock()),
+        patch("plugins.hermes.tool_shim.asyncio.sleep", AsyncMock()),
     ):
         spec: LaunchSpec = await _LiveSpawnSetup().issue_launch(agent_id, "worker", None)
 
@@ -304,6 +305,7 @@ async def test_live_spawn_setup_writes_pre_trust_settings(
     with (
         patch("plugins.hermes.tool_shim._SPAWN_REPO_ROOT", tmp_path),
         patch("subprocess.run", MagicMock()),
+        patch("plugins.hermes.tool_shim.asyncio.sleep", AsyncMock()),
     ):
         await _LiveSpawnSetup().issue_launch(agent_id, "worker", None)
 
@@ -334,15 +336,19 @@ async def test_live_spawn_setup_includes_channels_flag(tmp_path: Path) -> None:
     with (
         patch("plugins.hermes.tool_shim._SPAWN_REPO_ROOT", tmp_path),
         patch("subprocess.run", mock_run),
+        patch("plugins.hermes.tool_shim.asyncio.sleep", AsyncMock()),
     ):
         await _LiveSpawnSetup().issue_launch("test-channels-agent", "worker", None)
 
-    # _LiveSpawnSetup makes one subprocess.run call: the tmux new-window invocation
-    # whose last positional arg is the inline claude command.
-    assert mock_run.call_count == 1, f"expected 1 subprocess.run call, got {mock_run.call_count}"
-    tmux_args = mock_run.call_args.args[0]
+    # _LiveSpawnSetup now makes 3 subprocess.run calls: [0] tmux new-window with the
+    # claude command, [1] + [2] tmux send-keys Enter (channels-flag dialog-dismiss).
+    # The new-window call is always FIRST; check its last positional arg for the flag.
+    assert mock_run.call_count >= 1, (
+        f"expected at least 1 subprocess.run call, got {mock_run.call_count}"
+    )
+    tmux_args = mock_run.call_args_list[0].args[0]
     assert tmux_args[0] == "tmux" and "new-window" in tmux_args, (
-        f"unexpected subprocess args (expected tmux new-window): {tmux_args!r}"
+        f"unexpected subprocess args (expected tmux new-window first): {tmux_args!r}"
     )
     claude_cmd = tmux_args[-1]
     assert "--dangerously-load-development-channels server:hermes" in claude_cmd, (
@@ -370,6 +376,7 @@ async def test_live_spawn_setup_writes_brick_wall_claude_md(tmp_path: Path) -> N
     with (
         patch("plugins.hermes.tool_shim._SPAWN_REPO_ROOT", tmp_path),
         patch("subprocess.run", MagicMock()),
+        patch("plugins.hermes.tool_shim.asyncio.sleep", AsyncMock()),
     ):
         await _LiveSpawnSetup().issue_launch(agent_id, "worker", None)
 
