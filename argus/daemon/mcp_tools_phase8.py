@@ -23,7 +23,10 @@ import uuid
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any, Awaitable, Callable
 
+from argus._interfaces import CallerContext
 from argus.errors import RejectError
+from argus.permissions.ancestor_walk import ParentIdLookup, resolve_relationship
+from argus.permissions.rules import ResolvedRequest, evaluate
 from argus.send_keys.validator import validate_send_payload
 
 if TYPE_CHECKING:
@@ -109,6 +112,82 @@ async def _cancel_pending_schedules_for_session(db: "Database", sender: str) -> 
         count += 1
     _log.info("phase8: cancelled %d pending schedule(s) for sender=%s", count, sender)
     return count
+
+
+# ---------------------------------------------------------------------------
+# FIX-1: Target-aware inline authority check (mirrors tool_shim effective_sender pattern)
+# ---------------------------------------------------------------------------
+
+
+def _check_target_authority(
+    caller_agent_id: str,
+    resolved_target: str,
+    op_name: str,
+    parent_id_lookup: ParentIdLookup,
+    primary_session_id_provider: Callable[[], str | None],
+) -> None:
+    """Inline target-aware authority check for lifecycle/action ops.
+
+    RouterGate.check() has a v1 limitation: it defaults target_agent_id=caller_session_id
+    when tool args are not yet resolved (router_gate.py:322-340). This means gate-check
+    always sees relationship='self', and lifecycle_authority_rule(self) always allows —
+    regardless of the actual target specified in args.
+
+    This function enforces the real target authority after args are resolved. It mirrors
+    the pattern in plugins/hermes/tool_shim.py send_message effective_sender block.
+
+    Raises RejectError if the caller is not authorized to act on resolved_target.
+    """
+    cache: dict = {}
+    relationship = resolve_relationship(
+        parent_id_lookup, caller_agent_id, resolved_target, cache=cache
+    )
+    is_primary = primary_session_id_provider() == caller_agent_id
+    is_direct_parent = parent_id_lookup(resolved_target) == caller_agent_id
+    ctx: CallerContext = {
+        "caller_session_id": caller_agent_id,
+        "caller_role": "",
+        "target_plugin_id": "",
+        "issued_at": 0.0,
+        "hmac_signature": "",
+    }
+    req = ResolvedRequest(
+        op_name=op_name,
+        caller_context=ctx,
+        target_agent_id=resolved_target,
+        relationship=relationship,
+        is_primary=is_primary,
+        is_direct_parent=is_direct_parent,
+        break_glass_token_present=False,
+        caller_agent_id=caller_agent_id,
+    )
+    perm = evaluate(req)
+    if not perm.allowed:
+        raise RejectError(
+            reason=perm.sub_code or "lifecycle_authority_denied",  # type: ignore[arg-type]
+            human_message=(
+                f"{op_name}: caller {caller_agent_id!r} not authorized"
+                f" for target {resolved_target!r}"
+            ),
+            correction_hint="Only self/ancestor/primary may invoke this op against target",
+        )
+
+
+def _get_gate_lookups(
+    parent_id_lookup_fn: ParentIdLookup | None,
+    primary_session_id_provider_fn: Callable[[], str | None] | None,
+) -> tuple[ParentIdLookup, Callable[[], str | None]]:
+    """Resolve parent_id_lookup and primary_session_id_provider from gate if not injected."""
+    if parent_id_lookup_fn is not None and primary_session_id_provider_fn is not None:
+        return parent_id_lookup_fn, primary_session_id_provider_fn
+    from argus.daemon import server as _svc  # noqa: PLC0415  # lazy: breaks daemon/→daemon/ cycle
+    _gate = _svc.get_router_gate()
+    return (
+        parent_id_lookup_fn if parent_id_lookup_fn is not None else _gate._parent_id_lookup,
+        primary_session_id_provider_fn
+        if primary_session_id_provider_fn is not None
+        else _gate._primary_session_id_provider,
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -235,6 +314,9 @@ async def handle_artemis_relaunch(
     caller_agent_id: str,
     caller_session_id: str,
     args: dict[str, Any],
+    *,
+    _parent_id_lookup_fn: ParentIdLookup | None = None,
+    _primary_session_id_provider_fn: Callable[[], str | None] | None = None,
 ) -> dict[str, Any]:
     """artemis_relaunch: trigger session relaunch (self/descendant).
 
@@ -244,6 +326,15 @@ async def handle_artemis_relaunch(
     """
     target: str | None = args.get("target")
     effective_target = target or caller_agent_id
+
+    # FIX-1: target-aware authority check (RouterGate v1 defaults target=caller; inline-evaluate
+    # enforces the real caller→effective_target relationship AFTER args are resolved).
+    _pid_lookup, _primary_provider = _get_gate_lookups(
+        _parent_id_lookup_fn, _primary_session_id_provider_fn
+    )
+    _check_target_authority(
+        caller_agent_id, effective_target, "artemis_relaunch", _pid_lookup, _primary_provider
+    )
 
     if effective_target == caller_agent_id:
         # Self-relaunch: check if primary
@@ -320,6 +411,8 @@ async def handle_artemis_close(
     args: dict[str, Any],
     *,
     _kill_fn: Callable[..., Awaitable[Any]] | None = None,
+    _parent_id_lookup_fn: ParentIdLookup | None = None,
+    _primary_session_id_provider_fn: Callable[[], str | None] | None = None,
 ) -> dict[str, Any]:
     """artemis_close: cancel pending schedules (LC-T34) then SIGKILL target.
 
@@ -328,6 +421,8 @@ async def handle_artemis_close(
     no orphan rows fire into a dead recipient.
 
     _kill_fn: injectable for testing (default: process_tree_sigkill).
+    _parent_id_lookup_fn / _primary_session_id_provider_fn: injectable for testing
+    (default: resolved from RouterGate singleton via server.get_router_gate()).
     """
     _fn: Callable[..., Awaitable[Any]]
     if _kill_fn is None:
@@ -337,6 +432,14 @@ async def handle_artemis_close(
         _fn = _kill_fn
 
     target: str = args.get("target") or caller_agent_id
+
+    # FIX-1: target-aware authority check before action.
+    _pid_lookup, _primary_provider = _get_gate_lookups(
+        _parent_id_lookup_fn, _primary_session_id_provider_fn
+    )
+    _check_target_authority(
+        caller_agent_id, target, "artemis_close", _pid_lookup, _primary_provider
+    )
 
     pane = await _resolve_session_pane(db, target)
     if pane is None:
@@ -365,11 +468,16 @@ async def handle_artemis_send_keys(
     db: "Database",
     caller_agent_id: str,
     args: dict[str, Any],
+    *,
+    _parent_id_lookup_fn: ParentIdLookup | None = None,
+    _primary_session_id_provider_fn: Callable[[], str | None] | None = None,
 ) -> dict[str, Any]:
     """artemis_send_keys: validate + tmux send-keys to target pane (Track-C completion).
 
     Uses shared validate_send_payload (argus.send_keys.validator).
     Informational RejectError on validation failure — NO auto-migrate.
+    FIX-1: inline target-aware authority check after args resolved.
+    FIX-2: -l literal flag + -- delimiter in subprocess argv; leading-dash guard.
     """
     target_session_id: str = args["target_session_id"]
     payload: str = args["payload"]
@@ -386,6 +494,16 @@ async def handle_artemis_send_keys(
             ),
         )
 
+    # FIX-2 defense-in-depth: payload leading-dash argv injection guard.
+    if payload.startswith("-"):
+        raise RejectError(
+            reason="send_keys_argv_unsafe",
+            human_message=(
+                "artemis_send_keys: payload starts with '-' (argv injection risk)"
+            ),
+            correction_hint="payload must not start with '-'; prefix with a safe character",
+        )
+
     pane = await _resolve_session_pane(db, target_session_id)
     if pane is None:
         raise RejectError(
@@ -398,8 +516,26 @@ async def handle_artemis_send_keys(
             ),
         )
 
+    # FIX-2 defense-in-depth: pane leading-dash guard (DB-sourced; defense only).
+    if pane.startswith("-"):
+        raise RejectError(
+            reason="send_keys_argv_unsafe",
+            human_message=f"artemis_send_keys: pane {pane!r} starts with '-' (argv safety)",
+            correction_hint="pane starting with '-' is invalid; check session registration",
+        )
+
+    # FIX-1: target-aware authority check before tmux action.
+    _pid_lookup, _primary_provider = _get_gate_lookups(
+        _parent_id_lookup_fn, _primary_session_id_provider_fn
+    )
+    _check_target_authority(
+        caller_agent_id, target_session_id, "artemis_send_keys", _pid_lookup, _primary_provider
+    )
+
+    # FIX-2: -l (literal text) flag + -- (end-of-options) delimiter prevent payload
+    # starting with '-' from being interpreted as a tmux option by send-keys.
     result = subprocess.run(
-        ["tmux", "send-keys", "-t", pane, payload],
+        ["tmux", "send-keys", "-l", "-t", pane, "--", payload],
         capture_output=True,
     )
     if result.returncode != 0:

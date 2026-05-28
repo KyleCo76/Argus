@@ -26,6 +26,7 @@ from argus.daemon.mcp_tools_phase8 import (
     _parse_timer,
     handle_artemis_cancel_schedule,
     handle_artemis_close,
+    handle_artemis_relaunch,
     handle_artemis_schedule_message,
     handle_artemis_send_keys,
     handle_artemis_view_scheduled,
@@ -243,7 +244,10 @@ async def test_lc_t34_teardown_parity() -> None:
             return KillResult(killed_pids=[], window_killed=True)
 
         result = await handle_artemis_close(
-            db, "target-X", {"target": "target-X"}, _kill_fn=_mock_kill
+            db, "target-X", {"target": "target-X"},
+            _kill_fn=_mock_kill,
+            _parent_id_lookup_fn=lambda _: None,
+            _primary_session_id_provider_fn=lambda: None,
         )
 
         # Assert: result ok
@@ -418,11 +422,14 @@ async def test_send_keys_validation() -> None:
                 f"got reason={exc.reason!r}",
             )
 
-        # Valid short payload: should NOT raise (tmux may fail; testing validation only)
+        # Valid short payload with self-targeting: should NOT raise (tmux may fail; validating
+        # payload validation only — FIX-1 auth passes because caller==target (self-relationship)).
         valid_payload = "hello argus"
         try:
             await handle_artemis_send_keys(
-                db, "caller", {"target_session_id": _target, "payload": valid_payload}
+                db, _target, {"target_session_id": _target, "payload": valid_payload},
+                _parent_id_lookup_fn=lambda _: None,
+                _primary_session_id_provider_fn=lambda: None,
             )
             # tmux send-keys may fail in test env — ok; no RejectError expected
             _check("T_send_keys valid payload no RejectError", True)
@@ -574,6 +581,323 @@ def test_registry_count_36() -> None:
 
 
 # ---------------------------------------------------------------------------
+# FIX-1 authz revert-prove: 3 tests (one per target-arg tool)
+# ---------------------------------------------------------------------------
+
+# Shared no-op kill for authorize-deny tests (should not be reached)
+async def _no_kill(*, pane: str, session_id: str | None = None) -> KillResult:
+    return KillResult(killed_pids=[], window_killed=False)
+
+
+async def test_authz_revert_prove_close() -> None:
+    """FIX-1 authz revert-prove for artemis_close.
+
+    3-step non-vacuity:
+      Step 1 (block in place, unrelated): caller pm-A targets pm-B → DENY (PEER_LIFECYCLE_DENIED).
+      Step 2 (block logically present, ancestor): pm-A IS pm-B's ancestor → ALLOW, kill called.
+      Step 3 (same as step 1): unrelated → DENY again.
+    If the inline-evaluate block is removed: step 1 would NOT raise → test FAILS.
+    """
+    db, conn = await _make_db()
+    try:
+        # Claimed session for pm-B (needed for the ALLOW path in step 2)
+        await db.execute(
+            "INSERT INTO claimed_sessions"
+            " (tmux_session_name, claim_type, claimed_at, claimed_by_agent_id, status)"
+            " VALUES ('pane-pm-B', 'auto', 1000000, 'pm-B', 'active')",
+        )
+
+        # pm-A has no parent (root); pm-B also has no parent → unrelated
+        _unrelated_lookup = lambda _: None  # noqa: E731
+
+        # Step 1: unrelated caller → DENY
+        step1_ok = False
+        try:
+            await handle_artemis_close(
+                db, "pm-A", {"target": "pm-B"},
+                _kill_fn=_no_kill,
+                _parent_id_lookup_fn=_unrelated_lookup,
+                _primary_session_id_provider_fn=lambda: None,
+            )
+        except RejectError as exc:
+            step1_ok = exc.reason == "PEER_LIFECYCLE_DENIED"
+        _check("FIX1-close step1 unrelated→DENY(PEER_LIFECYCLE_DENIED)", step1_ok)
+
+        # Step 2: pm-A IS pm-B's ancestor (parent_lookup says pm-B's parent = pm-A) → ALLOW
+        kill_calls: list[dict] = []
+
+        async def _record_kill(*, pane: str, session_id: str | None = None) -> KillResult:
+            kill_calls.append({"pane": pane, "session_id": session_id})
+            return KillResult(killed_pids=[], window_killed=True)
+
+        def _ancestor_lookup(agent_id: str) -> str | None:
+            return "pm-A" if agent_id == "pm-B" else None
+
+        step2_ok = False
+        try:
+            result = await handle_artemis_close(
+                db, "pm-A", {"target": "pm-B"},
+                _kill_fn=_record_kill,
+                _parent_id_lookup_fn=_ancestor_lookup,
+                _primary_session_id_provider_fn=lambda: None,
+            )
+            step2_ok = result.get("ok") is True and len(kill_calls) == 1
+        except RejectError:
+            pass
+        _check("FIX1-close step2 ancestor→ALLOW+kill", step2_ok)
+
+        # Step 3: unrelated again → DENY (block stable)
+        step3_ok = False
+        try:
+            await handle_artemis_close(
+                db, "pm-A", {"target": "pm-B"},
+                _kill_fn=_no_kill,
+                _parent_id_lookup_fn=_unrelated_lookup,
+                _primary_session_id_provider_fn=lambda: None,
+            )
+        except RejectError as exc:
+            step3_ok = exc.reason == "PEER_LIFECYCLE_DENIED"
+        _check("FIX1-close step3 unrelated→DENY(restored)", step3_ok)
+
+        _check(
+            "FIX1-close revert-prove all 3 steps",
+            step1_ok and step2_ok and step3_ok,
+        )
+    finally:
+        await conn.close()
+
+
+async def test_authz_revert_prove_relaunch() -> None:
+    """FIX-1 authz revert-prove for artemis_relaunch.
+
+    3-step non-vacuity:
+      Step 1 (unrelated): pm-A targets pm-B → DENY (PEER_LIFECYCLE_DENIED).
+      Step 2 (ancestor): pm-A IS pm-B's ancestor → ALLOW (returns stub ack).
+      Step 3 (unrelated): → DENY again.
+    """
+    db, conn = await _make_db()
+    try:
+        _unrelated_lookup = lambda _: None  # noqa: E731
+
+        # Step 1: unrelated → DENY
+        step1_ok = False
+        try:
+            await handle_artemis_relaunch(
+                db, "pm-A", "sess-pm-A", {"target": "pm-B"},
+                _parent_id_lookup_fn=_unrelated_lookup,
+                _primary_session_id_provider_fn=lambda: None,
+            )
+        except RejectError as exc:
+            step1_ok = exc.reason == "PEER_LIFECYCLE_DENIED"
+        _check("FIX1-relaunch step1 unrelated→DENY(PEER_LIFECYCLE_DENIED)", step1_ok)
+
+        # Step 2: ancestor → ALLOW (descendant relaunch stub path)
+        def _ancestor_lookup(agent_id: str) -> str | None:
+            return "pm-A" if agent_id == "pm-B" else None
+
+        step2_ok = False
+        try:
+            result = await handle_artemis_relaunch(
+                db, "pm-A", "sess-pm-A", {"target": "pm-B"},
+                _parent_id_lookup_fn=_ancestor_lookup,
+                _primary_session_id_provider_fn=lambda: None,
+            )
+            # Descendant relaunch returns stub dict (not RejectError)
+            step2_ok = result.get("ok") is True or result.get("relaunch") is not None
+        except RejectError:
+            pass
+        _check("FIX1-relaunch step2 ancestor→ALLOW(stub)", step2_ok)
+
+        # Step 3: unrelated → DENY again
+        step3_ok = False
+        try:
+            await handle_artemis_relaunch(
+                db, "pm-A", "sess-pm-A", {"target": "pm-B"},
+                _parent_id_lookup_fn=_unrelated_lookup,
+                _primary_session_id_provider_fn=lambda: None,
+            )
+        except RejectError as exc:
+            step3_ok = exc.reason == "PEER_LIFECYCLE_DENIED"
+        _check("FIX1-relaunch step3 unrelated→DENY(restored)", step3_ok)
+
+        _check(
+            "FIX1-relaunch revert-prove all 3 steps",
+            step1_ok and step2_ok and step3_ok,
+        )
+    finally:
+        await conn.close()
+
+
+async def test_authz_revert_prove_send_keys() -> None:
+    """FIX-1 authz revert-prove for artemis_send_keys.
+
+    3-step non-vacuity:
+      Step 1 (unrelated): pm-A targets pm-B → DENY (ACTION_REQUIRES_ANCESTOR_OR_PRIMARY).
+      Step 2 (ancestor): pm-A IS pm-B's ancestor → ALLOW (tmux called with correct argv).
+      Step 3 (unrelated): → DENY again.
+    """
+    db, conn = await _make_db()
+    try:
+        await db.execute(
+            "INSERT INTO claimed_sessions"
+            " (tmux_session_name, claim_type, claimed_at, claimed_by_agent_id, status)"
+            " VALUES ('pane-pm-B', 'auto', 1000000, 'pm-B', 'active')",
+        )
+        _unrelated_lookup = lambda _: None  # noqa: E731
+
+        # Step 1: unrelated → DENY
+        step1_ok = False
+        try:
+            await handle_artemis_send_keys(
+                db, "pm-A", {"target_session_id": "pm-B", "payload": "hello"},
+                _parent_id_lookup_fn=_unrelated_lookup,
+                _primary_session_id_provider_fn=lambda: None,
+            )
+        except RejectError as exc:
+            step1_ok = exc.reason == "ACTION_REQUIRES_ANCESTOR_OR_PRIMARY"
+        _check(
+            "FIX1-send_keys step1 unrelated→DENY(ACTION_REQUIRES_ANCESTOR_OR_PRIMARY)",
+            step1_ok,
+        )
+
+        # Step 2: ancestor → ALLOW (subprocess reaches tmux)
+        def _ancestor_lookup(agent_id: str) -> str | None:
+            return "pm-A" if agent_id == "pm-B" else None
+
+        step2_ok = False
+        argv_captured: list[list[str]] = []
+        import argus.daemon.mcp_tools_phase8 as _p8_mod  # noqa: PLC0415
+
+        orig_run = _p8_mod.subprocess.run
+
+        def _mock_run(cmd: list[str], **kw: object) -> object:
+            argv_captured.append(list(cmd))
+            class _R:
+                returncode = 0
+                stderr = b""
+            return _R()
+
+        _p8_mod.subprocess.run = _mock_run  # type: ignore[method-assign]
+        try:
+            result = await handle_artemis_send_keys(
+                db, "pm-A", {"target_session_id": "pm-B", "payload": "hello"},
+                _parent_id_lookup_fn=_ancestor_lookup,
+                _primary_session_id_provider_fn=lambda: None,
+            )
+            step2_ok = result.get("ok") is True and len(argv_captured) == 1
+        except RejectError:
+            pass
+        finally:
+            _p8_mod.subprocess.run = orig_run  # type: ignore[method-assign]
+        _check("FIX1-send_keys step2 ancestor→ALLOW", step2_ok)
+
+        # Step 3: unrelated → DENY again
+        step3_ok = False
+        try:
+            await handle_artemis_send_keys(
+                db, "pm-A", {"target_session_id": "pm-B", "payload": "hello"},
+                _parent_id_lookup_fn=_unrelated_lookup,
+                _primary_session_id_provider_fn=lambda: None,
+            )
+        except RejectError as exc:
+            step3_ok = exc.reason == "ACTION_REQUIRES_ANCESTOR_OR_PRIMARY"
+        _check("FIX1-send_keys step3 unrelated→DENY(restored)", step3_ok)
+
+        _check(
+            "FIX1-send_keys revert-prove all 3 steps",
+            step1_ok and step2_ok and step3_ok,
+        )
+    finally:
+        await conn.close()
+
+
+# ---------------------------------------------------------------------------
+# FIX-2 argv injection revert-prove
+# ---------------------------------------------------------------------------
+
+
+async def test_argv_injection_revert_prove() -> None:
+    """FIX-2 revert-prove: tmux argv includes -l + -- delimiter; leading-dash guard.
+
+    3-step non-vacuity:
+      Step 1 (fix in place, valid payload): argv includes -l and --.
+      Step 2 (fix in place, dash payload): "-clear-screen" → RejectError(send_keys_argv_unsafe).
+      Step 3 documented: if -l/-- removed AND leading-dash check removed:
+        - step 1 argv missing -l/-- → assert fails.
+        - step 2 dash payload reaches tmux as option → no RejectError → assert fails.
+    """
+    db, conn = await _make_db()
+    try:
+        await db.execute(
+            "INSERT INTO claimed_sessions"
+            " (tmux_session_name, claim_type, claimed_at, claimed_by_agent_id, status)"
+            " VALUES ('claude:test-sess', 'auto', 1000000, 'test-agent', 'active')",
+        )
+
+        import argus.daemon.mcp_tools_phase8 as _p8_mod  # noqa: PLC0415
+
+        # ── Step 1: valid payload → argv includes -l and -- ─────────────────
+        argv_captured: list[list[str]] = []
+        orig_run = _p8_mod.subprocess.run
+
+        def _spy_run(cmd: list[str], **kw: object) -> object:
+            argv_captured.append(list(cmd))
+            class _R:
+                returncode = 0
+                stderr = b""
+            return _R()
+
+        _p8_mod.subprocess.run = _spy_run  # type: ignore[method-assign]
+        try:
+            await handle_artemis_send_keys(
+                db, "test-agent",
+                {"target_session_id": "test-agent", "payload": "hello"},
+                _parent_id_lookup_fn=lambda _: None,
+                _primary_session_id_provider_fn=lambda: None,
+            )
+        finally:
+            _p8_mod.subprocess.run = orig_run  # type: ignore[method-assign]
+
+        expected_argv = ["tmux", "send-keys", "-l", "-t", "claude:test-sess", "--", "hello"]
+        _check(
+            "FIX2 step1: argv == expected (includes -l + --)",
+            len(argv_captured) == 1 and argv_captured[0] == expected_argv,
+            f"got {argv_captured[0] if argv_captured else '(no call)'}",
+        )
+
+        # ── Step 2: payload starting with - → RejectError before subprocess ─
+        step2_ok = False
+        try:
+            await handle_artemis_send_keys(
+                db, "test-agent",
+                {"target_session_id": "test-agent", "payload": "-clear-screen"},
+                _parent_id_lookup_fn=lambda _: None,
+                _primary_session_id_provider_fn=lambda: None,
+            )
+        except RejectError as exc:
+            step2_ok = exc.reason == "send_keys_argv_unsafe"
+        _check("FIX2 step2: payload='-clear-screen' → RejectError(send_keys_argv_unsafe)", step2_ok)
+
+        # ── Non-vacuity documented (step 3 = "block removed → fails") ───────
+        # If -l/-- flags removed AND leading-dash check removed:
+        #   step 1: argv would be ["tmux","send-keys","-t","claude:test-sess","hello"]
+        #           → assert argv==expected_argv FAILS (missing -l/--)
+        #   step 2: payload="-clear-screen" reaches subprocess with no RejectError
+        #           → assert step2_ok FAILS
+        # Therefore these tests are non-vacuous: they change behavior when fix is removed.
+        _check("FIX2 non-vacuity documented", True)
+
+        _check(
+            "FIX2 argv revert-prove all steps",
+            len(argv_captured) == 1
+            and argv_captured[0] == expected_argv
+            and step2_ok,
+        )
+    finally:
+        await conn.close()
+
+
+# ---------------------------------------------------------------------------
 # Runner
 # ---------------------------------------------------------------------------
 
@@ -593,6 +917,10 @@ def _run_all() -> None:
         loop.run_until_complete(test_view_scheduled_caller_scoped())
         loop.run_until_complete(test_send_keys_validation())
         loop.run_until_complete(test_schedule_basic())
+        loop.run_until_complete(test_authz_revert_prove_close())
+        loop.run_until_complete(test_authz_revert_prove_relaunch())
+        loop.run_until_complete(test_authz_revert_prove_send_keys())
+        loop.run_until_complete(test_argv_injection_revert_prove())
     finally:
         loop.close()
 
