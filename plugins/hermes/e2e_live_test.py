@@ -392,6 +392,19 @@ async def test_e2e_6msg_no_multi_fire() -> None:
                 msg_id,
             )
 
+            # (C) on-failure pane dump — diagnostic for PM-Hermes wake-race investigation.
+            if wake_counts[msg_id] != 1 or post_read_counts[msg_id] != 0:
+                _dump = subprocess.run(
+                    ["tmux", "capture-pane", "-p", "-S", "-3000", "-t", wake_pane],
+                    capture_output=True, text=True, check=False,
+                ).stdout
+                _log.error(
+                    "WAKE-ANOMALY iter=%d/6 msg_id=%s pane=%s wake_count=%d "
+                    "post_read=%d; full pane (last 3000 lines):\n%s",
+                    i + 1, msg_id, wake_pane,
+                    wake_counts[msg_id], post_read_counts[msg_id], _dump,
+                )
+
         # Assertions 1 + 2 — TEETH-tested via meta-tests
         _assert_wake_per_msg(wake_counts)
         _assert_no_post_read_wakes(post_read_counts)
@@ -579,6 +592,17 @@ async def test_e2e_sse_reconnect() -> None:
         count_before = _count_msg_wakes_in_pane(spec_h2.pane, "reconnect-probe")
         await broker.send(spec_sender.hermes_id, spec_h2.hermes_id, "reconnect-probe")
         count_after = await _poll_for_new_wake(spec_h2.pane, "reconnect-probe", count_before)
+        # (C) on-failure pane dump — diagnostic for PM-Hermes rebind/reconnect investigation.
+        if count_after <= count_before:
+            _dump = subprocess.run(
+                ["tmux", "capture-pane", "-p", "-S", "-3000", "-t", spec_h2.pane],
+                capture_output=True, text=True, check=False,
+            ).stdout
+            _log.error(
+                "SSE-RECONNECT ANOMALY pane=%s count_before=%d count_after=%d; "
+                "full pane (last 3000 lines):\n%s",
+                spec_h2.pane, count_before, count_after, _dump,
+            )
         assert count_after > count_before, (
             f"wake did not arrive at C2 after SSE reconnect "
             f"(count_before={count_before} count_after={count_after}); "
