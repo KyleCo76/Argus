@@ -1,9 +1,10 @@
-"""RejectError smoke-test — shape, frozen, import, audit-row integration.
+"""RejectError smoke-test — shape, raise patterns, import, audit-row integration.
 
 Tests:
  1. Importable from argus.errors.
  2. Shape: exactly {reason, human_message, correction_hint}.
- 3. Frozen: assigning a field raises FrozenInstanceError.
+ 3. Raise patterns (FrozenInstanceError-fix regression): plain raise, raise X from Y,
+    and .with_traceback() all work WITHOUT FrozenInstanceError.
  4. Sample rejection emits exactly ONE audit row via the existing _write_audit_row chain.
 
 Run: .venv/bin/python argus/errors_test.py
@@ -12,6 +13,7 @@ Run: .venv/bin/python argus/errors_test.py
 import dataclasses
 import os
 import sqlite3
+import sys
 import tempfile
 
 
@@ -35,21 +37,66 @@ def test_import_and_shape() -> None:
     print("PASS cell 1: RejectError importable + 3-field shape correct")
 
 
-def test_frozen() -> None:
-    """Cell 2: RejectError is frozen — assigning a field raises FrozenInstanceError."""
+def test_raise_patterns_no_frozeninstanceerror() -> None:
+    """Cell 2: raise/re-raise patterns work WITHOUT FrozenInstanceError.
+
+    With @dataclass(frozen=True), Python's exception machinery auto-mutates
+    __traceback__ on raise and __cause__/__context__ on 'raise X from Y',
+    causing FrozenInstanceError. Dropping frozen=True (keeping slots=True) fixes
+    this. Three patterns all verified:
+      - plain raise + catch
+      - raise OtherError from caught_reject_error (chained)
+      - RejectError(...).with_traceback(tb)
+    """
     from argus.errors import RejectError
 
-    err = RejectError(
-        reason="test_frozen",
-        human_message="immutable",
-        correction_hint="cannot change",
+    # Pattern 1: plain raise
+    raised_ok = False
+    try:
+        raise RejectError(
+            reason="handoff_pointer_overflow",
+            human_message="test plain raise",
+            correction_hint="n/a",
+        )
+    except RejectError as e:
+        assert e.reason == "handoff_pointer_overflow"
+        raised_ok = True
+    assert raised_ok, "plain raise did not raise RejectError"
+
+    # Pattern 2: raise OtherError from caught RejectError (chained exception)
+    try:
+        try:
+            raise RejectError(
+                reason="inner_reason",
+                human_message="inner reject",
+                correction_hint="n/a",
+            )
+        except RejectError as inner:
+            raise RuntimeError("outer") from inner
+    except RuntimeError as outer:
+        cause = outer.__cause__
+        assert isinstance(cause, RejectError), (
+            f"expected __cause__ to be RejectError; got {type(cause)}"
+        )
+        assert cause.reason == "inner_reason"
+
+    # Pattern 3: .with_traceback()
+    try:
+        raise ValueError("seed traceback")
+    except ValueError:
+        tb = sys.exc_info()[2]
+
+    chained = RejectError(
+        reason="with_tb_test",
+        human_message="testing with_traceback",
+        correction_hint="n/a",
     )
     try:
-        err.reason = "mutated"  # type: ignore[misc]
-        raise AssertionError("expected FrozenInstanceError; assignment succeeded")
-    except dataclasses.FrozenInstanceError:
-        pass
-    print("PASS cell 2: frozen — assignment raises FrozenInstanceError")
+        raise chained.with_traceback(tb)
+    except RejectError as e:
+        assert e.reason == "with_tb_test"
+
+    print("PASS cell 2: raise patterns (plain, chained, with_traceback) — no FrozenInstanceError")
 
 
 def test_is_exception() -> None:
@@ -127,7 +174,7 @@ def test_sample_rejection_emits_audit_row() -> None:
 
 def main() -> int:
     test_import_and_shape()
-    test_frozen()
+    test_raise_patterns_no_frozeninstanceerror()
     test_is_exception()
     test_sample_rejection_emits_audit_row()
     print("\nPASS: all 4 RejectError cells")

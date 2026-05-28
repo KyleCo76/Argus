@@ -9,7 +9,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 
-@dataclass(frozen=True)
+@dataclass(slots=True)
 class RejectError(Exception):
     reason: str           # machine-readable code, e.g. "crew_not_owned_by_caller"
     human_message: str    # what went wrong
