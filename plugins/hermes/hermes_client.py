@@ -6,15 +6,20 @@ This module OWNS shape constants and enums — other workers import from here, d
 """
 from __future__ import annotations
 
+import json
 import logging
 import secrets
 import time
 import uuid
 from dataclasses import dataclass
 from enum import Enum
-from typing import NoReturn, Protocol, runtime_checkable
+from typing import Protocol, runtime_checkable
 
-from pydantic import BaseModel
+from mcp import ClientSession
+from mcp.client.streamable_http import streamablehttp_client
+from mcp.shared.exceptions import McpError
+from mcp.types import TextContent, TextResourceContents
+from pydantic import AnyUrl, BaseModel
 
 from argus.errors import RejectError
 from argus.plugin.hermes_name_resolver import AgentId
@@ -137,47 +142,212 @@ class HermesTransport(Protocol):
 
 
 # ---------------------------------------------------------------------------
-# LiveHermesTransport — LOUD STUB (Track H must land before this is usable)
+# LiveHermesTransport — real streamable-HTTP MCP broker client
 # ---------------------------------------------------------------------------
 
 
 class LiveHermesTransport:
-    """Live HTTP/SSE/MCP transport for the real Hermes server.
+    """Live HTTP/MCP transport for the Hermes server (BROKER connection).
 
-    STUBBED LOUD: Track H (the Hermes server) is not built yet.
-    Every call raises RejectError(reason="hermes_transport_not_built").
-    Replace the stub body in each method when Track H lands.
+    Per-call connection model: open streamablehttp_client → ClientSession →
+    initialize() → call/read → close on every method call. Correctness-first
+    for localhost e2e; persistent sessions are a later optimization.
+
+    Auth: X-Hermes-Broker header carries the broker secret on every request.
     """
 
-    def _reject(self) -> NoReturn:
-        _log.warning(
-            "LiveHermesTransport called — Track H (Hermes server) not built yet; "
-            "use FakeHermesTransport for development and tests."
-        )
+    def __init__(self, base_url: str, broker_secret: str) -> None:
+        if not broker_secret or not broker_secret.strip():
+            _log.warning(
+                "LiveHermesTransport: blank broker_secret rejected (len=%d)",
+                len(broker_secret),
+            )
+            raise RejectError(
+                reason="hermes_broker_secret_blank",
+                human_message="broker_secret must be non-empty and non-blank.",
+                correction_hint=(
+                    "Pass the same secret injected into 'hermes serve --broker-secret'. "
+                    "A blank secret is fail-OPEN-adjacent and is rejected at construction."
+                ),
+            )
+        self._base_url = base_url
+        self._broker_secret = broker_secret
+
+    async def _call_tool(self, name: str, arguments: dict) -> dict:
+        """Open a per-call broker connection, call a tool, return result dict."""
+        headers = {"X-Hermes-Broker": self._broker_secret}
+        try:
+            async with streamablehttp_client(self._base_url, headers=headers) as (rs, ws, _):
+                async with ClientSession(rs, ws) as session:
+                    await session.initialize()
+                    result = await session.call_tool(name, arguments=arguments)
+        except McpError as exc:
+            _log.warning(
+                "LiveHermesTransport: protocol error calling %s (endpoint len=%d): %s",
+                name,
+                len(self._base_url),
+                exc,
+            )
+            raise RejectError(
+                reason="hermes_protocol_error",
+                human_message=str(exc),
+                correction_hint="MCP protocol error; check server health and connectivity.",
+            ) from exc
+        except RejectError:
+            raise
+        except Exception as exc:
+            _log.warning(
+                "LiveHermesTransport: transport error calling %s (endpoint len=%d): %s",
+                name,
+                len(self._base_url),
+                exc,
+            )
+            raise RejectError(
+                reason="hermes_protocol_error",
+                human_message=str(exc),
+                correction_hint="Transport error; check server health and connectivity.",
+            ) from exc
+
+        if result.isError:
+            err_text = " ".join(
+                c.text for c in result.content if isinstance(c, TextContent)
+            ).strip()
+            _log.warning(
+                "LiveHermesTransport: server error from %s (endpoint len=%d): %s",
+                name,
+                len(self._base_url),
+                err_text,
+            )
+            raise RejectError(
+                reason="hermes_tool_error",
+                human_message=err_text,
+                correction_hint="server rejected the call; see human_message",
+            )
+
+        # Prefer structuredContent (already a dict); fall back to JSON-decoding first TextContent
+        if result.structuredContent is not None:
+            return result.structuredContent
+        for item in result.content:
+            if isinstance(item, TextContent):
+                return json.loads(item.text)
         raise RejectError(
-            reason="hermes_transport_not_built",
-            human_message="The Hermes server (Track H) has not been built yet.",
-            correction_hint=(
-                "Track H must land before the live transport is usable. "
-                "Use FakeHermesTransport for development and testing."
-            ),
+            reason="hermes_malformed_result",
+            human_message=f"tool {name!r} returned empty/unparseable content",
+            correction_hint="Expected structuredContent or TextContent with JSON.",
         )
+
+    def _validate_keys(self, name: str, data: dict, required: list[str]) -> None:
+        missing = [k for k in required if k not in data]
+        if missing:
+            raise RejectError(
+                reason="hermes_malformed_result",
+                human_message=f"tool {name!r} response missing keys: {missing}",
+                correction_hint="Server response does not match the AGREED shape.",
+            )
+
+    async def _read_resource(self, uri: str) -> list[dict]:
+        """Open a per-call broker connection, read a resource, unwrap rows list."""
+        headers = {"X-Hermes-Broker": self._broker_secret}
+        try:
+            async with streamablehttp_client(self._base_url, headers=headers) as (rs, ws, _):
+                async with ClientSession(rs, ws) as session:
+                    await session.initialize()
+                    result = await session.read_resource(AnyUrl(uri))
+        except McpError as exc:
+            _log.warning(
+                "LiveHermesTransport: protocol error reading resource (endpoint len=%d): %s",
+                len(self._base_url),
+                exc,
+            )
+            raise RejectError(
+                reason="hermes_protocol_error",
+                human_message=str(exc),
+                correction_hint="MCP protocol error; check server health and connectivity.",
+            ) from exc
+        except RejectError:
+            raise
+        except Exception as exc:
+            _log.warning(
+                "LiveHermesTransport: transport error reading resource (endpoint len=%d): %s",
+                len(self._base_url),
+                exc,
+            )
+            raise RejectError(
+                reason="hermes_protocol_error",
+                human_message=str(exc),
+                correction_hint="Transport error; check server health and connectivity.",
+            ) from exc
+
+        if not result.contents:
+            raise RejectError(
+                reason="hermes_malformed_result",
+                human_message=f"resource {uri!r} returned empty contents",
+                correction_hint="Expected JSON-encoded resource contents.",
+            )
+        first_content = result.contents[0]
+        if not isinstance(first_content, TextResourceContents):
+            raise RejectError(
+                reason="hermes_malformed_result",
+                human_message=f"resource {uri!r} returned non-text content",
+                correction_hint="Expected TextResourceContents with JSON-encoded body.",
+            )
+        data = json.loads(first_content.text)
+        if "rows" not in data:
+            raise RejectError(
+                reason="hermes_malformed_result",
+                human_message=f"resource {uri!r} response missing 'rows' key",
+                correction_hint="Expected wrapper {rows, count} shape (AGREED §shape-deltas b).",
+            )
+        return data["rows"]
 
     async def transport_send(
         self, sender_uuid: str, recipient_uuid: str, content: str
     ) -> dict:
-        self._reject()
+        data = await self._call_tool(
+            "hermes_message",
+            {"sender_uuid": sender_uuid, "recipient_uuid": recipient_uuid, "content": content},
+        )
+        self._validate_keys(
+            "hermes_message", data, ["msg_id", "send_state", "seq", "recipient_uuid", "ts"]
+        )
+        return data
 
     async def transport_read(self, message_uuid: str) -> dict:
-        self._reject()
+        data = await self._call_tool("hermes_read", {"message_uuid": message_uuid})
+        self._validate_keys(
+            "hermes_read",
+            data,
+            ["msg_id", "sender_uuid", "recipient_uuid", "content", "seq", "ts", "read_state"],
+        )
+        return data
 
     async def transport_register(
         self, session_id: str, hermes_id: str, correlation_token: str
     ) -> dict:
-        self._reject()
+        data = await self._call_tool(
+            "hermes_register",
+            {
+                "session_id": session_id,
+                "hermes_id": hermes_id,
+                "correlation_token": correlation_token,
+            },
+        )
+        self._validate_keys(
+            "hermes_register",
+            data,
+            ["hermes_id", "registered", "prior_connection_evicted", "inbox_unread"],
+        )
+        return data
 
     async def transport_reassign(self, session_id: str, hermes_id: str) -> dict:
-        self._reject()
+        data = await self._call_tool(
+            "hermes_reassign",
+            {"session_id": session_id, "hermes_id": hermes_id},
+        )
+        self._validate_keys(
+            "hermes_reassign", data, ["reassigned", "hermes_id", "prior_session_id"]
+        )
+        return data
 
     async def transport_view_inbox(
         self,
@@ -186,10 +356,13 @@ class LiveHermesTransport:
         limit: int,
         before_seq: int | None,
     ) -> list[dict]:
-        self._reject()
+        uri = f"hermes://inbox/{hermes_id}?state={state}&limit={limit}"
+        if before_seq is not None:
+            uri += f"&before_seq={before_seq}"
+        return await self._read_resource(uri)
 
     async def transport_dlq(self, sender_uuid: str, limit: int) -> list[dict]:
-        self._reject()
+        return await self._read_resource(f"hermes://dlq/{sender_uuid}?limit={limit}")
 
 
 # ---------------------------------------------------------------------------

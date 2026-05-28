@@ -8,9 +8,13 @@ from __future__ import annotations
 
 import json
 import logging
+import os
+import secrets
 import shutil
 import sqlite3
+import subprocess
 import time
+import uuid
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -70,12 +74,26 @@ _broker_override: HermesBrokerClient | None = None
 def get_broker() -> HermesBrokerClient:
     """Return the process broker client.
 
-    Production: LiveHermesTransport (loud stub until Track H lands — expected/correct).
+    Production: LiveHermesTransport wired via HERMES_SERVER_URL + HERMES_BROKER_SECRET env.
     Tests: inject via _broker_override before calling send_message/read_message.
     """
     if _broker_override is not None:
         return _broker_override
-    return HermesBrokerClient(LiveHermesTransport())
+    url = os.environ.get("HERMES_SERVER_URL", "http://127.0.0.1:9876/mcp")
+    secret = os.environ.get("HERMES_BROKER_SECRET")
+    if not secret or not secret.strip():
+        raise RejectError(
+            reason="hermes_broker_secret_unset",
+            human_message=(
+                "HERMES_BROKER_SECRET env var must be set to the same secret "
+                "passed to 'hermes serve --broker-secret'."
+            ),
+            correction_hint=(
+                "The launcher must inject the IDENTICAL secret into both "
+                "'hermes serve' and the plugin process."
+            ),
+        )
+    return HermesBrokerClient(LiveHermesTransport(base_url=url, broker_secret=secret))
 
 
 # ---------------------------------------------------------------------------
@@ -294,15 +312,127 @@ class _LoudSpawnSetup:
         )
 
 
+# Production base path for worker workdirs (patchable in tests via _SPAWN_REPO_ROOT).
+_SPAWN_REPO_ROOT: Path = Path("/home/claude/Projects/kyle-projects/argus")
+
+# Path to HERMES_SERVER_URL default — same default as get_broker().
+_HERMES_SERVER_URL_DEFAULT: str = "http://127.0.0.1:9876/mcp"
+
+_CLAUDEMD_EXCLUDES: list[str] = [
+    "/home/claude/Projects/CLAUDE.md",
+    "/home/claude/Projects/kyle-projects/argus/CLAUDE.md",
+    "/home/claude/Projects/kyle-projects/argus/tl-hermes-plugin/CLAUDE.md",
+]
+
+
+class _LiveSpawnSetup:
+    """Production spawn-setup: tmux new-window + workdir + .mcp.json + CLAUDE.md.
+
+    Single-token invariant (AGREED ask-3): ONE T = secrets.token_hex(16) is BOTH
+    LaunchSpec.correlation_token AND ?ht=T in .mcp.json. broker.register(..., T) then
+    resolves identity by the same token — round-trip holds by construction.
+    """
+
+    async def issue_launch(
+        self,
+        agent_id: AgentId,
+        role: str,
+        parent_id: AgentId | None,
+    ) -> LaunchSpec:
+        # Step 1: single-token T — the single-token invariant (AGREED ask-3).
+        # T is BOTH LaunchSpec.correlation_token AND ?ht=T in .mcp.json.
+        T = secrets.token_hex(16)  # noqa: N806  (single-char name matches AGREED notation)
+
+        session_id = str(uuid.uuid4())
+        workdir = _SPAWN_REPO_ROOT / str(agent_id)
+        pane = f"claude:{agent_id}"
+        hermes_id: AgentId = str(agent_id)  # V3: hermes_id IS agent_id (both UUIDs)
+
+        if workdir.exists():
+            raise RejectError(
+                reason="spawn_workdir_collision",
+                human_message=f"workdir {workdir} already exists; cannot spawn {agent_id!r}.",
+                correction_hint=(
+                    "Tear down the previous workdir or choose a different agent_id. "
+                    "LC-T34: spawn teardown removes workdir; if it persists, clean manually."
+                ),
+            )
+
+        # Create workdir and .claude/ config
+        (workdir / ".claude").mkdir(parents=True)
+
+        # PRE-TRUST: bypassPermissions skips the "trust this folder?" dialog (banked doctrine).
+        (workdir / ".claude" / "settings.json").write_text(
+            json.dumps({"permissions": {"defaultMode": "bypassPermissions"}}),
+            encoding="utf-8",
+        )
+        (workdir / ".claude" / "settings.local.json").write_text(
+            json.dumps({"claudeMdExcludes": _CLAUDEMD_EXCLUDES}),
+            encoding="utf-8",
+        )
+
+        # Write .mcp.json: channel-conn URL with ?ht=T (single-token invariant).
+        server_url = os.environ.get("HERMES_SERVER_URL", _HERMES_SERVER_URL_DEFAULT)
+        mcp_json = {"mcpServers": {"hermes": {"type": "http", "url": f"{server_url}?ht={T}"}}}
+        (workdir / ".mcp.json").write_text(json.dumps(mcp_json), encoding="utf-8")
+
+        # Minimal CLAUDE.md (spawn prompt is the source of truth).
+        parent_str = str(parent_id) if parent_id is not None else "parent"
+        (workdir / "CLAUDE.md").write_text(
+            f"# {agent_id} — Argus V3 worker (sonnet)\n\n"
+            f"You are a bounded one-shot implementation worker for the Artemis V3 build.\n"
+            f"Parent: **{parent_str}**. Your full task lives in your spawn prompt "
+            f"(/tmp/{agent_id}-initial-prompt.txt) — read it and follow it exactly.\n"
+            f"Do NOT assume any TL/PM/CEO identity. This CLAUDE.md is intentionally minimal;\n"
+            f"the spawn prompt is your only source of truth. Comms = send-keys (L0).\n",
+            encoding="utf-8",
+        )
+
+        # Launch the worker pane.
+        # DEPENDENCY NOTE: verify_launch (argus.exec.session_safety) does NOT send the
+        # triple-Enter dialog dismiss. bypassPermissions pre-trusts the folder so the
+        # "trust folder?" dialog is skipped, but a new settings.json warning dialog may
+        # appear in older CC versions. TL-Argus must ensure verify_launch sends Enter
+        # (or an equivalent dismiss) before pane_ready polling begins.
+        subprocess.run(
+            [
+                "tmux",
+                "new-window",
+                "-d",
+                "-t",
+                "claude:",
+                "-n",
+                str(agent_id),
+                "-c",
+                str(workdir),
+                f"claude --model sonnet --session-id {session_id}",
+            ],
+            check=True,
+        )
+
+        return LaunchSpec(
+            session_id=session_id,
+            pane=pane,
+            workdir=workdir,
+            hermes_id=hermes_id,
+            correlation_token=T,
+        )
+
+
 # Test injection point: replace with FakeSpawnSetup in tests.
 _spawn_setup_override: SpawnSetup | None = None
 
 
 def get_spawn_setup() -> SpawnSetup:
-    """Return the injectable spawn-setup (issue_launch) seam (LOUD stub until Phase 6 lands)."""
+    """Return the spawn-setup (issue_launch) seam.
+
+    Production: _LiveSpawnSetup (tmux new-window + workdir + .mcp.json + correlation token).
+    Fallback: _LoudSpawnSetup if _LiveSpawnSetup is unavailable (should not happen in practice).
+    Tests: inject via _spawn_setup_override.
+    """
     if _spawn_setup_override is not None:
         return _spawn_setup_override
-    return _LoudSpawnSetup()
+    return _LiveSpawnSetup()
 
 
 # ---------------------------------------------------------------------------

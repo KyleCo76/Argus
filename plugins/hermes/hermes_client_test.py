@@ -160,17 +160,12 @@ async def test_view_inbox_read_state_neutral(
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.asyncio
-async def test_live_transport_raises_reject_error() -> None:
-    """LiveHermesTransport raises RejectError(reason='hermes_transport_not_built') on every call.
+def test_live_transport_raises_on_blank_secret() -> None:
+    """LiveHermesTransport rejects a blank broker_secret at construction (fail-OPEN guard).
 
-    Track H not built yet — stub must be loud (never silently pass or return empty dict).
+    Mirrors BrokerCredential.__post_init__ on the server side (auth.py).
     """
-    live = LiveHermesTransport()
-    live_client = HermesBrokerClient(live)  # type: ignore[arg-type]
-
     with pytest.raises(RejectError) as exc_info:
-        await live_client.send("pm-artemis", "tl-hermes-plugin", "test")
+        LiveHermesTransport(base_url="http://127.0.0.1:9876/mcp", broker_secret="")
     err = exc_info.value
-    assert err.reason == "hermes_transport_not_built"
-    assert "Track H" in err.correction_hint
+    assert err.reason == "hermes_broker_secret_blank"
