@@ -16,6 +16,7 @@ dependencies = [
 
 [project.scripts]
 artemis-ctl = "artemis.ctl:main"
+artemis-daemon = "artemis.daemon.server:main"
 
 [build-system]
 requires = ["hatchling"]

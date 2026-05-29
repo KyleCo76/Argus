@@ -1,0 +1,13 @@
+[Unit]
+Description=Artemis daemon (tmux + Claude Code session orchestrator)
+After=network.target
+
+[Service]
+Type=notify
+ExecStart=%h/.local/bin/artemis-daemon
+RuntimeDirectory=artemis
+Restart=on-failure
+# Type=notify pairs with artemis/daemon/systemd_notify.py sd_notify integration.
+
+[Install]
+WantedBy=default.target
