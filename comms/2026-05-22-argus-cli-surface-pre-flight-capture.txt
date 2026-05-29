@@ -1,19 +1,19 @@
-===HELP_OUTPUT===
-Captured 2026-05-22 by PM-Argus for DRAFT-3 #8 pre-flight discipline
-
-=== argus-ctl --help (top-level) ===
+=== argus-ctl --help ===
 usage: argus-ctl [-h]
-                 {claim-session,force-release-primary,heartbeat,reclaim-session,release-session,rollback-plugin,rotate-break-glass,upgrade-plugin}
+                 {acquire-primary,claim-session,force-release-primary,heartbeat,mint-break-glass,reclaim-session,release-session,rollback-plugin,rotate-break-glass,upgrade-plugin}
                  ...
 
 Argus admin CLI
 
 positional arguments:
-  {claim-session,force-release-primary,heartbeat,reclaim-session,release-session,rollback-plugin,rotate-break-glass,upgrade-plugin}
+  {acquire-primary,claim-session,force-release-primary,heartbeat,mint-break-glass,reclaim-session,release-session,rollback-plugin,rotate-break-glass,upgrade-plugin}
+    acquire-primary     Acquire primary lock for the given agent_id
     claim-session       Claim a tmux session for Argus governance.
     force-release-primary
                         Admin override: force-release current primary
     heartbeat           Poke primary heartbeat
+    mint-break-glass    First-mint break-glass token (bootstrap). Use rotate-
+                        break-glass for replacement.
     reclaim-session     Break-glass-auth: forcibly reclaim primary session
     release-session     Release a previously-claimed tmux session.
     rollback-plugin     Restore a plugin to the last backed-up manifest.
@@ -50,13 +50,6 @@ positional arguments:
 options:
   -h, --help  show this help message and exit
 
-=== argus-ctl heartbeat --help ===
-usage: argus-ctl heartbeat [-h] --agent-id AGENT_ID
-
-options:
-  -h, --help           show this help message and exit
-  --agent-id AGENT_ID  Primary agent_id
-
 === argus-ctl force-release-primary --help ===
 usage: argus-ctl force-release-primary [-h] --by-agent-id BY_AGENT_ID
                                        [--token TOKEN]
@@ -78,6 +71,13 @@ options:
                         Caller agent_id
   --token TOKEN         Break-glass token (hex). If omitted, prompts via
                         getpass.
+
+=== argus-ctl heartbeat --help ===
+usage: argus-ctl heartbeat [-h] --agent-id AGENT_ID
+
+options:
+  -h, --help           show this help message and exit
+  --agent-id AGENT_ID  Primary agent_id
 
 === argus-ctl upgrade-plugin --help ===
 usage: argus-ctl upgrade-plugin [-h] --manifest PATH [--plugins-dir PATH]
@@ -119,10 +119,17 @@ options:
   --token TOKEN         CURRENT active break-glass token (hex). If omitted,
                         prompts via getpass.
 
-
-=== argus-ctl acquire-primary --help (added 2026-05-22 DRAFT-4 prep) ===
+=== argus-ctl acquire-primary --help ===
 usage: argus-ctl acquire-primary [-h] --agent-id AGENT_ID
 
 options:
   -h, --help           show this help message and exit
   --agent-id AGENT_ID  Caller agent_id requesting primary lock
+
+=== argus-ctl mint-break-glass --help ===
+usage: argus-ctl mint-break-glass [-h] --by-agent-id BY_AGENT_ID
+
+options:
+  -h, --help            show this help message and exit
+  --by-agent-id BY_AGENT_ID
+                        Caller agent_id (audit accountability)

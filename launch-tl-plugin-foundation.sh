@@ -1,24 +1,25 @@
 #!/bin/bash
-# Launch tl-plugin-foundation (sub-TL of conceptual TL-Plugin-Architecture parent).
-# Adapted from launch-tl-daemon-core.sh — same structure; different identity.
+# Launch tl-plugin-foundation — Argus Phase F TL (Plugin Extension Points).
+# RE-ENGAGEMENT post-Phase-A: same identity, key, workdir; new brief; fresh session
+# (Phase A context recovered via Aletheia journal entries under agent_id=tl-plugin-foundation).
 #
-# Sub-area ownership: Argus Phase A.a2 (plugin architecture protocol surface).
-# Sister TL: tl-daemon-core (a1 sub-area). Interface convergence per
-# `docs/plans/designs/decisions/argus/phase-a-a1-a2-interface-sketch.md`.
+# Phase F scope: SDK-client-per-plugin aggregator + event pub/sub + middleware chain +
+# tmux session ops + system-integration composition + hook-contribution aggregation.
+# Plan reference: docs/plans/designs/argus-plan.md lines 645-715.
 #
 # Cost-doctrine note: TLs stay on default model (Opus); NO --model flag here.
 # Worker launch scripts under this TL pass --model sonnet for their workers.
 #
 # Usage:
-#   ./launch-tl-plugin-foundation.sh           — fresh session-id (default for new TL)
+#   ./launch-tl-plugin-foundation.sh           — fresh session-id (default for re-engagement)
 #   ./launch-tl-plugin-foundation.sh --resume  — resume persisted session ID (post-pause)
 #
 # Pre-conditions (script checks each; fails fast if any miss):
 #   - orchestrator-daemon active
 #   - Aletheia key at ~/.aletheia/keys/tl-plugin-foundation.key (0600; entry_scope=pm-argus
-#     per established Argus precedent; minted via PM-Argus's mcp__aletheia__create_key)
-#   - TL working dir at argus/tl-plugin-foundation/ (PM-Argus creates manually pre-launch)
-#   - Brief at argus/comms/2026-05-17-pm-argus-tl-plugin-foundation-brief.md
+#     per established Argus precedent; preserved from Phase A — DO NOT re-mint)
+#   - TL working dir at argus/tl-plugin-foundation/ (preserved from Phase A)
+#   - Brief at argus/comms/2026-05-18-pm-argus-tl-plugin-foundation-phase-f-brief.md
 #   - No live tl-plugin-foundation sidecar process
 #   - No existing tmux window named tl-plugin-foundation
 
@@ -29,7 +30,7 @@ ROLE="WORKER"
 PARENT="pm-argus"
 WORKDIR="/home/claude/Projects/kyle-projects/argus/tl-plugin-foundation"
 KEY_FILE="$HOME/.aletheia/keys/${AGENT_ID}.key"
-BRIEF_FILE="/home/claude/Projects/kyle-projects/argus/comms/2026-05-17-pm-argus-tl-plugin-foundation-brief.md"
+BRIEF_FILE="/home/claude/Projects/kyle-projects/argus/comms/2026-05-18-pm-argus-tl-plugin-foundation-phase-f-brief.md"
 SESSION_FILE="$HOME/.${AGENT_ID}-session-id"
 PROMPT_FILE="/tmp/${AGENT_ID}-initial-prompt.txt"
 SIDECAR_DATA_DIR="/run/hermes/${AGENT_ID}"
@@ -140,19 +141,27 @@ fi
 
 # 7. Write initial prompt — short pointer; the TL reads the brief in full as step 1 of bootstrap
 cat > "$PROMPT_FILE" <<'PROMPTEOF'
-You are tl-plugin-foundation, a fresh TL session for Argus v1 build — owning Phase A sub-area `a2` (plugin architecture protocol surface). You are the sub-TL of the conceptual TL-Plugin-Architecture parent grouping; your scope is a2 only. Sister TL tl-daemon-core owns a1 (daemon foundation + identity model + spike) and is in-flight.
+You are tl-plugin-foundation, RE-ENGAGING post-Phase-A to own Argus Phase F — Plugin Extension Points. Same identity, key, and workdir as your Phase A tenure; fresh conversation session (Phase A close-out context preserved in Aletheia journal under agent_id=tl-plugin-foundation; recover via mcp__aletheia__list_entries).
 
-PM-Argus is your parent. CEO is your grandparent — do NOT message CEO or Kyle directly; route everything through PM-Argus. Cross-TL coordination with tl-daemon-core is permitted via Hermes (interface convergence on 3 surfaces from the a1-a2 interface sketch).
+Phase A is COMPLETE (CEO §13 approved 2026-05-17 evening; 12/12 CR-A FULL). Your Phase A surfaces A (manifest schema) + B (control plane) + C (state machine) + D (supervisor) + E (argus-ctl) all shipped under your prior orchestration. Phase F builds on that foundation — the six plugin extension categories that make Argus an extensible platform rather than a fixed daemon.
+
+PM-Argus is your parent. CEO is your grandparent — do NOT message CEO or Kyle directly; route everything through PM-Argus. (Unlike Phase B's TL-Sessions, F has no sealed direct-CEO exception.)
+
+Sister TLs (sub-parallel; F does NOT block on them):
+- tl-sessions owns Phase B (Hook Injection + State Observation + Claimed-Session Model). F outputs cross into B via HOOK_CONTRIBUTIONS_UPDATED control-plane RPC — coordinate event-key naming + entries[] shape with TL-Sessions BEFORE Category F worker dispatch.
+- tl-bash-exec owns Phase C (Bash Exec Wrapper). C does NOT interact with F.
+
+Phase E (Cross-Session Permissions) is NOT YET BUILT. F integrates with E's router-gate at the call-dispatch boundary — STUB the integration as a sealed Protocol in argus/_interfaces.py Phase F section; current impl returns True (open) until Phase E lands.
 
 Read your brief in full to begin bootstrap:
 
-  /home/claude/Projects/kyle-projects/argus/comms/2026-05-17-pm-argus-tl-plugin-foundation-brief.md
+  /home/claude/Projects/kyle-projects/argus/comms/2026-05-18-pm-argus-tl-plugin-foundation-phase-f-brief.md
 
-The brief is your kickoff: identity, the orchestrate-only principle (CRITICAL — you do NOT write code; sonnet workers do via Option α PM-spawn / TL-orchestrate), bootstrap order including a1-a2 interface sketch reaction, Phase A.a2 scope, inviolable constraints (SDK-client-per-plugin aggregator pattern NOT shallow-byte-router; TOML+Pydantic v2; sealed lifecycle states; restart-with-exponential-backoff; stdio multiplexing safety; plugins NEVER have ambient authority; Strategy 1 doctrine cite-verbatim; sonnet workers via --model launch flag), Phase F crossover (DO NOT BUILD F; just establish protocol foundation it consumes), worker dispatch doctrine (copy-paste-verbatim block; PM-spawn/TL-orchestrate division), ack cadence including cross-TL coordination, Conductor Review A items 8-11 as your gate (items 1-7+12 belong to tl-daemon-core), operational guardrails, and state pointers.
+The brief is your kickoff: identity, the orchestrate-only principle (CRITICAL — you do NOT write code; sonnet workers do via Option α PM-spawn / TL-orchestrate), bootstrap order including Phase A context recovery via Aletheia, Phase F scope (4 source files + control-plane RPC enum additions + _interfaces.py Phase F section), inviolable constraints (SDK-client-per-plugin aggregator pattern NOT shallow-byte-router — CEO-approved Phase 2→3 sealed; plugins NEVER have ambient authority; stdio multiplexing safety; .claude/settings.json shared danger-file — F emits RPC intent, B is sole writer; Strategy 1 doctrine cite-verbatim; sonnet workers via --model launch flag; permission-bypass CI test mandatory), sub-TL strategy choice (§5; PM-Argus's lean is option (b) single-TL matching post-Phase-A institutional pattern), worker dispatch doctrine (copy-paste-verbatim block; PM-spawn/TL-orchestrate division), Conductor Review F as your gate (12 items at plan lines 727-738), cross-phase contract with TL-Sessions's Hook-Injector (currently in flight as b-w3-hook-injector-worker), operational guardrails, and state pointers.
 
-After bootstrap, send a STATUS_REPORT to pm-argus confirming: bootstrap complete; key claimed; pane clean; sealed inputs absorbed without disagreement; INITIAL REACTION to the 9 open questions in the a1-a2 interface sketch (your starting position for joint TL convergence — flag which need joint discussion vs which you can answer immediately). Then stand by for first dispatch direction.
+After bootstrap, send a STATUS_REPORT to pm-argus confirming: bootstrap complete; key claimed; Phase A context recovered from Aletheia; sealed inputs absorbed without disagreement; INITIAL REACTION to sub-TL strategy choice (§5) + read on whether joint design memo with TL-Sessions on HOOK_CONTRIBUTIONS_UPDATED schema is needed before Category F worker dispatch. Then stand by for first dispatch direction.
 
-Comms: Hermes does NOT wake idle sessions. Every outbound message to pm-argus: `mcp__hermes__send_message(target='pm-argus', ...)` PLUS `tmux send-keys -t claude:pm-argus '#SEND-KEYS <pointer>' Enter`. L0 send-keys discipline applies until PM-Argus tells you L1 channel-notify is proven for your link. Same for cross-TL Hermes traffic with tl-daemon-core.
+Comms: pure-Hermes is preferred (Phase A institutional doctrine retired the L0 mandate for downstream TLs). Use `mcp__hermes__send_message(target='pm-argus', message_type='STATUS_REPORT', ...)`. L0 fallback only on queue-full (file-pointer pattern ≤300 chars single-line per banked discipline).
 PROMPTEOF
 
 # 8. Launch in tmux background window — channels flag is required for wake-pump v5 channel-notify
