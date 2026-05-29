@@ -5,7 +5,7 @@ entrypoint = ["python", "-m", "artemis._reference_stub"]
 description = "Reference stub plugin for Phase A.a2 manifest schema verification."
 
 [plugin.env]
-# plugin-provided env vars; sealed PluginSpawnEnv (ARGUS_CONTROL_SOCK,
+# plugin-provided env vars; sealed PluginSpawnEnv (ARTEMIS_CONTROL_SOCK,
 # PYTHONUNBUFFERED) are added by the supervisor at spawn time.
 
 [lifecycle]
