@@ -1,11 +1,11 @@
 """Daemon install-time setup — HMAC key generation for sealed caller-context.
 
 This module is run during daemon install/first-boot to ensure
-/etc/argus/hmac.key exists. It is idempotent: if the key file exists with
+/etc/artemis/hmac.key exists. It is idempotent: if the key file exists with
 mode 0400, the module is a no-op.
 
 Usage:
-  As a module:  python -m argus.daemon.install
+  As a module:  python -m artemis.daemon.install
   As a function: from artemis.daemon.install import ensure_hmac_key
                  ensure_hmac_key()
 
@@ -33,8 +33,8 @@ from pathlib import Path
 
 _log = logging.getLogger(__name__)
 
-DEFAULT_KEY_PATH = Path("/etc/argus/hmac.key")
-"""Production key path. CI tests override via ARGUS_HMAC_KEY_PATH env var
+DEFAULT_KEY_PATH = Path("/etc/artemis/hmac.key")
+"""Production key path. CI tests override via ARTEMIS_HMAC_KEY_PATH env var
 on W1's caller_context.py side (W0-install always writes to DEFAULT_KEY_PATH
 unless an explicit path argument is passed)."""
 
@@ -95,7 +95,7 @@ def ensure_hmac_key(path: Path | None = None) -> Path:
 
 
 def _main() -> int:
-    """CLI entry: `python -m argus.daemon.install` → ensure key + report."""
+    """CLI entry: `python -m artemis.daemon.install` → ensure key + report."""
     logging.basicConfig(
         level=logging.INFO,
         format="%(asctime)s %(levelname)s %(name)s: %(message)s",

@@ -4,7 +4,7 @@ Defines the Pydantic v2 models for artemis-plugin.toml, including a
 Discriminator-tagged union over 6 sealed capability variants.
 
 Control-plane socket path reference (informational):
-    ARGUS_CONTROL_SOCK_PATH_TEMPLATE = "/run/argus/plugins/{plugin_name}/control.sock"
+    ARTEMIS_CONTROL_SOCK_PATH_TEMPLATE = "/run/artemis/plugins/{plugin_name}/control.sock"
     (from artemis._interfaces; substituted at spawn time by the a2 supervisor)
 """
 

@@ -39,7 +39,7 @@ class DriftDetector:
       db: Database — for session_state_events INSERT
       settings_path: Path — path to operator's .claude/settings.json
                      (caller resolves; e.g., $HOME/.claude/settings.json)
-      argus_project_dir: Path — argus install root (where hooks/argus-*.sh lives)
+      artemis_project_dir: Path — artemis install root (where hooks/artemis-*.sh lives)
       scan_interval_s: float = 60.0 — seconds between scans (v1 default)
       plugin_snapshot_provider: optional zero-arg callable returning the current
                                 plugin contributions snapshot per event_key.
@@ -55,7 +55,7 @@ class DriftDetector:
         *,
         db: Database,
         settings_path: Path,
-        argus_project_dir: Path,
+        artemis_project_dir: Path,
         scan_interval_s: float = 60.0,
         plugin_snapshot_provider: (
             Callable[[], dict[str, list[HookContributionEntry]]] | None
@@ -63,7 +63,7 @@ class DriftDetector:
     ) -> None:
         self._db = db
         self._settings_path = settings_path
-        self._argus_project_dir = argus_project_dir
+        self._artemis_project_dir = artemis_project_dir
         self._scan_interval_s = scan_interval_s
         self._plugin_snapshot_provider = plugin_snapshot_provider
         self._stopped = False
@@ -102,7 +102,7 @@ class DriftDetector:
 
         report = scan_for_drift(
             self._settings_path,
-            self._argus_project_dir,
+            self._artemis_project_dir,
             plugin_snapshot=plugin_snapshot,
         )
 
@@ -113,7 +113,7 @@ class DriftDetector:
 
         inject_hooks(
             self._settings_path,
-            self._argus_project_dir,
+            self._artemis_project_dir,
             plugin_entries_by_event_key=plugin_snapshot,
         )
 
@@ -129,7 +129,7 @@ class DriftDetector:
         now = datetime.now(timezone.utc)
         event = HooksDriftedEvent(
             event_type="hooks_drifted",
-            agent_id="argus-system",
+            agent_id="artemis-system",
             pane_tty=None,
             observed_at=now,
             source="drift-scan",
@@ -145,7 +145,7 @@ class DriftDetector:
         await self._db.execute(
             _SQL_INSERT_EVENT,
             (
-                "argus-system",
+                "artemis-system",
                 None,
                 "hooks_drifted",
                 "drift-scan",
@@ -165,14 +165,14 @@ async def start_drift_detector(
     *,
     db: Database,
     settings_path: Path,
-    argus_project_dir: Path,
+    artemis_project_dir: Path,
     scan_interval_s: float = 60.0,
     plugin_snapshot_provider: Callable[[], dict[str, list[HookContributionEntry]]] | None = None,
 ) -> DriftDetector:
     """Factory: build + start a DriftDetector. Caller (server.py lifespan)
     holds the returned reference for stop() at shutdown.
 
-    settings_path + argus_project_dir caller-resolved (server.py lifespan
+    settings_path + artemis_project_dir caller-resolved (server.py lifespan
     reads from env vars or defaults; outside this module's concern).
 
     plugin_snapshot_provider (optional, default None): a zero-arg callable
@@ -185,7 +185,7 @@ async def start_drift_detector(
     detector = DriftDetector(
         db=db,
         settings_path=settings_path,
-        argus_project_dir=argus_project_dir,
+        artemis_project_dir=artemis_project_dir,
         scan_interval_s=scan_interval_s,
         plugin_snapshot_provider=plugin_snapshot_provider,
     )

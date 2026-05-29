@@ -39,9 +39,9 @@ def register(subparsers: argparse._SubParsersAction[argparse.ArgumentParser]) ->
     )
     p.add_argument(
         "--plugins-dir",
-        default="/etc/argus/plugins.d",
+        default="/etc/artemis/plugins.d",
         metavar="PATH",
-        help="Root directory containing plugin subdirectories (default: /etc/argus/plugins.d)",
+        help="Root directory containing plugin subdirectories (default: /etc/artemis/plugins.d)",
     )
     p.add_argument(
         "--grace-seconds",

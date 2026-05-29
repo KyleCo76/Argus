@@ -18,7 +18,7 @@ import subprocess
 import sys
 import tempfile
 
-CTL = "/home/claude/.local/share/pipx/venvs/argus/bin/artemis-ctl"
+CTL = "/home/claude/.local/share/pipx/venvs/artemis/bin/artemis-ctl"
 
 
 def _make_env(data_dir: str) -> dict[str, str]:

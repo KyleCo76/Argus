@@ -1,10 +1,10 @@
 """Starlette POST endpoint at /hooks/event.
 
-Receives hook events from managed CC sessions' argus-*.sh scripts.
-X-Argus-Token validation flows through the shared XArgusTokenAuthMiddleware
-applied at `argus/daemon/mcp_server.py:96` — by the time this handler runs,
+Receives hook events from managed CC sessions' artemis-*.sh scripts.
+X-Artemis-Token validation flows through the shared XArtemisTokenAuthMiddleware
+applied at `artemis/daemon/mcp_server.py:96` — by the time this handler runs,
 `request.state.argus_agent_id` is registry-authoritative. The handler
-explicitly does NOT read X-Argus-Agent-Id from request headers.
+explicitly does NOT read X-Artemis-Agent-Id from request headers.
 
 Events are validated via the `_HookEventPayload` Pydantic model and
 forwarded onto a module-level bounded asyncio.Queue. State-Observer
@@ -81,7 +81,7 @@ class HookEvent:
 
 
 async def _hook_event_handler(request: Request) -> Response:
-    """POST /hooks/event handler. Middleware has already validated X-Argus-Token
+    """POST /hooks/event handler. Middleware has already validated X-Artemis-Token
     and bound request.state.argus_agent_id."""
     try:
         body = await request.json()

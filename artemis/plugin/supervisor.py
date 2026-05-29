@@ -35,8 +35,8 @@ from collections.abc import Callable, Coroutine
 from typing import Any
 
 from artemis._interfaces import (
-    ARGUS_CONTROL_SOCK_ENV,
-    ARGUS_CONTROL_SOCK_PATH_TEMPLATE,
+    ARTEMIS_CONTROL_SOCK_ENV,
+    ARTEMIS_CONTROL_SOCK_PATH_TEMPLATE,
     Database,
     EventBus,
     ExitInfo,
@@ -141,8 +141,8 @@ class PluginSupervisor:
         state_machine: StateMachine,
         db: Database,
         *,
-        plugins_dir: str | os.PathLike[str] = "/etc/argus/plugins.d",
-        sock_path_template: str = ARGUS_CONTROL_SOCK_PATH_TEMPLATE,
+        plugins_dir: str | os.PathLike[str] = "/etc/artemis/plugins.d",
+        sock_path_template: str = ARTEMIS_CONTROL_SOCK_PATH_TEMPLATE,
         # Phase F path-a wiring (None means not wired; lifecycle callbacks no-op).
         aggregator: PluginAggregator | None = None,
         event_bus: EventBus | None = None,
@@ -379,7 +379,7 @@ class PluginSupervisor:
         env: dict[str, str] = {
             **os.environ,
             **manifest.plugin.env,
-            ARGUS_CONTROL_SOCK_ENV: sock_path,
+            ARTEMIS_CONTROL_SOCK_ENV: sock_path,
             "PYTHONUNBUFFERED": "1",
             "PATH": (
                 _python_bin + os.pathsep + _base_path

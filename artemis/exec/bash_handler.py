@@ -350,7 +350,7 @@ async def _update_queue_status(
 # ── Output helpers ────────────────────────────────────────────────────────────
 
 _STATE_MARKER_RE = re.compile(
-    r"^(__ARGUS_PWD=|__ARGUS_ENVHASH=|__ARGUS_END_[0-9a-f]+__ exit=)", re.MULTILINE
+    r"^(__ARTEMIS_PWD=|__ARTEMIS_ENVHASH=|__ARTEMIS_END_[0-9a-f]+__ exit=)", re.MULTILINE
 )
 
 

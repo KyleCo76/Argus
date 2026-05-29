@@ -10,7 +10,7 @@
   Cell 7 — Extra env merging
 
 Strategy 1 dual-prong: NO pytest. Run via:
-    .venv/bin/python -m argus.daemon.launch_script_generator_test
+    .venv/bin/python -m artemis.daemon.launch_script_generator_test
 """
 from __future__ import annotations
 

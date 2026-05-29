@@ -212,7 +212,7 @@ class RouterGate:
                     sub_code=_PARENT_AGENT_ID_REJECTED_SUB_CODE,
                     message=(
                         "tool argument parent_agent_id is rejected — "
-                        "parent inference is from X-Argus-Agent-Id header"
+                        "parent inference is from X-Artemis-Agent-Id header"
                     ),
                 )
                 return False

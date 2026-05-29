@@ -21,15 +21,15 @@ import re
 from dataclasses import dataclass
 
 STATE_ECHO_BLOCK: str = (
-    'printf "__ARGUS_PWD=%s\\n" "$PWD"\n'
-    'printf "__ARGUS_ENVHASH=%s\\n" "$(env | sha256sum | cut -d\' \' -f1)"\n'
+    'printf "__ARTEMIS_PWD=%s\\n" "$PWD"\n'
+    'printf "__ARTEMIS_ENVHASH=%s\\n" "$(env | sha256sum | cut -d\' \' -f1)"\n'
 )
 """Sealed POSIX-portable state-echo block. Appended after the user's command
 and before the closing sentinel in queue.py's per-command dispatch. Verbatim
 per brief §4 File 2 and CR-C item-3. Do NOT modify."""
 
-_PWD_RE = re.compile(r"^__ARGUS_PWD=(.+)$", re.MULTILINE)
-_ENVHASH_RE = re.compile(r"^__ARGUS_ENVHASH=([0-9a-f]{64})$", re.MULTILINE)
+_PWD_RE = re.compile(r"^__ARTEMIS_PWD=(.+)$", re.MULTILINE)
+_ENVHASH_RE = re.compile(r"^__ARTEMIS_ENVHASH=([0-9a-f]{64})$", re.MULTILINE)
 
 
 @dataclass(frozen=True)
@@ -39,7 +39,7 @@ class StateEchoResult:
 
 
 def parse_state_echo(captured_region: str) -> StateEchoResult:
-    """Extract __ARGUS_PWD and __ARGUS_ENVHASH from a captured region.
+    """Extract __ARTEMIS_PWD and __ARTEMIS_ENVHASH from a captured region.
 
     Order-agnostic and tolerant of intervening lines (command output, other
     markers). Extracts the FIRST match for each marker. Raises ValueError if
@@ -49,11 +49,11 @@ def parse_state_echo(captured_region: str) -> StateEchoResult:
     """
     pwd_match = _PWD_RE.search(captured_region)
     if pwd_match is None:
-        raise ValueError("__ARGUS_PWD marker absent from captured region")
+        raise ValueError("__ARTEMIS_PWD marker absent from captured region")
 
     envhash_match = _ENVHASH_RE.search(captured_region)
     if envhash_match is None:
-        raise ValueError("__ARGUS_ENVHASH marker absent from captured region")
+        raise ValueError("__ARTEMIS_ENVHASH marker absent from captured region")
 
     return StateEchoResult(
         pwd=pwd_match.group(1),

@@ -30,7 +30,7 @@ Sealed invariants:
   - Aggregate per event_key sorted by (priority asc, plugin_id asc) per
     memo §2(c)+(e).
   - Option B path-prefix validation: hook commands MUST start with
-    `${argus_project_dir}/hooks/argus-${plugin_id}-` per memo §2(d);
+    `${artemis_project_dir}/hooks/artemis-${plugin_id}-` per memo §2(d);
     non-conforming entries rejected with ESCALATION-level log + skip.
   - on_plugin_healthy is idempotent (REPLACES prior plugin state); covers
     state-machine re-spawn quirks.
@@ -91,7 +91,7 @@ class HookContributionAggregatorImpl:
 
     Consumer integration (path-a follow-up wiring):
       - Daemon startup: consumer = start_plugin_contribution_consumer(
-        settings_path=..., argus_project_dir=...) [from artemis.hooks.injector
+        settings_path=..., artemis_project_dir=...) [from artemis.hooks.injector
         committed at 0ce2099].
       - Daemon startup: aggregator.register_consumer(consumer).
       - On each plugin transition: aggregator emits per-event_key via
@@ -104,7 +104,7 @@ class HookContributionAggregatorImpl:
         when scan detects drift.
     """
 
-    def __init__(self, *, argus_project_dir: Path) -> None:
+    def __init__(self, *, artemis_project_dir: Path) -> None:
         # plugin_id → event_key → list of HookContributionEntry
         # event_key is bare str at storage (Literal narrowing happens at
         # _emit boundary); WARN-skip filters non-canonical at the
@@ -114,7 +114,7 @@ class HookContributionAggregatorImpl:
             str, dict[str, list[HookContributionEntry]]
         ] = {}
         self._consumer: HookContributionConsumer | None = None
-        self._argus_project_dir: Path = argus_project_dir
+        self._artemis_project_dir: Path = artemis_project_dir
 
     # === HookContributionAggregator Protocol implementation ===
 
@@ -140,7 +140,7 @@ class HookContributionAggregatorImpl:
              keys per memo §2(a)). Non-canonical event_keys → WARN-skip
              ALL entries for that key.
           2. Each hook command must start with
-             `${argus_project_dir}/hooks/argus-${plugin_id}-` per memo
+             `${artemis_project_dir}/hooks/artemis-${plugin_id}-` per memo
              §2(d) Option B sub-namespace. Non-conforming entries →
              ESCALATION-level log + skip entry.
 
@@ -215,7 +215,7 @@ class HookContributionAggregatorImpl:
         self, plugin_id: str, entry: HookContributionEntry
     ) -> bool:
         """Validate every hook command in `entry` starts with the Option B
-        sub-namespace prefix `${argus_project_dir}/hooks/argus-${plugin_id}-`
+        sub-namespace prefix `${artemis_project_dir}/hooks/artemis-${plugin_id}-`
         per memo §2(d).
 
         Returns False (with ESCALATION-level log) if ANY hook's command
@@ -225,7 +225,7 @@ class HookContributionAggregatorImpl:
         (escalation severity in Argus convention; CR-F item 9 verifies
         rejection visibility)."""
         required_prefix = str(
-            self._argus_project_dir / "hooks" / f"argus-{plugin_id}-"
+            self._artemis_project_dir / "hooks" / f"artemis-{plugin_id}-"
         )
         hooks = entry.get("hooks", [])
         for hook in hooks:
@@ -317,20 +317,20 @@ class HookContributionAggregatorImpl:
 
 def create_hook_contribution_aggregator(
     *,
-    argus_project_dir: Path,
+    artemis_project_dir: Path,
 ) -> HookContributionAggregatorImpl:
     """Construct a HookContributionAggregatorImpl.
 
-    argus_project_dir is used for Option B path-prefix validation against
+    artemis_project_dir is used for Option B path-prefix validation against
     every plugin-contributed hook command in on_plugin_healthy.
 
     The daemon's startup (path-a follow-up commit) creates a single
     HookContributionAggregatorImpl via this factory; instantiates the
     consumer via argus.hooks.injector.start_plugin_contribution_consumer(
-    settings_path=..., argus_project_dir=...) [committed at 0ce2099];
+    settings_path=..., artemis_project_dir=...) [committed at 0ce2099];
     registers the consumer via aggregator.register_consumer(consumer);
     passes aggregator.get_current_plugin_contributions to drift_detector
     constructor for snapshot consumption (memo §2(g))."""
     return HookContributionAggregatorImpl(
-        argus_project_dir=argus_project_dir,
+        artemis_project_dir=artemis_project_dir,
     )

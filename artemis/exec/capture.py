@@ -20,13 +20,13 @@ from pathlib import Path
 
 from artemis.exec.queue import SENTINEL_BEGIN, SENTINEL_END
 
-PIPE_PANE_FILE_FORMAT: str = "/tmp/argus/pipe-{cmd_id}.log"
+PIPE_PANE_FILE_FORMAT: str = "/tmp/artemis/pipe-{cmd_id}.log"
 """Per-command pipe-pane capture file. Owned by W2 (capture.py creates + deletes);
 W3's interactive_detector.py imports this constant to tail the same file."""
 
 _POLL_INTERVAL: float = 0.05
 _DEFAULT_TIMEOUT: float = 60.0
-_TMP_DIR = Path("/tmp/argus")
+_TMP_DIR = Path("/tmp/artemis")
 
 
 class CaptureTimeoutError(RuntimeError):
@@ -40,7 +40,7 @@ class TmuxPipePaneCapture:
     async def begin(self, pane_id: str, cmd_id: str) -> None:
         """Start tmux pipe-pane streaming to a per-command file.
 
-        Creates /tmp/argus/ on first call (idempotent). The -o flag opens the
+        Creates /tmp/artemis/ on first call (idempotent). The -o flag opens the
         pipe only if none exists, preventing accidental toggle-off.
         """
         _TMP_DIR.mkdir(parents=True, exist_ok=True)
@@ -56,7 +56,7 @@ class TmuxPipePaneCapture:
 
         Returns the captured region: all lines after SENTINEL_BEGIN through the
         SENTINEL_END line (inclusive). The SENTINEL_END line carries the
-        shell-expanded exit code, e.g. __ARGUS_END_<cmd_id>__ exit=0; callers
+        shell-expanded exit code, e.g. __ARTEMIS_END_<cmd_id>__ exit=0; callers
         (queue.py _dispatch) parse it via regex for CommandResult.exit_code.
 
         Pipe-pane lifecycle invariant: pipe-pane is always stopped and file

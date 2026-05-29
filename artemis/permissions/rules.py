@@ -264,7 +264,7 @@ OP_RULE_REGISTRY: Final[
     # Errand CREATE op (Workforce-dispatched at plugins/workforce/dispatch.py:199;
     # caller's session_id IS the parent of the errand-to-be-dispatched per
     # dispatch.py:212-227 — parent_agent_id INFERRED from caller's
-    # X-Argus-Agent-Id header, NEVER a tool argument). W3 target-self-default
+    # X-Artemis-Agent-Id header, NEVER a tool argument). W3 target-self-default
     # (router_gate.py:316-334) means relationship='self' at gate-check time;
     # errand_rule allows self → any non-errand caller can dispatch own errand.
     # Errand callers denied via recursion guardrail in errand_rule (CR-H MA1).

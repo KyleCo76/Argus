@@ -32,7 +32,7 @@ _log = logging.getLogger(__name__)
 _VALID_ROLES: frozenset[str] = frozenset({"CEO", "PM", "TL", "WORKER", "SENTINEL"})
 
 # Canonical agent_id regex per memo §2.6 + II.7 ACL layer. Shared with
-# Argus mcp__argus__hermes_* tool-arg validation and Hermes-side router.
+# Artemis mcp__artemis__hermes_* tool-arg validation and Hermes-side router.
 _AGENT_ID_RE = re.compile(r"^[a-z][a-z0-9-]{0,62}[a-z0-9]$")
 
 # Schema version this module was authored against.

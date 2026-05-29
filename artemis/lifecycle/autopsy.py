@@ -33,10 +33,10 @@ _log = logging.getLogger(__name__)
 # Constants
 # ---------------------------------------------------------------------------
 
-_AUTOPSY_ROOT = Path.home() / ".argus" / "sessions"
+_AUTOPSY_ROOT = Path.home() / ".artemis" / "sessions"
 _PANE_CAPTURE_LINES = 200
 _RECENT_HOOK_EVENT_COUNT = 10
-_ARGUS_VERSION = "0.1.0.dev0"  # pyproject.toml [project].version; no argus.__version__ in v1
+_ARTEMIS_VERSION = "0.1.0.dev0"  # pyproject.toml [project].version; no artemis.__version__ in v1
 
 Role = Literal["PM", "TL", "Specialist", "Worker", "CEO", "Errand"]
 
@@ -196,7 +196,7 @@ class StalledAutopsyWriter:
                 "threshold_used": threshold_used,
                 "since": stalled_since,
                 "autopsy_ts": autopsy_ts,
-                "argus_version": _ARGUS_VERSION,
+                "artemis_version": _ARTEMIS_VERSION,
             },
         }
 

@@ -138,7 +138,7 @@ class XArtemisTokenAuthMiddleware(BaseHTTPMiddleware):
     """Per-request auth: validates X-Artemis-Token against sessions.token_hash.
 
     On success: sets request.state.argus_agent_id from sessions.agent_id
-    (registry-authoritative; any X-Argus-Agent-Id request header is ignored).
+    (registry-authoritative; any X-Artemis-Agent-Id request header is ignored).
     On failure: returns HTTP 401 + JSON-RPC error body without reaching the handler.
     """
 
@@ -155,7 +155,7 @@ class XArtemisTokenAuthMiddleware(BaseHTTPMiddleware):
         if row is None:
             return _auth_error("Unauthenticated: invalid X-Artemis-Token")
 
-        # X-Argus-Agent-Id header from the client is intentionally ignored.
+        # X-Artemis-Agent-Id header from the client is intentionally ignored.
         # Identity is bound from the registry lookup result only.
         request.state.argus_agent_id = row["agent_id"]
         return await call_next(request)

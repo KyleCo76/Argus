@@ -25,7 +25,7 @@ from artemis.errors import RejectError
 _log = logging.getLogger(__name__)
 
 _DEFAULT_THRESHOLDS: list[int] = [50, 70, 80, 90, 95]
-DEFAULT_CONFIG_DIR = pathlib.Path.home() / ".argus" / "plugins" / "lethe"
+DEFAULT_CONFIG_DIR = pathlib.Path.home() / ".artemis" / "plugins" / "lethe"
 _LADDER_FILENAME = "compaction-ladder.yaml"
 STATE_FILENAME = "state.json"
 

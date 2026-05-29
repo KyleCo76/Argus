@@ -1,7 +1,7 @@
-"""conftest.py — stub argus.send_keys.* when TL-Argus modules absent.
+"""conftest.py — stub artemis.send_keys.* when TL-Argus modules absent.
 
 Lets the full plugin test suite import tool_shim.py (which has real top-level
-argus.send_keys.{validator,handoff} imports) before TL-Argus's Phase-8 Track-C
+artemis.send_keys.{validator,handoff} imports) before TL-Argus's Phase-8 Track-C
 package lands. No-op once the real package is importable.
 """
 from __future__ import annotations
@@ -41,19 +41,19 @@ def _inject_send_keys_stubs() -> None:
         )
 
     pkg = types.ModuleType("artemis.send_keys")
-    validator_mod = types.ModuleType("argus.send_keys.validator")
+    validator_mod = types.ModuleType("artemis.send_keys.validator")
     validator_mod.ValidationResult = ValidationResult  # type: ignore[attr-defined]
     validator_mod.validate_send_payload = _validate_send_payload  # type: ignore[attr-defined]
     validator_mod._IS_STUB = True  # type: ignore[attr-defined]
 
-    handoff_mod = types.ModuleType("argus.send_keys.handoff")
+    handoff_mod = types.ModuleType("artemis.send_keys.handoff")
     handoff_mod.HandoffResult = HandoffResult  # type: ignore[attr-defined]
     handoff_mod.write_handoff = _write_handoff  # type: ignore[attr-defined]
     handoff_mod._IS_STUB = True  # type: ignore[attr-defined]
 
     sys.modules.setdefault("artemis.send_keys", pkg)
-    sys.modules.setdefault("argus.send_keys.validator", validator_mod)
-    sys.modules.setdefault("argus.send_keys.handoff", handoff_mod)
+    sys.modules.setdefault("artemis.send_keys.validator", validator_mod)
+    sys.modules.setdefault("artemis.send_keys.handoff", handoff_mod)
 
 
 _inject_send_keys_stubs()

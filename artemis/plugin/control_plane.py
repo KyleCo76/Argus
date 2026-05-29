@@ -1,7 +1,7 @@
 """Control-plane ZMQ ROUTER server for Argus plugin sub-processes.
 
 One ControlPlaneServer instance per plugin, bound to a per-plugin Unix Domain
-Socket at ARGUS_CONTROL_SOCK_PATH_TEMPLATE. Receives JSON-framed
+Socket at ARTEMIS_CONTROL_SOCK_PATH_TEMPLATE. Receives JSON-framed
 PluginToDaemonMessage from the plugin's DEALER socket and dispatches to
 LifecycleHandler (real logic) or stubs (not_implemented_v1).
 
@@ -23,7 +23,7 @@ import zmq
 import zmq.asyncio
 from pydantic import TypeAdapter
 
-from artemis._interfaces import ARGUS_CONTROL_SOCK_PATH_TEMPLATE, EventBus, MiddlewareChain
+from artemis._interfaces import ARTEMIS_CONTROL_SOCK_PATH_TEMPLATE, EventBus, MiddlewareChain
 from artemis.plugin.control_plane_messages import (
     ClaimSessionMessage,
     ClaimSessionResponse,
@@ -79,7 +79,7 @@ class ControlPlaneServer:
         plugin_name: str,
         lifecycle_handler: LifecycleHandler,
         *,
-        sock_path_template: str = ARGUS_CONTROL_SOCK_PATH_TEMPLATE,
+        sock_path_template: str = ARTEMIS_CONTROL_SOCK_PATH_TEMPLATE,
         event_bus: EventBus | None = None,
         middleware_chain: MiddlewareChain | None = None,
     ) -> None:

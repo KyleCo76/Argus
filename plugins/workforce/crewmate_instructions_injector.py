@@ -50,7 +50,7 @@ _SCRIPT_LABEL: str = "crewmate-instructions.sh"
 
 
 def build_entry(
-    argus_project_dir: Path,
+    artemis_project_dir: Path,
     *,
     priority: int = 50,
 ) -> HookContributionEntry:
@@ -62,10 +62,10 @@ def build_entry(
     + Phase B pipeline; this entry declares intent only.
 
     Command path conforms to Option B sub-namespace:
-        ${argus_project_dir}/hooks/argus-workforce-crewmate-instructions.sh
+        ${artemis_project_dir}/hooks/artemis-workforce-crewmate-instructions.sh
     """
     script_path = str(
-        argus_project_dir / "hooks" / f"argus-{_PLUGIN_ID}-{_SCRIPT_LABEL}"
+        artemis_project_dir / "hooks" / f"artemis-{_PLUGIN_ID}-{_SCRIPT_LABEL}"
     )
     _log.debug(
         "crewmate_instructions_injector: building entry id=%r event_key=%r script=%r",
@@ -83,7 +83,7 @@ def build_entry(
 
 
 def build_contributions(
-    argus_project_dir: Path,
+    artemis_project_dir: Path,
     *,
     priority: int = 50,
 ) -> dict[HookSemantic, list[HookContributionEntry]]:
@@ -96,4 +96,4 @@ def build_contributions(
     healthy; the F.4 aggregator forwards to B's _PluginContributionConsumer,
     which writes the merged settings.json atomically.
     """
-    return {CONTRIBUTION_EVENT_KEY: [build_entry(argus_project_dir, priority=priority)]}
+    return {CONTRIBUTION_EVENT_KEY: [build_entry(artemis_project_dir, priority=priority)]}

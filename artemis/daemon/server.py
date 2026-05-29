@@ -91,7 +91,7 @@ async def _async_main() -> None:
     app = await create_mcp_server(daemon_port=port, aggregator=aggregator)
 
     # Phase B/W3: register hook event POST endpoint on the Starlette app
-    # (route-mount only; no async startup needed). Endpoint is X-Argus-Token
+    # (route-mount only; no async startup needed). Endpoint is X-Artemis-Token
     # validated via shared middleware; bounded asyncio.Queue receives events.
     from artemis.hooks.post_endpoint import register_hook_endpoint
 
@@ -167,7 +167,7 @@ async def _async_main() -> None:
         _state_observer = await start_state_observer(
             db=_db, claim_manager=_claim_manager, classifier=_classifier,
         )
-        _argus_project_dir = Path(
+        _artemis_project_dir = Path(
             os.environ.get("ARTEMIS_PROJECT_DIR", str(Path(__file__).resolve().parents[2])),
         )
         _settings_path = Path(
@@ -184,11 +184,11 @@ async def _async_main() -> None:
         _event_bus = create_event_router()
         _middleware_chain = create_middleware_chain()
         _hook_aggregator = create_hook_contribution_aggregator(
-            argus_project_dir=_argus_project_dir
+            artemis_project_dir=_artemis_project_dir
         )
         _plugin_contribution_consumer = start_plugin_contribution_consumer(
             settings_path=_settings_path,
-            argus_project_dir=_argus_project_dir,
+            artemis_project_dir=_artemis_project_dir,
         )
         _hook_aggregator.register_consumer(_plugin_contribution_consumer)
         _log.info("Phase F event_bus + middleware_chain + hook_aggregator wired")
@@ -196,19 +196,19 @@ async def _async_main() -> None:
         _drift_detector = await start_drift_detector(
             db=_db,
             settings_path=_settings_path,
-            argus_project_dir=_argus_project_dir,
+            artemis_project_dir=_artemis_project_dir,
             plugin_snapshot_provider=_plugin_contribution_consumer.get_state_snapshot,
         )
         _log.info(
             "Phase B state-observer + drift-detector wired (project=%s, settings=%s)",
-            _argus_project_dir, _settings_path,
+            _artemis_project_dir, _settings_path,
         )
 
         # ESCALATION #2 (h-w6): plugins_dir default (/etc/artemis/plugins.d) does not
         # exist locally; workforce plugin is at plugins/workforce/artemis-plugin.toml.
         # ARTEMIS_PLUGINS_DIR env var override allows CI fixture to set a custom path.
         _plugins_dir = Path(
-            os.environ.get("ARTEMIS_PLUGINS_DIR", str(_argus_project_dir / "plugins"))
+            os.environ.get("ARTEMIS_PLUGINS_DIR", str(_artemis_project_dir / "plugins"))
         )
         _state_machine = StateMachine(_db)
         _plugin_supervisor = PluginSupervisor(
@@ -543,8 +543,8 @@ async def _async_main() -> None:
             build_contributions as build_errand_contributions,
         )
 
-        _errand_contribs = build_errand_contributions(argus_project_dir=_argus_project_dir)
-        _crewmate_contribs = build_crewmate_contributions(argus_project_dir=_argus_project_dir)
+        _errand_contribs = build_errand_contributions(artemis_project_dir=_artemis_project_dir)
+        _crewmate_contribs = build_crewmate_contributions(artemis_project_dir=_artemis_project_dir)
 
         # Merge: both contribute to UserPromptSubmit; concatenate the entry lists.
         # Other HookSemantic keys (if either dict grows them in v2.X) merged as union.
@@ -682,7 +682,7 @@ async def _async_main() -> None:
 
 
 def main() -> None:
-    """Daemon entry point. Invokable as: python -m argus.daemon.server"""
+    """Daemon entry point. Invokable as: python -m artemis.daemon.server"""
     logging.basicConfig(
         level=logging.INFO,
         format="%(asctime)s %(levelname)s %(name)s: %(message)s",

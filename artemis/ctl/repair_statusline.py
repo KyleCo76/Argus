@@ -1,7 +1,7 @@
 """artemis.ctl.repair_statusline — artemis-ctl repair-statusline CLI (Phase 5).
 
 Re-runs statusline augmentation: re-reads the user's configured script,
-re-generates ~/.local/bin/argus-statusline-wrapper.sh, and updates
+re-generates ~/.local/bin/artemis-statusline-wrapper.sh, and updates
 settings.json if the pointer has drifted. Safe to run at any time.
 """
 

@@ -255,7 +255,7 @@ def dispatch_errand(
     """Dispatch an errand session.
 
     parent_agent_id is RESOLVED upstream by the Phase E router-gate from the
-    caller's X-Argus-Agent-Id header + ancestor-walk + registry lookup; by the
+    caller's X-Artemis-Agent-Id header + ancestor-walk + registry lookup; by the
     time dispatch_errand runs, `resolved.caller_context` carries the validated
     caller identity and `ancestor_walk.resolve_relationship` has produced the
     relationship needed for the errand-rule predicate to PASS at the gate.

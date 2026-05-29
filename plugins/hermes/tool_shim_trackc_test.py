@@ -1,7 +1,7 @@
 """Phase-8 Track-C plugin-side tests — send_message auto-handoff intercept.
 
 Unit tests: validate_send_payload + write_handoff mocked via unittest.mock.patch.
-Integration test: requires real argus.send_keys.{validator,handoff} (TL-Argus modules).
+Integration test: requires real artemis.send_keys.{validator,handoff} (TL-Argus modules).
 Revert-prove: oversize unit test is mutation-sensitive on `if not vr.ok:` branch removal.
 """
 from __future__ import annotations
@@ -23,7 +23,7 @@ from plugins.hermes.tool_shim import _ResolverConns
 _CALLER_ID = "pm-artemis"
 _TARGET_ID = "tl-hermes-plugin"
 
-_sk_mod = sys.modules.get("argus.send_keys.validator")
+_sk_mod = sys.modules.get("artemis.send_keys.validator")
 _HAS_REAL_SEND_KEYS = _sk_mod is not None and not getattr(_sk_mod, "_IS_STUB", False)
 
 
@@ -277,7 +277,7 @@ async def test_oversize_revert_prove_non_vacuous() -> None:
 
 
 # ---------------------------------------------------------------------------
-# Integration test (requires real TL-Argus argus.send_keys.{validator,handoff})
+# Integration test (requires real TL-Argus artemis.send_keys.{validator,handoff})
 # ---------------------------------------------------------------------------
 
 

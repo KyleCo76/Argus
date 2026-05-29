@@ -38,7 +38,7 @@ from artemis.db import get_db
 _log = logging.getLogger(__name__)
 
 TOKEN_BYTES: int = 32
-TOKEN_FILE_PATH: str = "/etc/argus/break-glass.token"
+TOKEN_FILE_PATH: str = "/etc/artemis/break-glass.token"
 TOKEN_FILE_MODE: int = 0o400
 
 # Set by configure() for use in the synchronous verify path.

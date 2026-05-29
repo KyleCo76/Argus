@@ -83,7 +83,7 @@ def _make_ladder(
 
 
 def test_augment_creates_wrapper_and_backup() -> None:
-    from artemis.budget.statusline import _ARGUS_WRAPPER_MARKER, augment_statusline
+    from artemis.budget.statusline import _ARTEMIS_WRAPPER_MARKER, augment_statusline
 
     with tempfile.TemporaryDirectory() as tmp:
         tmpdir = Path(tmp)
@@ -105,7 +105,7 @@ def test_augment_creates_wrapper_and_backup() -> None:
         )
 
         assert wrapper.exists(), "wrapper script not created"
-        assert wrapper.read_text().startswith(_ARGUS_WRAPPER_MARKER)
+        assert wrapper.read_text().startswith(_ARTEMIS_WRAPPER_MARKER)
         assert str(orig) in wrapper.read_text()
         assert backup_path is not None and backup_path.exists(), "backup not created"
 
@@ -217,7 +217,7 @@ def test_wrapper_safe_fallback() -> None:
 
 
 def test_augment_unwraps_existing_wrapper() -> None:
-    from artemis.budget.statusline import _ARGUS_WRAPPER_MARKER, augment_statusline
+    from artemis.budget.statusline import _ARTEMIS_WRAPPER_MARKER, augment_statusline
 
     with tempfile.TemporaryDirectory() as tmp:
         tmpdir = Path(tmp)
@@ -229,7 +229,8 @@ def test_augment_unwraps_existing_wrapper() -> None:
 
         existing_wrapper = tmpdir / "old_wrapper.sh"
         existing_wrapper.write_text(
-            f"{_ARGUS_WRAPPER_MARKER} — auto-generated\n# Original command: {real_orig}\nexec ...\n"
+            f"{_ARTEMIS_WRAPPER_MARKER} — auto-generated\n"
+            f"# Original command: {real_orig}\nexec ...\n"
         )
         existing_wrapper.chmod(0o755)
 

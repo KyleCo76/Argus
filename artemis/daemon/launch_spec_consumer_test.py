@@ -1,10 +1,10 @@
-"""Bare-Python smoke tests for argus.daemon.launch_spec_consumer.
+"""Bare-Python smoke tests for artemis.daemon.launch_spec_consumer.
 
 Strategy 1 dual-prong: no pytest; bare asyncio.run only.
 
 Run:
     cd /home/claude/Projects/kyle-projects/argus
-    .venv/bin/python -m argus.daemon.launch_spec_consumer_test
+    .venv/bin/python -m artemis.daemon.launch_spec_consumer_test
 """
 from __future__ import annotations
 
@@ -199,12 +199,12 @@ async def _cell4() -> None:
     aggregator = _MockAggregator(session=session)
 
     capture = _LogCapture()
-    logging.getLogger("argus.daemon.launch_spec_consumer").addHandler(capture)
+    logging.getLogger("artemis.daemon.launch_spec_consumer").addHandler(capture)
     try:
         consumer = LaunchSpecConsumer(aggregator, _MockAdminClient())  # type: ignore[arg-type]
         result = await consumer.get_launch_spec("v1")
     finally:
-        logging.getLogger("argus.daemon.launch_spec_consumer").removeHandler(capture)
+        logging.getLogger("artemis.daemon.launch_spec_consumer").removeHandler(capture)
 
     assert result is None, "Extra field must cause parse failure → None"
     assert any("parse failed" in r for r in capture.records), (
@@ -226,12 +226,12 @@ async def _cell5() -> None:
 
     capture = _LogCapture()
     capture.setFormatter(logging.Formatter("%(message)s"))
-    logging.getLogger("argus.daemon.launch_spec_consumer").addHandler(capture)
+    logging.getLogger("artemis.daemon.launch_spec_consumer").addHandler(capture)
     try:
         consumer = LaunchSpecConsumer(aggregator, _MockAdminClient())  # type: ignore[arg-type]
         result = await consumer.get_launch_spec("v1")
     finally:
-        logging.getLogger("argus.daemon.launch_spec_consumer").removeHandler(capture)
+        logging.getLogger("artemis.daemon.launch_spec_consumer").removeHandler(capture)
 
     assert result is None, "Token-bearing bad JSON must return None"
     combined_log = " ".join(capture.records)
@@ -251,12 +251,12 @@ async def _cell6() -> None:
 
     capture = _LogCapture()
     capture.setFormatter(logging.Formatter("%(message)s"))
-    logging.getLogger("argus.daemon.launch_spec_consumer").addHandler(capture)
+    logging.getLogger("artemis.daemon.launch_spec_consumer").addHandler(capture)
     try:
         consumer = LaunchSpecConsumer(aggregator, _MockAdminClient())  # type: ignore[arg-type]
         result = await consumer.get_launch_spec("v1")
     finally:
-        logging.getLogger("argus.daemon.launch_spec_consumer").removeHandler(capture)
+        logging.getLogger("artemis.daemon.launch_spec_consumer").removeHandler(capture)
 
     assert result is not None, (
         "Version mismatch must NOT cause None return (liberal-by-default A7)"

@@ -34,4 +34,4 @@ published  = ["workforce.errand.requested", "workforce.errand.succeeded", "workf
 [[capabilities]]
 type = "hook_contributions"
 [capabilities.details]
-UserPromptSubmit = [{ plugin_id = "workforce", priority = 50, matcher = "", hooks = [{ type = "command", command = "/home/claude/Projects/kyle-projects/argus/hooks/argus-workforce-errand-instructions.sh" }] }]
+UserPromptSubmit = [{ plugin_id = "workforce", priority = 50, matcher = "", hooks = [{ type = "command", command = "/home/claude/Projects/kyle-projects/argus/hooks/artemis-workforce-errand-instructions.sh" }] }]

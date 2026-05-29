@@ -1,6 +1,6 @@
 """Bare-Python smoke for argus/daemon/drift_detector.py — 8 cells, no pytest.
 
-Run: .venv/bin/python -m argus.daemon.drift_detector_test
+Run: .venv/bin/python -m artemis.daemon.drift_detector_test
 """
 from __future__ import annotations
 

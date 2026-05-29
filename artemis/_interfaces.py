@@ -196,7 +196,7 @@ class Database(Protocol):
     argus/plugin/migrations/ (a2 plugin tables); applied at daemon startup
     via _migrations meta-table tracking; idempotent re-apply.
 
-    Singleton accessor: `from argus.db import get_db` (concrete; first call
+    Singleton accessor: `from artemis.db import get_db` (concrete; first call
     initializes connection + runs pending migrations). Not exposed from this
     contract module to avoid stub-vs-impl confusion.
     """
@@ -529,7 +529,7 @@ A plugin's tool `foo` from manifest `[plugin].name = "workforce"` is re-exported
 on the daemon's primary MCP surface as `workforce_foo`. This matches CC's
 existing `mcp__<server>__<tool>` convention so the orchestration layer's
 mental model is consistent. The corresponding CC-side name (added by CC
-client SDK) would be `mcp__argus__workforce_foo` when Argus itself is the
+client SDK) would be `mcp__artemis__workforce_foo` when Artemis itself is the
 MCP server CC connects to.
 """
 

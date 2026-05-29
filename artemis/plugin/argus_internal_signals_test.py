@@ -27,7 +27,7 @@ def main() -> int:
     print("PASS: argus_internal_signals smoke")
 
     # Real audit-write verification (banked feedback_skeleton_pass_not_runtime_pass):
-    # Use ARGUS_DATA_DIR env var to redirect _write_audit_row to a temp DB.
+    # Use ARTEMIS_DATA_DIR env var to redirect _write_audit_row to a temp DB.
     # apply_pending_migrations runs all migrations (incl 0007+0008) so the schema
     # includes actor_role, effective_sender, final_effective_sender_at_recipient,
     # prev_row_hash, row_hash columns added in II.7 W3.
@@ -36,7 +36,7 @@ def main() -> int:
         db_path = os.path.join(tmp_dir, "artemis.db")
         apply_pending_migrations(db_path)
 
-        os.environ["ARGUS_DATA_DIR"] = tmp_dir
+        os.environ["ARTEMIS_DATA_DIR"] = tmp_dir
         try:
             _write_audit_row(
                 source="plugin",
@@ -46,7 +46,7 @@ def main() -> int:
                 details='{"signal_name": "session_stalled", "target": "pm-argus"}',
             )
         finally:
-            del os.environ["ARGUS_DATA_DIR"]
+            del os.environ["ARTEMIS_DATA_DIR"]
 
         conn = sqlite3.connect(db_path)
         rows = conn.execute(

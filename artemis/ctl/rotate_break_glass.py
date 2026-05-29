@@ -74,7 +74,7 @@ async def run(args: argparse.Namespace) -> int:
     sys.stdout.write(f"NEW TOKEN (id={new_id}): {new_hex}\n")
     sys.stdout.write(
         "(Capture this NOW — it will not be displayed again. "
-        "Plaintext also written to /etc/argus/break-glass.token "
+        "Plaintext also written to /etc/artemis/break-glass.token "
         "mode 0400.)\n"
     )
     sys.stdout.flush()

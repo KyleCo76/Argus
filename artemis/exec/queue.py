@@ -29,8 +29,8 @@ from artemis.exec.state_echo import STATE_ECHO_BLOCK, parse_state_echo
 # Sentinel format strings (module constants — W2's capture.py imports these)
 # ---------------------------------------------------------------------------
 
-SENTINEL_BEGIN: str = "__ARGUS_BEGIN_{cmd_id}__"
-SENTINEL_END: str = "__ARGUS_END_{cmd_id}__ exit=$?"
+SENTINEL_BEGIN: str = "__ARTEMIS_BEGIN_{cmd_id}__"
+SENTINEL_END: str = "__ARTEMIS_END_{cmd_id}__ exit=$?"
 
 # ---------------------------------------------------------------------------
 # Protocols for W2 and W3 to implement (injected via configure())
@@ -270,7 +270,7 @@ async def _dispatch(
             send_line(pane, '__argus_pef=("${preexec_functions[@]}"); preexec_functions=()')
             send_line(pane, STATE_ECHO_BLOCK)
             send_line(pane, 'preexec_functions=("${__argus_pef[@]}")')  # restore hooks
-            send_line(pane, f'echo "__ARGUS_END_{cmd_id}__ exit=$_argus_ec"')
+            send_line(pane, f'echo "__ARTEMIS_END_{cmd_id}__ exit=$_argus_ec"')
 
             if pending.future.cancelled():
                 # TODO(W3): wire signal escalation — cancel() SIGTERMs process group
@@ -301,7 +301,7 @@ async def _dispatch(
             state = parse_state_echo(captured_region)
 
             exit_match = re.search(
-                rf"__ARGUS_END_{re.escape(cmd_id)}__ exit=(\d+)",
+                rf"__ARTEMIS_END_{re.escape(cmd_id)}__ exit=(\d+)",
                 captured_region,
             )
             exit_code: int | None = int(exit_match.group(1)) if exit_match else None

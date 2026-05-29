@@ -33,7 +33,7 @@ _log = logging.getLogger(__name__)
 
 _POLL_INTERVAL = 30.0  # seconds between rate-limits.json polls
 _PRUNE_INTERVAL = 86400.0  # prune budget_history once per day (seconds)
-_DEFAULT_RATE_LIMITS_PATH = Path.home() / ".argus" / "state" / "rate-limits.json"
+_DEFAULT_RATE_LIMITS_PATH = Path.home() / ".artemis" / "state" / "rate-limits.json"
 _DEFAULT_SETTINGS_PATH = Path.home() / ".claude" / "settings.json"
 
 

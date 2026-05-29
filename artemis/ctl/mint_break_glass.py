@@ -69,7 +69,7 @@ async def run(args: argparse.Namespace) -> int:
 
     sys.stdout.write(f"mint-break-glass: token created (id={new_id})\n")
     sys.stdout.write(
-        "(Plaintext written to /etc/argus/break-glass.token mode 0400 — "
+        "(Plaintext written to /etc/artemis/break-glass.token mode 0400 — "
         "this is the ONLY copy. Capture if needed; subsequent rotations "
         "will print NEW token to stdout once.)\n"
     )

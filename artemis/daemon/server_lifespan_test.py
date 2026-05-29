@@ -145,7 +145,7 @@ print("\nCell 6: audit row 4-field write smoke (_write_audit_row + verify_chain 
 _tmpdir6: tempfile.TemporaryDirectory | None = None  # type: ignore[type-arg]
 try:
     _tmpdir6, _db6 = _make_temp_audit_db()
-    os.environ["ARGUS_DATA_DIR"] = _tmpdir6.name
+    os.environ["ARTEMIS_DATA_DIR"] = _tmpdir6.name
     _write_audit_row(
         ts=1_000_000,
         source="plugin",
@@ -174,14 +174,14 @@ try:
 finally:
     if _tmpdir6 is not None:
         _tmpdir6.cleanup()
-    os.environ.pop("ARGUS_DATA_DIR", None)
+    os.environ.pop("ARTEMIS_DATA_DIR", None)
 
 # ── Cell 7: 3-row chain extension smoke ───────────────────────────────────────
 print("\nCell 7: 3-row chain extension smoke (verify_chain intact after 3 rows)")
 _tmpdir7: tempfile.TemporaryDirectory | None = None  # type: ignore[type-arg]
 try:
     _tmpdir7, _db7 = _make_temp_audit_db()
-    os.environ["ARGUS_DATA_DIR"] = _tmpdir7.name
+    os.environ["ARTEMIS_DATA_DIR"] = _tmpdir7.name
     for _i in range(3):
         _write_audit_row(
             ts=2_000_000 + _i,
@@ -204,7 +204,7 @@ try:
 finally:
     if _tmpdir7 is not None:
         _tmpdir7.cleanup()
-    os.environ.pop("ARGUS_DATA_DIR", None)
+    os.environ.pop("ARTEMIS_DATA_DIR", None)
 
 # ── Cell 8: LaunchSpecConsumer construction (II.8 W1 wiring) ─────────────────
 from artemis.daemon.drift_detector import DriftReport, detect_drift  # noqa: E402

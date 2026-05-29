@@ -1,8 +1,8 @@
 """Atomic .claude/settings.json merge writer for Argus-owned hook entries.
 
 Identifies Argus's own matcher-group entries by the `command` field path
-prefix `${ARGUS_PROJECT_DIR}/hooks/argus-*.sh` (Option B convention, CEO-
-approved Phase 2→3). The `argus-` prefix lives in the SCRIPT NAME, not the
+prefix `${ARTEMIS_PROJECT_DIR}/hooks/artemis-*.sh` (Option B convention, CEO-
+approved Phase 2→3). The `artemis-` prefix lives in the SCRIPT NAME, not the
 hook event key name. User-defined matcher groups not matching the prefix
 are preserved verbatim.
 
@@ -29,7 +29,7 @@ _log = logging.getLogger(__name__)
 
 # The 6 CC hook event keys Argus injects matcher groups for.
 # Order matches inviolable #4 (hook semantic discriminator).
-ARGUS_HOOK_EVENT_KEYS: tuple[str, ...] = (
+ARTEMIS_HOOK_EVENT_KEYS: tuple[str, ...] = (
     "PreToolUse",
     "PostToolUse",
     "Stop",
@@ -41,12 +41,12 @@ ARGUS_HOOK_EVENT_KEYS: tuple[str, ...] = (
 
 # Map from CC hook event key to the Argus shell script filename (relative).
 _SCRIPT_FILENAME_BY_EVENT_KEY: dict[str, str] = {
-    "PreToolUse": "argus-pre-tool-use.sh",
-    "PostToolUse": "argus-post-tool-use.sh",
-    "Stop": "argus-stop.sh",
-    "UserPromptSubmit": "argus-user-prompt-submit.sh",
-    "Notification": "argus-notification.sh",
-    "TodoWrite": "argus-todo-write.sh",
+    "PreToolUse": "artemis-pre-tool-use.sh",
+    "PostToolUse": "artemis-post-tool-use.sh",
+    "Stop": "artemis-stop.sh",
+    "UserPromptSubmit": "artemis-user-prompt-submit.sh",
+    "Notification": "artemis-notification.sh",
+    "TodoWrite": "artemis-todo-write.sh",
 }
 
 
@@ -88,76 +88,76 @@ class DriftReport:
     passed in. Empty when no plugin snapshot provided OR no drift detected."""
 
 
-def _is_argus_command(command: str, argus_project_dir: Path) -> bool:
+def _is_artemis_command(command: str, artemis_project_dir: Path) -> bool:
     """Option B identifier: True iff the command field path starts with
-    `${argus_project_dir}/hooks/argus-`."""
-    prefix = str(argus_project_dir / "hooks" / "argus-")
+    `${artemis_project_dir}/hooks/artemis-`."""
+    prefix = str(artemis_project_dir / "hooks" / "artemis-")
     return command.startswith(prefix)
 
 
 def _is_plugin_command(
     command: str,
-    argus_project_dir: Path,
+    artemis_project_dir: Path,
     plugin_id: str | None = None,
 ) -> bool:
     """Per memo §2(d): plugin script paths conform to
-    `${argus_project_dir}/hooks/argus-${plugin_id}-${script_label}.sh`.
+    `${artemis_project_dir}/hooks/artemis-${plugin_id}-${script_label}.sh`.
 
     Returns True iff the command path matches the plugin sub-namespace.
     If plugin_id is None, matches ANY plugin (i.e., command starts with
-    `${argus_project_dir}/hooks/argus-` AND contains another `-` after the
-    plugin_id segment, distinguishing from canonical argus-pre-tool-use.sh
+    `${artemis_project_dir}/hooks/artemis-` AND contains another `-` after the
+    plugin_id segment, distinguishing from canonical artemis-pre-tool-use.sh
     etc. which have known suffixes).
 
     Strict implementation note: detect plugin commands by EXCLUSION against
-    the canonical 6-script set rather than positive `argus-<id>-` matching
+    the canonical 6-script set rather than positive `artemis-<id>-` matching
     (more robust against plugin_id strings that overlap canonical labels).
     """
-    prefix = str(argus_project_dir / "hooks" / "argus-")
+    prefix = str(artemis_project_dir / "hooks" / "artemis-")
     if not command.startswith(prefix):
         return False
-    # Subtract canonical Argus scripts (the 6 in ARGUS_HOOK_EVENT_KEYS map)
+    # Subtract canonical Argus scripts (the 6 in ARTEMIS_HOOK_EVENT_KEYS map)
     canonical_paths = {
-        str(argus_project_dir / "hooks" / fname)
+        str(artemis_project_dir / "hooks" / fname)
         for fname in _SCRIPT_FILENAME_BY_EVENT_KEY.values()
     }
     if command in canonical_paths:
         return False
     if plugin_id is not None:
-        # Targeted match: must start with `argus-<plugin_id>-`
-        targeted_prefix = str(argus_project_dir / "hooks" / f"argus-{plugin_id}-")
+        # Targeted match: must start with `artemis-<plugin_id>-`
+        targeted_prefix = str(artemis_project_dir / "hooks" / f"artemis-{plugin_id}-")
         return command.startswith(targeted_prefix)
     return True
 
 
-def _group_has_argus_command(group: dict[str, Any], argus_project_dir: Path) -> bool:
+def _group_has_artemis_command(group: dict[str, Any], artemis_project_dir: Path) -> bool:
     """True iff the matcher group contains at least one hook command matching
     the Option B prefix."""
     hooks = group.get("hooks", [])
     if not isinstance(hooks, list):
         return False
     return any(
-        isinstance(h, dict) and _is_argus_command(h.get("command", ""), argus_project_dir)
+        isinstance(h, dict) and _is_artemis_command(h.get("command", ""), artemis_project_dir)
         for h in hooks
     )
 
 
-def _group_has_plugin_command(group: dict[str, Any], argus_project_dir: Path) -> bool:
+def _group_has_plugin_command(group: dict[str, Any], artemis_project_dir: Path) -> bool:
     """True iff the matcher group contains at least one hook command matching
     a plugin sub-namespace path (via _is_plugin_command with plugin_id=None)."""
     hooks = group.get("hooks", [])
     if not isinstance(hooks, list):
         return False
     return any(
-        isinstance(h, dict) and _is_plugin_command(h.get("command", ""), argus_project_dir)
+        isinstance(h, dict) and _is_plugin_command(h.get("command", ""), artemis_project_dir)
         for h in hooks
     )
 
 
-def _argus_matcher_group_for(event_key: str, argus_project_dir: Path) -> dict[str, Any]:
+def _artemis_matcher_group_for(event_key: str, artemis_project_dir: Path) -> dict[str, Any]:
     """Build the canonical Argus matcher-group entry for a given event key.
     Matcher empty-string = match all tools (CC convention)."""
-    script_path = str(argus_project_dir / "hooks" / _SCRIPT_FILENAME_BY_EVENT_KEY[event_key])
+    script_path = str(artemis_project_dir / "hooks" / _SCRIPT_FILENAME_BY_EVENT_KEY[event_key])
     return {
         "matcher": "",
         "hooks": [{"type": "command", "command": script_path}],
@@ -204,7 +204,7 @@ def _atomic_write_json(settings_path: Path, data: dict[str, Any]) -> None:
 
 def inject_hooks(
     settings_path: Path,
-    argus_project_dir: Path,
+    artemis_project_dir: Path,
     *,
     plugin_entries_by_event_key: dict[str, list[HookContributionEntry]] | None = None,
 ) -> InjectResult:
@@ -223,13 +223,13 @@ def inject_hooks(
         )
 
     plugin_entries_by_event_key is keyed by event_key (one of
-    ARGUS_HOOK_EVENT_KEYS); the value is a list of HookContributionEntry
+    ARTEMIS_HOOK_EVENT_KEYS); the value is a list of HookContributionEntry
     ALREADY SORTED ascending by (priority, plugin_id) by F's aggregator
     (per memo §2(e) — consumer trusts input order; do NOT re-sort).
 
     Pre-existing plugin matcher groups in the file (identified via
     _is_plugin_command path-prefix check) are REPLACED by the new entries.
-    User-defined matcher groups (NOT matching _is_argus_command OR
+    User-defined matcher groups (NOT matching _is_artemis_command OR
     _is_plugin_command) are preserved verbatim.
 
     Returns InjectResult summarizing changes."""
@@ -245,7 +245,7 @@ def inject_hooks(
     refreshed_event_keys: list[str] = []
     preserved_user_groups_total: int = 0
 
-    for event_key in ARGUS_HOOK_EVENT_KEYS:
+    for event_key in ARTEMIS_HOOK_EVENT_KEYS:
         groups = hooks_section.setdefault(event_key, [])
         if not isinstance(groups, list):
             raise SettingsCorruptedError(
@@ -255,13 +255,13 @@ def inject_hooks(
         # Partition into 3 buckets: argus canonical / plugin-contributed / user-defined
         argus_groups = [
             g for g in groups
-            if isinstance(g, dict) and _group_has_argus_command(g, argus_project_dir)
+            if isinstance(g, dict) and _group_has_artemis_command(g, artemis_project_dir)
         ]
         user_groups = [
             g for g in groups
             if not (isinstance(g, dict) and (
-                _group_has_argus_command(g, argus_project_dir)
-                or _group_has_plugin_command(g, argus_project_dir)
+                _group_has_artemis_command(g, artemis_project_dir)
+                or _group_has_plugin_command(g, artemis_project_dir)
             ))
         ]
 
@@ -280,7 +280,7 @@ def inject_hooks(
         hooks_section[event_key] = (
             user_groups
             + new_plugin_groups
-            + [_argus_matcher_group_for(event_key, argus_project_dir)]
+            + [_artemis_matcher_group_for(event_key, artemis_project_dir)]
         )
 
         if was_present:
@@ -300,7 +300,7 @@ def inject_hooks(
     )
 
 
-def remove_hooks(settings_path: Path, argus_project_dir: Path) -> RemovalResult:
+def remove_hooks(settings_path: Path, artemis_project_dir: Path) -> RemovalResult:
     """Remove all Argus matcher groups from settings.json. User-defined groups
     are preserved. Empty hooks keys are cleaned up after removal.
 
@@ -321,7 +321,7 @@ def remove_hooks(settings_path: Path, argus_project_dir: Path) -> RemovalResult:
     removed_event_keys: list[str] = []
     preserved_user_groups_total: int = 0
 
-    for event_key in ARGUS_HOOK_EVENT_KEYS:
+    for event_key in ARTEMIS_HOOK_EVENT_KEYS:
         if event_key not in hooks_section:
             continue
 
@@ -332,8 +332,8 @@ def remove_hooks(settings_path: Path, argus_project_dir: Path) -> RemovalResult:
         user_groups = [
             g for g in groups
             if not (isinstance(g, dict) and (
-                _group_has_argus_command(g, argus_project_dir)
-                or _group_has_plugin_command(g, argus_project_dir)
+                _group_has_artemis_command(g, artemis_project_dir)
+                or _group_has_plugin_command(g, artemis_project_dir)
             ))
         ]
 
@@ -360,7 +360,7 @@ def remove_hooks(settings_path: Path, argus_project_dir: Path) -> RemovalResult:
 
 def scan_for_drift(
     settings_path: Path,
-    argus_project_dir: Path,
+    artemis_project_dir: Path,
     *,
     plugin_snapshot: dict[str, list[HookContributionEntry]] | None = None,
 ) -> DriftReport:
@@ -383,14 +383,14 @@ def scan_for_drift(
 
     missing_matcher_groups: list[str] = []
 
-    for event_key in ARGUS_HOOK_EVENT_KEYS:
+    for event_key in ARTEMIS_HOOK_EVENT_KEYS:
         groups = hooks_section.get(event_key, [])
         if not isinstance(groups, list):
             missing_matcher_groups.append(event_key)
             continue
 
         has_argus = any(
-            isinstance(g, dict) and _group_has_argus_command(g, argus_project_dir)
+            isinstance(g, dict) and _group_has_artemis_command(g, artemis_project_dir)
             for g in groups
         )
         if not has_argus:
@@ -410,7 +410,7 @@ def scan_for_drift(
                     isinstance(g, dict) and any(
                         isinstance(h, dict)
                         and _is_plugin_command(
-                            h.get("command", ""), argus_project_dir, plugin_id=plugin_id
+                            h.get("command", ""), artemis_project_dir, plugin_id=plugin_id
                         )
                         for h in g.get("hooks", [])
                     )
@@ -451,10 +451,10 @@ class _PluginContributionConsumer:
         self,
         *,
         settings_path: Path,
-        argus_project_dir: Path,
+        artemis_project_dir: Path,
     ) -> None:
         self._settings_path = settings_path
-        self._argus_project_dir = argus_project_dir
+        self._artemis_project_dir = artemis_project_dir
         self._state: dict[str, list[HookContributionEntry]] = {}
 
     async def on_contributions_updated(
@@ -470,7 +470,7 @@ class _PluginContributionConsumer:
         # inject_hooks is synchronous; safe in asyncio context (fast local I/O)
         inject_hooks(
             self._settings_path,
-            self._argus_project_dir,
+            self._artemis_project_dir,
             plugin_entries_by_event_key=dict(self._state),
         )
         _log.info(
@@ -488,7 +488,7 @@ class _PluginContributionConsumer:
 def start_plugin_contribution_consumer(
     *,
     settings_path: Path,
-    argus_project_dir: Path,
+    artemis_project_dir: Path,
 ) -> _PluginContributionConsumer:
     """Factory: build a _PluginContributionConsumer. Caller (daemon lifespan)
     holds the returned reference, registers it with F.4's
@@ -496,5 +496,5 @@ def start_plugin_contribution_consumer(
     and passes consumer.get_state_snapshot to drift_detector's constructor."""
     return _PluginContributionConsumer(
         settings_path=settings_path,
-        argus_project_dir=argus_project_dir,
+        artemis_project_dir=artemis_project_dir,
     )

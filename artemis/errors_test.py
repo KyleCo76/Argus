@@ -1,7 +1,7 @@
 """RejectError smoke-test — shape, raise patterns, import, audit-row integration.
 
 Tests:
- 1. Importable from argus.errors.
+ 1. Importable from artemis.errors.
  2. Shape: exactly {reason, human_message, correction_hint}.
  3. Raise patterns (FrozenInstanceError-fix regression): plain raise, raise X from Y,
     and .with_traceback() all work WITHOUT FrozenInstanceError.
@@ -19,7 +19,7 @@ import tempfile
 
 def test_import_and_shape() -> None:
     """Cell 1: importable from argus.errors; has the 3 required fields."""
-    from argus.errors import RejectError
+    from artemis.errors import RejectError
 
     err = RejectError(
         reason="crew_not_owned_by_caller",
@@ -48,7 +48,7 @@ def test_raise_patterns_no_frozeninstanceerror() -> None:
       - raise OtherError from caught_reject_error (chained)
       - RejectError(...).with_traceback(tb)
     """
-    from argus.errors import RejectError
+    from artemis.errors import RejectError
 
     # Pattern 1: plain raise
     raised_ok = False
@@ -101,7 +101,7 @@ def test_raise_patterns_no_frozeninstanceerror() -> None:
 
 def test_is_exception() -> None:
     """Cell 3: RejectError is an Exception subclass (can be raised/caught)."""
-    from argus.errors import RejectError
+    from artemis.errors import RejectError
 
     try:
         raise RejectError(
@@ -123,9 +123,9 @@ def test_sample_rejection_emits_audit_row() -> None:
     """
     import json
 
-    from argus.db.schema import apply_pending_migrations
-    from argus.errors import RejectError
-    from argus.plugin.argus_internal_signals import _write_audit_row
+    from artemis.db.schema import apply_pending_migrations
+    from artemis.errors import RejectError
+    from artemis.plugin.argus_internal_signals import _write_audit_row
 
     with tempfile.TemporaryDirectory() as tmp:
         db_path = os.path.join(tmp, "artemis.db")

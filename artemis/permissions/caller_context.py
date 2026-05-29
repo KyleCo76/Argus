@@ -4,7 +4,7 @@ The daemon constructs a CallerContext (sealed TypedDict at
 argus._interfaces.CallerContext) when it receives an MCP tool call bound
 for a prefixed (${plugin_name}_${tool_name}) target. This module provides:
 
-  - load_hmac_key(): reads /etc/argus/hmac.key (or ARGUS_HMAC_KEY_PATH
+  - load_hmac_key(): reads /etc/artemis/hmac.key (or ARTEMIS_HMAC_KEY_PATH
     env override) at daemon startup; fail-fast if missing or wrong mode.
   - sign_caller_context(context, key): computes HMAC-SHA256 over the
     sealed fields (caller_session_id || caller_role || target_plugin_id ||
@@ -38,10 +38,10 @@ from artemis._interfaces import CallerContext
 
 _log = logging.getLogger(__name__)
 
-_DEFAULT_KEY_PATH: Final[Path] = Path("/etc/argus/hmac.key")
-"""Production key path; matches argus.daemon.install.DEFAULT_KEY_PATH."""
+_DEFAULT_KEY_PATH: Final[Path] = Path("/etc/artemis/hmac.key")
+"""Production key path; matches artemis.daemon.install.DEFAULT_KEY_PATH."""
 
-_ENV_KEY_PATH: Final[str] = "ARGUS_HMAC_KEY_PATH"
+_ENV_KEY_PATH: Final[str] = "ARTEMIS_HMAC_KEY_PATH"
 """Env-var override for CI test isolation. Tests set this to a temp path."""
 
 _FIELD_SEP: Final[bytes] = b"\x1f"
@@ -63,7 +63,7 @@ def load_hmac_key(path: Path | None = None) -> bytes:
     """Load the HMAC key from disk; fail-fast on any error.
 
     Args:
-      path: optional override; defaults to ARGUS_HMAC_KEY_PATH env-var
+      path: optional override; defaults to ARTEMIS_HMAC_KEY_PATH env-var
         if set, else _DEFAULT_KEY_PATH.
 
     Returns:
@@ -71,7 +71,7 @@ def load_hmac_key(path: Path | None = None) -> bytes:
 
     Raises:
       HmacKeyError: key missing, wrong mode, or too short. Error
-        message points at `python -m argus.daemon.install` for fix.
+        message points at `python -m artemis.daemon.install` for fix.
     """
     effective = (
         path
@@ -81,7 +81,7 @@ def load_hmac_key(path: Path | None = None) -> bytes:
     if not effective.exists():
         raise HmacKeyError(
             f"HMAC key not found at {effective}. Run "
-            f"`python -m argus.daemon.install` to generate it (W0-install)."
+            f"`python -m artemis.daemon.install` to generate it (W0-install)."
         )
     current_mode = stat.S_IMODE(effective.stat().st_mode)
     if current_mode != 0o400:
@@ -94,7 +94,7 @@ def load_hmac_key(path: Path | None = None) -> bytes:
         raise HmacKeyError(
             f"HMAC key at {effective} is {len(key)} bytes — "
             f"expected ≥{_MIN_KEY_BYTES}. Regenerate via "
-            f"`python -m argus.daemon.install` after removing the file."
+            f"`python -m artemis.daemon.install` after removing the file."
         )
     _log.info("HMAC key loaded from %s (%d bytes)", effective, len(key))
     return key
