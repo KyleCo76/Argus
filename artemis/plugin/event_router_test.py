@@ -55,7 +55,7 @@ def test_passive_event_single_broadcast() -> None:
     asyncio.run(router.broadcast("argus.session.idle", {"session_id": "abc"}))
 
     assert received == ["argus.session.idle"], f"got {received}"
-    assert "artemis.session.idle.requested" not in received
+    assert "argus.session.idle.requested" not in received
 
 
 def test_passive_even_when_hold_eligible_but_no_transformers() -> None:
