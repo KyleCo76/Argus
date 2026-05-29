@@ -210,6 +210,14 @@ async def _async_main() -> None:
         _plugins_dir = Path(
             os.environ.get("ARTEMIS_PLUGINS_DIR", str(_artemis_project_dir / "plugins"))
         )
+        # ESCALATION (Track-D boot, pm-artemis Decision-2): the default per-plugin
+        # control-socket root /run/artemis requires root / systemd RuntimeDirectory.
+        # ARTEMIS_CONTROL_SOCK_PATH_TEMPLATE env override lets CI / non-root point it at a
+        # writable dir so the daemon boots. Mirrors the ARTEMIS_PLUGINS_DIR override above.
+        from artemis._interfaces import ARTEMIS_CONTROL_SOCK_PATH_TEMPLATE
+        _sock_path_template = os.environ.get(
+            "ARTEMIS_CONTROL_SOCK_PATH_TEMPLATE", ARTEMIS_CONTROL_SOCK_PATH_TEMPLATE
+        )
         _state_machine = StateMachine(_db)
         _plugin_supervisor = PluginSupervisor(
             process_supervisor=_supervisor,  # type: ignore[arg-type]
@@ -220,6 +228,7 @@ async def _async_main() -> None:
             middleware_chain=_middleware_chain,
             hook_aggregator=_hook_aggregator,
             plugins_dir=_plugins_dir,
+            sock_path_template=_sock_path_template,
         )
         await _plugin_supervisor.discover_and_start_all()
         _log.info("Phase F plugin supervisor started (Phase A.a2 + F composition)")
