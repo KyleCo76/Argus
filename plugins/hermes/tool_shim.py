@@ -173,7 +173,7 @@ class LaunchSpec:
 class SpawnPrimitives(Protocol):
     """FROZEN v1.1 Phase-6 seam: {verify_launch, process_tree_sigkill}.
 
-    Production impl: argus.exec.session_safety (Phase 6, concurrent build).
+    Production impl: artemis.exec.session_safety (Phase 6, concurrent build).
     Tests inject FakeSpawnPrimitives.
     """
 
@@ -231,10 +231,10 @@ class _LoudSpawnPrimitives:
 
 
 class _SessionSafetyAdapter:
-    """Thin adapter: delegates SpawnPrimitives to argus.exec.session_safety functions (F2).
+    """Thin adapter: delegates SpawnPrimitives to artemis.exec.session_safety functions (F2).
 
     Production default once session_safety is available. Uses module-attribute dispatch
-    so tests can monkeypatch argus.exec.session_safety.{verify_launch,process_tree_sigkill}.
+    so tests can monkeypatch artemis.exec.session_safety.{verify_launch,process_tree_sigkill}.
     """
 
     async def verify_launch(
@@ -268,7 +268,7 @@ _spawn_primitives_override: SpawnPrimitives | None = None
 def get_spawn_primitives() -> SpawnPrimitives:
     """Return the Phase-6 primitive seam.
 
-    Production: _SessionSafetyAdapter (delegates to argus.exec.session_safety).
+    Production: _SessionSafetyAdapter (delegates to artemis.exec.session_safety).
     Fallback: _LoudSpawnPrimitives if session_safety is unavailable.
     Tests: inject via _spawn_primitives_override.
     """
@@ -278,7 +278,9 @@ def get_spawn_primitives() -> SpawnPrimitives:
         import artemis.exec.session_safety  # noqa: PLC0415, F401
         return _SessionSafetyAdapter()
     except ImportError:
-        _log.warning("get_spawn_primitives: argus.exec.session_safety unavailable; using LOUD stub")
+        _log.warning(
+            "get_spawn_primitives: artemis.exec.session_safety unavailable; using LOUD stub"
+        )
         return _LoudSpawnPrimitives()
 
 
@@ -454,7 +456,7 @@ class _LiveSpawnSetup:
         await broker.register(session_id, hermes_id, T)
 
         # Launch the worker pane.
-        # DEPENDENCY NOTE: verify_launch (argus.exec.session_safety) does NOT send the
+        # DEPENDENCY NOTE: verify_launch (artemis.exec.session_safety) does NOT send the
         # triple-Enter dialog dismiss. bypassPermissions pre-trusts the folder so the
         # "trust folder?" dialog is skipped, but a new settings.json warning dialog may
         # appear in older CC versions. TL-Argus must ensure verify_launch sends Enter

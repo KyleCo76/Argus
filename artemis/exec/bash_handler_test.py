@@ -1,4 +1,4 @@
-"""Script-mode tests for argus.exec.bash_handler.
+"""Script-mode tests for artemis.exec.bash_handler.
 
 Run with:
     .venv/bin/python -m pytest argus/exec/bash_handler_test.py -v
@@ -314,7 +314,7 @@ async def _t6_heavy_at_cap() -> None:
         bh._heavy_lock = original_lock
         # Cancel any lingering background tasks
         for t in asyncio.all_tasks():
-            if t.get_name().startswith("argus-heavy-"):
+            if t.get_name().startswith("artemis-heavy-"):
                 t.cancel()
         await asyncio.sleep(0)
 
@@ -426,7 +426,7 @@ def _t10_bare_deny() -> None:
         settings_path = Path(tmpdir) / "settings.json"
         # Existing settings with a statusLine key (phase-5 owned)
         existing = {
-            "statusLine": {"command": "argus-status"},
+            "statusLine": {"command": "artemis-status"},
             "permissions": {"deny": []},
         }
         settings_path.write_text(json.dumps(existing), encoding="utf-8")
@@ -438,7 +438,7 @@ def _t10_bare_deny() -> None:
         written = json.loads(settings_path.read_text())
         assert "Bash" in written["permissions"]["deny"]
         # Other keys must survive
-        assert written["statusLine"] == {"command": "argus-status"}
+        assert written["statusLine"] == {"command": "artemis-status"}
 
 
 print()

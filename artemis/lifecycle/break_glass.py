@@ -9,7 +9,7 @@ compromise. Mode 0400 + root ownership + never-log discipline are the
 defenses; this module enforces all three.
 
 Boundary contract (Sub-TL brief §3.5): verify_break_glass_token returns
-bool; raises NEVER. Caller (argus.lifecycle.yield_reclaim) writes
+bool; raises NEVER. Caller (artemis.lifecycle.yield_reclaim) writes
 audit-log denial on False.
 
 Design note — sync verify: verify_break_glass_token is synchronous because

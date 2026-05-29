@@ -140,7 +140,7 @@ class ProcessSupervisor:
         self._stopped = False
         self._thread = threading.Thread(
             target=self._waitpid_loop,
-            name="argus-supervisor-waitpid",
+            name="artemis-supervisor-waitpid",
             daemon=True,
         )
         self._thread.start()
@@ -337,7 +337,7 @@ class ProcessSupervisor:
                 # Last resort: write the error to stderr before exiting so the
                 # supervisor can surface it via last_stderr in the ExitInfo.
                 try:
-                    os.write(2, f"argus: exec failed for {name!r}: {exc}\n".encode())
+                    os.write(2, f"artemis: exec failed for {name!r}: {exc}\n".encode())
                 except OSError:
                     pass
             finally:

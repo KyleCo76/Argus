@@ -18,7 +18,7 @@ import tempfile
 
 
 def test_import_and_shape() -> None:
-    """Cell 1: importable from argus.errors; has the 3 required fields."""
+    """Cell 1: importable from artemis.errors; has the 3 required fields."""
     from artemis.errors import RejectError
 
     err = RejectError(

@@ -305,7 +305,7 @@ async def _async_main() -> None:
         )
 
         # === Phase D break-glass + stalled-detector composition ===
-        # (D-a) Configure argus.lifecycle.break_glass for sync verify_break_glass_token.
+        # (D-a) Configure artemis.lifecycle.break_glass for sync verify_break_glass_token.
         # Required by W2 contract: the synchronous verifier path (used by ctl/reclaim_session
         # + future in-daemon callers) needs the module-level _db_path set before any call.
         # See argus/lifecycle/break_glass.py:48-56 (configure docstring) + line 267

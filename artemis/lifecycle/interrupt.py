@@ -47,13 +47,13 @@ _SQL_RESOLVE_PANE = (
 #   interrupt_session → CC pane  (Ctrl+C to the Claude Code agent)
 # Sending Ctrl+C to the exec pane would cancel the bash command, NOT the agent.
 # This check is HARD: if the resolver ever returns an exec pane, we raise.
-_EXEC_PANE_PREFIX = "argus-exec-"
+_EXEC_PANE_PREFIX = "artemis-exec-"
 
 
 def _is_exec_pane(session_name: str) -> bool:
     """Return True if the resolved session name looks like a Phase C exec pane.
 
-    Exec panes are windows named 'argus-exec-<session_id>' per pane.py.
+    Exec panes are windows named 'artemis-exec-<session_id>' per pane.py.
     If interrupt_session ever resolves to one, the Phase C contract is violated.
     """
     return session_name.startswith(_EXEC_PANE_PREFIX)

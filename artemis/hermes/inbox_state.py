@@ -102,7 +102,7 @@ class _AgentState(TypedDict):
 
 class InboxStateAggregatorImpl:
     """Concrete per-agent inbox state aggregator. Implements
-    argus._interfaces.InboxState structurally.
+    artemis._interfaces.InboxState structurally.
 
     Single instance per daemon process; per-agent state lives in an
     internal dict keyed by agent_id. Methods are synchronous and

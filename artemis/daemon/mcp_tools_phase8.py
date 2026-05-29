@@ -355,7 +355,7 @@ async def handle_artemis_relaunch(
                         "primary_self_relaunch module not yet available (Track-B pending)"
                     ),
                     correction_hint=(
-                        "ensure argus.lifecycle.primary_relaunch is deployed"
+                        "ensure artemis.lifecycle.primary_relaunch is deployed"
                     ),
                 )
             pane = await _resolve_session_pane(db, caller_agent_id)

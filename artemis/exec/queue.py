@@ -191,7 +191,7 @@ async def enqueue(
     _pending_by_cmd_id[cmd_id] = pending
     asyncio.create_task(
         _dispatch(pending, _capture, _signals, _interactive, timeout),
-        name=f"argus-exec-{session_id[:8]}-{cmd_id[:8]}",
+        name=f"artemis-exec-{session_id[:8]}-{cmd_id[:8]}",
     )
     return pending
 
@@ -280,7 +280,7 @@ async def _dispatch(
             # TODO(W3): wire interactive detection — runs concurrently with capture
             watch_task = asyncio.create_task(
                 interactive.watch(pane_id, cmd_id),
-                name=f"argus-watch-{cmd_id[:8]}",
+                name=f"artemis-watch-{cmd_id[:8]}",
             )
 
             try:

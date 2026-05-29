@@ -15,7 +15,7 @@ Coupling boundaries:
   - Concrete InboxStateAggregatorImpl (not the InboxState Protocol):
     this module imports the concrete class because it needs
     list_known_agents() which is a concrete-only public method (not
-    Protocol). Intra-package coupling within argus.hermes is acceptable
+    Protocol). Intra-package coupling within artemis.hermes is acceptable
     per Phase G design.
   - AdminSocketClient Protocol (or concrete; either works): you may
     import the Protocol since pull_inbox_snapshot is on the Protocol

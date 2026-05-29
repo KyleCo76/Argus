@@ -598,7 +598,7 @@ def _register_safety_gate_transformer(bus: Any) -> None:
             return ctx  # pass-through; return ctx unmodified
 
         bus.register_transformer_callback(
-            "argus-core",
+            "artemis-core",
             "artemis.bash",
             _safety_gate_stub,
             weight=0,
@@ -748,7 +748,7 @@ async def handle_artemis_bash(
             await _schedule_queue_ping(queue_id)
             task = asyncio.create_task(
                 _run_heavy_when_ready(entry, ready_event),
-                name=f"argus-heavy-{queue_id[:8]}",
+                name=f"artemis-heavy-{queue_id[:8]}",
             )
             entry.task = task
             return {"queued": True, "queue_id": queue_id, "position": position}

@@ -132,7 +132,7 @@ class PluginSupervisor:
       - One shared StateMachine instance (state_machine implements LifecycleHandler
         for every ControlPlaneServer)
       - All a1.ProcessSupervisor.spawn calls flow through this class
-      - Per-plugin /run/argus/plugins/<name>/ created before spawn
+      - Per-plugin /run/artemis/plugins/<name>/ created before spawn
     """
 
     def __init__(
@@ -354,8 +354,8 @@ class PluginSupervisor:
         sock_path = self._sock_path_template.format(plugin_name=manifest.plugin.name)
 
         # 1. Ensure per-plugin run directory exists. Derived from sock_path_template
-        #    so that a custom template (e.g. /tmp/argus-verify/... in tests) creates
-        #    the right directory rather than the production /run/argus/plugins/... path.
+        #    so that a custom template (e.g. /tmp/artemis-verify/... in tests) creates
+        #    the right directory rather than the production /run/artemis/plugins/... path.
         #    ControlPlaneServer.start() also calls makedirs on the same dir;
         #    os.makedirs exist_ok=True makes both calls harmlessly idempotent.
         os.makedirs(os.path.dirname(sock_path), exist_ok=True)

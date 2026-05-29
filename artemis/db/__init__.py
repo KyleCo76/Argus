@@ -4,7 +4,7 @@ Usage:
     from artemis.db import get_db
 
     # At daemon startup (once):
-    db = await get_db(db_path="/var/lib/argus/artemis.db")
+    db = await get_db(db_path="/var/lib/artemis/artemis.db")
 
     # Everywhere else:
     db = await get_db()

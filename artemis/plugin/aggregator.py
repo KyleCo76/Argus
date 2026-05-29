@@ -3,7 +3,7 @@
 Re-exports plugin MCP tools/resources on the daemon's primary MCP surface
 under the prefixed naming convention `${plugin_name}_${tool_name}` (matching
 CC's `mcp__<server>__<tool>` convention; PLUGIN_TOOL_NAME_PREFIX_SEP from
-argus._interfaces).
+artemis._interfaces).
 
 Architecture (CEO-approved Phase 2→3 sealed): SDK-client-per-plugin via
 `mcp.client.session.ClientSession` — NOT a shallow byte-router. Each healthy
@@ -119,10 +119,10 @@ def _plugin_unavailable_envelope(
 class _OpenRouterGate:
     """Stub RouterGate implementation for Phase F build (Phase E NOT yet built).
 
-    Implements argus._interfaces.RouterGate structurally. Every check()
+    Implements artemis._interfaces.RouterGate structurally. Every check()
     returns True (open permission model). When Phase E lands, the daemon's
     aggregator factory is rewired to inject the concrete
-    argus.permissions.router_gate.RouterGate instance instead of this stub.
+    artemis.permissions.router_gate.RouterGate instance instead of this stub.
 
     CR-F item 10 (permission-bypass CI test) verifies the aggregator's
     dispatch path calls RouterGate.check() exactly once per prefixed call,
@@ -154,7 +154,7 @@ class _OpenRouterGate:
 
 class PluginAggregatorImpl:
     """Concrete SDK-client-per-plugin aggregator. Implements
-    argus._interfaces.PluginAggregator structurally.
+    artemis._interfaces.PluginAggregator structurally.
 
     Single instance per daemon process; per-plugin state lives in internal
     dicts keyed by plugin_id (== manifest.plugin.name).
@@ -185,7 +185,7 @@ class PluginAggregatorImpl:
 
     def __init__(self, router_gate: RouterGate) -> None:
         """Construct with an injected RouterGate (typically _OpenRouterGate
-        in F.2; argus.permissions.router_gate.RouterGate in Phase E)."""
+        in F.2; artemis.permissions.router_gate.RouterGate in Phase E)."""
         self._router_gate: RouterGate = router_gate
         # plugin_id → open MCP ClientSession (set on healthy; cleared on unhealthy)
         self._sessions: dict[str, ClientSession] = {}
@@ -506,7 +506,7 @@ def create_aggregator(router_gate: RouterGate | None = None) -> PluginAggregator
     If router_gate is None, defaults to the _OpenRouterGate stub (returns
     True always). The daemon-side production caller (argus/daemon/server.py
     Phase E composition) injects a concrete
-    argus.permissions.router_gate.RouterGate instance — the None default
+    artemis.permissions.router_gate.RouterGate instance — the None default
     is reserved for test fixtures (CR-F item 10's CounterRouterGate test
     fixture pattern uses None-default semantics).
 

@@ -12,7 +12,7 @@ Events emitted:
   argus.budget.threshold_crossed  (passive, state-change)
   argus.session.ctx_changed       (passive, state-change)
 
-Force-exit: 98% → argus.exec.session_safety.process_tree_sigkill (active-first).
+Force-exit: 98% → artemis.exec.session_safety.process_tree_sigkill (active-first).
 Alerts: injectable InternalSender (Phase 3-H stub until that phase lands).
 """
 

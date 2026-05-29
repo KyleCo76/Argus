@@ -6,7 +6,7 @@ Phase D's lifecycle layer publishes an `interrupt_session(agent_id)` operation
 that is DISTINCT from `cancel_command`:
 
 - cancel_command (THIS module): targets a single in-flight command on the EXEC
-  pane (the lazy-spawned argus-exec-<session_id> tmux pane). SIGTERM→SIGKILL
+  pane (the lazy-spawned artemis-exec-<session_id> tmux pane). SIGTERM→SIGKILL
   to the command's process group. Does NOT interrupt the CC process itself.
 
 - interrupt_session (Phase D): targets the CC pane (NOT the exec pane). Sends

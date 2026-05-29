@@ -2,7 +2,7 @@
 
 Each managed CC session gets exactly one exec pane, created on first
 get_or_create_pane() call. Panes live in dedicated windows (named
-argus-exec-<session_id>) inside the existing 'claude' tmux session.
+artemis-exec-<session_id>) inside the existing 'claude' tmux session.
 
 Design — new-window isolation (option a): decouples exec-pane lifetime from
 the CC pane's window. Closing a CC window does NOT auto-kill the exec pane;
@@ -43,13 +43,13 @@ class ExecPane:
 def get_or_create_pane(session_id: str) -> ExecPane:
     """Return cached ExecPane for session_id, or lazy-spawn a new one.
 
-    Creates a new tmux window named argus-exec-<session_id> running interactive
+    Creates a new tmux window named artemis-exec-<session_id> running interactive
     zsh inside the 'claude' tmux session. Idempotent for the same session_id.
     """
     if session_id in _panes:
         return _panes[session_id]
 
-    window_name = f"argus-exec-{session_id}"
+    window_name = f"artemis-exec-{session_id}"
     result = subprocess.run(
         [
             "tmux", "new-window",

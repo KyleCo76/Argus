@@ -26,7 +26,7 @@ from artemis.lifecycle.close import AuditLogWriter
 _log = logging.getLogger(__name__)
 
 _SEND_KEYS_SLEEP_S: float = 0.25
-_EXEC_PANE_PREFIX = "argus-exec-"
+_EXEC_PANE_PREFIX = "artemis-exec-"
 
 
 # ---------------------------------------------------------------------------

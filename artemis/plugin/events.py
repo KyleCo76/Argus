@@ -67,7 +67,7 @@ NOT affect other plugins' sends."""
 
 class EventBusImpl:
     """Concrete lifecycle event pub/sub bus. Implements
-    argus._interfaces.EventBus structurally.
+    artemis._interfaces.EventBus structurally.
 
     Single instance per daemon process; per-plugin state lives in internal
     dicts/sets.

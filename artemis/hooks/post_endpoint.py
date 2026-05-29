@@ -125,7 +125,7 @@ async def _hook_event_handler(request: Request) -> Response:
 
 def register_hook_endpoint(app: Starlette) -> None:
     """Mount POST /hooks/event onto the existing Starlette app (created by
-    argus.daemon.mcp_server.create_mcp_server). Caller invokes this after
+    artemis.daemon.mcp_server.create_mcp_server). Caller invokes this after
     create_mcp_server returns, before passing to uvicorn.
 
     NOTE: the wiring call site in argus/daemon/server.py is NOT modified by

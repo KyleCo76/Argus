@@ -78,7 +78,7 @@ class RemovalResult:
 @dataclass(frozen=True)
 class DriftReport:
     """Outcome of scan_for_drift(). Used by Drift-Detector (B/W5) to emit
-    HooksDriftedEvent (schema at argus._interfaces.HooksDriftedEvent)."""
+    HooksDriftedEvent (schema at artemis._interfaces.HooksDriftedEvent)."""
 
     settings_path: Path
     missing_matcher_groups: list[str]  # hook event keys lacking Argus group
@@ -430,7 +430,7 @@ def scan_for_drift(
 
 class _PluginContributionConsumer:
     """v1 consumer of F.4's HookContributionAggregator. Implements
-    HookContributionConsumer Protocol (argus._interfaces:984).
+    HookContributionConsumer Protocol (artemis._interfaces:984).
 
     Maintains in-memory state of current plugin contributions per event_key
     across all healthy plugins. On each on_contributions_updated() call,

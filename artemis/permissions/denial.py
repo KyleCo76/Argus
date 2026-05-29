@@ -107,7 +107,7 @@ class DenialAuditWriter:
     daemon's main aiosqlite connection.
 
     Usage (W3 owns lifecycle):
-      writer = DenialAuditWriter(Path("/var/lib/argus/artemis.db"))
+      writer = DenialAuditWriter(Path("/var/lib/artemis/artemis.db"))
       try:
           writer.write(caller_context, target_agent_id, "close_session",
                        rule_class="action",

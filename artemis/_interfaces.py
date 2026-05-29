@@ -664,7 +664,7 @@ class PluginAggregator(Protocol):
         PERMISSION_DENIED without forwarding.
       - Stdio multiplexing safety: relies on SDK `stdio_client`; drains
         plugin stderr; sets PYTHONUNBUFFERED=1 in plugin env (already done
-        by argus._interfaces.PluginSpawnEnv at supervisor spawn time).
+        by artemis._interfaces.PluginSpawnEnv at supervisor spawn time).
     """
 
     async def on_plugin_healthy(

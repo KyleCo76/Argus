@@ -1,7 +1,7 @@
 """Sealed caller-context HMAC signing and verification.
 
 The daemon constructs a CallerContext (sealed TypedDict at
-argus._interfaces.CallerContext) when it receives an MCP tool call bound
+artemis._interfaces.CallerContext) when it receives an MCP tool call bound
 for a prefixed (${plugin_name}_${tool_name}) target. This module provides:
 
   - load_hmac_key(): reads /etc/artemis/hmac.key (or ARTEMIS_HMAC_KEY_PATH

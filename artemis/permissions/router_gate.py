@@ -79,7 +79,7 @@ _PARENT_AGENT_ID_REJECTED_SUB_CODE: Final[str] = "PARENT_AGENT_ID_REJECTED"
 Kyle Note #3 / CR-E item 2."""
 
 _PLUGIN_TOOL_NAME_PREFIX_SEP: Final[str] = "_"
-"""Matches argus._interfaces.PLUGIN_TOOL_NAME_PREFIX_SEP (Phase F)."""
+"""Matches artemis._interfaces.PLUGIN_TOOL_NAME_PREFIX_SEP (Phase F)."""
 
 TOOLS_WITH_PARENT_ARG: Final[frozenset[str]] = frozenset(
     {
@@ -121,7 +121,7 @@ and `lambda _: True` to simulate valid break-glass."""
 class RouterGate:
     """Concrete Phase E implementation of the sealed RouterGate Protocol.
 
-    Structurally conforms to argus._interfaces.RouterGate (Protocol;
+    Structurally conforms to artemis._interfaces.RouterGate (Protocol;
     Python's typing.Protocol uses structural subtyping — no explicit
     inheritance needed; pyright verifies conformance).
 
@@ -147,7 +147,7 @@ class RouterGate:
         """Construct the gate with all sealed dependencies.
 
         Args:
-          hmac_key: bytes loaded from /etc/argus/hmac.key by W1's
+          hmac_key: bytes loaded from /etc/artemis/hmac.key by W1's
             load_hmac_key() at daemon startup.
           parent_id_lookup: sync callable session_id → parent_session_id
             | None. W4 wires this with a sync sqlite3 SELECT.

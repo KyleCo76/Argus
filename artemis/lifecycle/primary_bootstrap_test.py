@@ -665,20 +665,20 @@ def _run_script(rel_path: str, label: str) -> None:
 
 
 def _test_regression() -> None:
-    _run_script("argus/permissions/rules_phase2_test.py", "rules_phase2_test (28 ops)")
+    _run_script("artemis/permissions/rules_phase2_test.py", "rules_phase2_test (28 ops)")
     _run_script(
-        "argus/plugin/hermes_name_resolver_t1s2_test.py",
+        "artemis/plugin/hermes_name_resolver_t1s2_test.py",
         "hermes_name_resolver_t1s2_test (25 tests)",
     )
     _run_script(
-        "argus/plugin/hermes_name_resolver_test.py",
+        "artemis/plugin/hermes_name_resolver_test.py",
         "hermes_name_resolver_test",
     )
-    _run_script("argus/plugin/event_router_test.py", "event_router_test (20 tests)")
+    _run_script("artemis/plugin/event_router_test.py", "event_router_test (20 tests)")
     # server_lifespan_test: run if it exists and has no external deps
-    lifespan_path = os.path.join(_REPO, "argus/daemon/server_lifespan_test.py")
+    lifespan_path = os.path.join(_REPO, "artemis/daemon/server_lifespan_test.py")
     if os.path.exists(lifespan_path):
-        _run_script("argus/daemon/server_lifespan_test.py", "server_lifespan_test")
+        _run_script("artemis/daemon/server_lifespan_test.py", "server_lifespan_test")
     # NOTE: spawn_crewmate_collision_test.py intentionally excluded (tl-argus directive:
     # spawns real CC sessions; OOM risk on fleet; being fixed by a separate worker).
 

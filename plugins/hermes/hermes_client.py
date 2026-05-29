@@ -566,7 +566,7 @@ class HermesBrokerClient:
     - Sender attribution: send() takes explicit sender_uuid; caller (P-W2) MUST set it
       from caller_ctx.agent_id — never from caller-supplied input (AGREED §3 / #60-B).
     - Single-status source: status always read from Hermes; this client maintains no cache.
-    - Never silently fail: every rejection raises RejectError (AGREED §1 / argus.errors).
+    - Never silently fail: every rejection raises RejectError (AGREED §1 / artemis.errors).
     - No message_type/urgency: pure binary reachability (V2 cruft dropped).
     """
 

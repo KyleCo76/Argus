@@ -183,7 +183,7 @@ are logged WARN by the client and dropped; subsequent ticks continue.
 
 class AdminSocketClientImpl:
     """Concrete Hermes admin-socket consumer client. Implements
-    argus._interfaces.AdminSocketClient structurally.
+    artemis._interfaces.AdminSocketClient structurally.
 
     Single instance per daemon process; owns ONE zmq.asyncio.Context +
     ONE REQ socket + ONE asyncio polling task.

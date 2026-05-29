@@ -4,7 +4,7 @@ Per Tier B iter-2 §13 STAMP §4 (CEO #4 doctrine endorsement preliminary on
 primary_lock Option (a)) and DRAFT-4 primary_lock acquisition surface.
 Auto-discovered by artemis.ctl.__init__._discover_subcommands.
 
-Wraps argus.lifecycle.primary_lock.claim_primary for CLI access.
+Wraps artemis.lifecycle.primary_lock.claim_primary for CLI access.
 """
 
 from __future__ import annotations

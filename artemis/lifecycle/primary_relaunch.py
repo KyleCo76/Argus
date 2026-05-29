@@ -16,7 +16,7 @@ State surviving relaunch (preserved via --resume + Hermes inbox persistence):
   scheduled_messages, crew memberships, primary status.
 
 ``#ceo`` gap-window informational response — integration wire-point:
-  Handled by ``argus.plugin.hermes_name_resolver._get_primary_id() → None``
+  Handled by ``artemis.plugin.hermes_name_resolver._get_primary_id() → None``
   (module lines 305-307).  When the primary CC exits and before the new CC
   registers, ``_get_primary_id()`` returns None, causing ``resolve_address``
   to return ``{"informational": "primary not registered, relaunch in progress"}``.

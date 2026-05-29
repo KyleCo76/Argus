@@ -117,7 +117,7 @@ class _MiddlewareEntry:
 
 class MiddlewareChainImpl:
     """Concrete request/reply middleware chain. Implements
-    argus._interfaces.MiddlewareChain structurally.
+    artemis._interfaces.MiddlewareChain structurally.
 
     Single instance per daemon process; per-plugin state lives in internal
     registry keyed by (plugin_id, middleware_id) pairs.

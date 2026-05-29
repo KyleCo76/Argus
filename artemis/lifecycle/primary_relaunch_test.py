@@ -292,7 +292,7 @@ async def _t_ceo_gap_informational() -> None:
 
     Wire-point documentation:
       The ``#ceo`` informational response is implemented in
-      ``argus.plugin.hermes_name_resolver._resolve_non_self`` (the ``addr == "ceo"``
+      ``artemis.plugin.hermes_name_resolver._resolve_non_self`` (the ``addr == "ceo"``
       branch, lines 294-307).  When ``_get_primary_id(sessions_conn)`` returns None
       (because no active row has ``is_primary=1``), the resolver returns:
         ``{"informational": "primary not registered, relaunch in progress"}``

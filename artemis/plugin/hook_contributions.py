@@ -76,7 +76,7 @@ per memo §2(a) (manifest-typo robustness)."""
 
 class HookContributionAggregatorImpl:
     """Concrete hook contribution aggregator. Implements
-    argus._interfaces.HookContributionAggregator structurally.
+    artemis._interfaces.HookContributionAggregator structurally.
 
     Single instance per daemon process; per-plugin per-event-key state in
     nested dict keyed by plugin_id then event_key.
@@ -124,7 +124,7 @@ class HookContributionAggregatorImpl:
 
         Path-a wiring calls this once at daemon lifespan startup with the
         _PluginContributionConsumer instance from
-        argus.hooks.injector.start_plugin_contribution_consumer()."""
+        artemis.hooks.injector.start_plugin_contribution_consumer()."""
         self._consumer = consumer
         _log.info("hook_contributions: consumer registered")
 
@@ -326,7 +326,7 @@ def create_hook_contribution_aggregator(
 
     The daemon's startup (path-a follow-up commit) creates a single
     HookContributionAggregatorImpl via this factory; instantiates the
-    consumer via argus.hooks.injector.start_plugin_contribution_consumer(
+    consumer via artemis.hooks.injector.start_plugin_contribution_consumer(
     settings_path=..., artemis_project_dir=...) [committed at 0ce2099];
     registers the consumer via aggregator.register_consumer(consumer);
     passes aggregator.get_current_plugin_contributions to drift_detector
