@@ -34,9 +34,9 @@ from pathlib import Path
 _log = logging.getLogger(__name__)
 
 DEFAULT_KEY_PATH = Path("/etc/artemis/hmac.key")
-"""Production key path. CI tests override via ARTEMIS_HMAC_KEY_PATH env var
-on W1's caller_context.py side (W0-install always writes to DEFAULT_KEY_PATH
-unless an explicit path argument is passed)."""
+"""Production default key path. Overridable via the ARTEMIS_HMAC_KEY_PATH env var
+(symmetric with caller_context.load_hmac_key, which reads the same env) or an
+explicit `path` argument — so non-root/CI boot writes where the loader reads."""
 
 _KEY_BYTES = 32
 """≥32 random bytes per plan §E.guidance line 579."""
@@ -56,7 +56,7 @@ def ensure_hmac_key(path: Path | None = None) -> Path:
 
     Args:
       path: optional override (used by tests + non-default deployments).
-        Defaults to DEFAULT_KEY_PATH.
+        Defaults to the ARTEMIS_HMAC_KEY_PATH env var if set, else DEFAULT_KEY_PATH.
 
     Returns:
       The path that was ensured.
@@ -66,7 +66,15 @@ def ensure_hmac_key(path: Path | None = None) -> Path:
         OR the file exists with the wrong mode.
       OSError: bubbled from filesystem operations.
     """
-    target = path if path is not None else DEFAULT_KEY_PATH
+    # Option B (pm Decision, Track-D boot-blocker #2): the GENERATOR must be
+    # symmetric with the LOADER. caller_context.load_hmac_key honors
+    # ARTEMIS_HMAC_KEY_PATH; if the generator ignores it, non-root/CI boot
+    # writes to /etc/artemis (root-only) and fails while the loader reads the
+    # env path. Honor the env here so the generator writes where the loader reads.
+    if path is not None:
+        target = path
+    else:
+        target = Path(os.environ.get("ARTEMIS_HMAC_KEY_PATH", str(DEFAULT_KEY_PATH)))
     target.parent.mkdir(parents=True, exist_ok=True)
 
     if target.exists():
