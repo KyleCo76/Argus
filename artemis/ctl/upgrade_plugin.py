@@ -35,7 +35,7 @@ def register(subparsers: argparse._SubParsersAction[argparse.ArgumentParser]) ->
         dest="new_manifest",
         required=True,
         metavar="PATH",
-        help="Path to the new argus-plugin.toml",
+        help="Path to the new artemis-plugin.toml",
     )
     p.add_argument(
         "--plugins-dir",
@@ -92,8 +92,8 @@ async def run(args: argparse.Namespace) -> int:
         return 2
 
     plugin_dir = plugins_dir / plugin_id
-    manifest_path = plugin_dir / "argus-plugin.toml"
-    backup_path = plugin_dir / ".argus-plugin.toml.backup"
+    manifest_path = plugin_dir / "artemis-plugin.toml"
+    backup_path = plugin_dir / ".artemis-plugin.toml.backup"
 
     # Steps 4-5: Read current manifest and write backup BEFORE touching active manifest.
     try:
@@ -137,7 +137,7 @@ async def run(args: argparse.Namespace) -> int:
         file=sys.stderr,
     )
     try:
-        # Atomic rename: .backup → argus-plugin.toml (consumes the backup file).
+        # Atomic rename: .backup → artemis-plugin.toml (consumes the backup file).
         backup_path.replace(manifest_path)
     except Exception as exc:
         print(f"error: rollback file restore failed: {exc}", file=sys.stderr)

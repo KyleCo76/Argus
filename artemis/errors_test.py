@@ -128,9 +128,9 @@ def test_sample_rejection_emits_audit_row() -> None:
     from argus.plugin.argus_internal_signals import _write_audit_row
 
     with tempfile.TemporaryDirectory() as tmp:
-        db_path = os.path.join(tmp, "argus.db")
+        db_path = os.path.join(tmp, "artemis.db")
         apply_pending_migrations(db_path)
-        os.environ["ARGUS_DATA_DIR"] = tmp
+        os.environ["ARTEMIS_DATA_DIR"] = tmp
         try:
             # Construct the rejection (call site responsibility)
             rejection = RejectError(
@@ -151,7 +151,7 @@ def test_sample_rejection_emits_audit_row() -> None:
                 }),
             )
         finally:
-            del os.environ["ARGUS_DATA_DIR"]
+            del os.environ["ARTEMIS_DATA_DIR"]
 
         conn = sqlite3.connect(db_path)
         try:

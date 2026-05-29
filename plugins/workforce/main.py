@@ -22,7 +22,7 @@ from artemis.plugin.state_machine import PluginState
 
 _log = logging.getLogger(__name__)
 
-_MANIFEST_PATH = Path(__file__).parent / "argus-plugin.toml"
+_MANIFEST_PATH = Path(__file__).parent / "artemis-plugin.toml"
 _PLUGIN_NAME = "workforce"
 
 _TOOL_STUBS: list[mcp_types.Tool] = [

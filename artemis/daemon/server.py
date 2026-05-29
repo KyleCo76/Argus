@@ -5,13 +5,13 @@ runnable systemd Type=notify service. Binds TCP-localhost only. Fires
 sd_notify("READY=1") via Starlette lifespan handler after HTTP + SQLite
 are both ready.
 
-Entry: python -m argus.daemon.server
+Entry: python -m artemis.daemon.server
 
 Configuration (env-vars):
-  ARGUS_PORT        TCP port to bind (default: 8765)
-  ARGUS_DATA_DIR    Data directory for artemis.db (overrides XDG_DATA_HOME)
-  XDG_DATA_HOME     XDG base dir; argus subdir used if ARGUS_DATA_DIR unset
-                    (default: ~/.local/share/argus)
+  ARTEMIS_PORT        TCP port to bind (default: 8765)
+  ARTEMIS_DATA_DIR    Data directory for artemis.db (overrides XDG_DATA_HOME)
+  XDG_DATA_HOME       XDG base dir; artemis subdir used if ARTEMIS_DATA_DIR unset
+                      (default: ~/.local/share/artemis)
 """
 
 from __future__ import annotations
@@ -67,18 +67,18 @@ def get_inbox_state() -> InboxStateAggregatorImpl:
 
 def _resolve_db_path() -> Path:
     """Return the path to artemis.db, creating the data directory if needed."""
-    if env_dir := os.environ.get("ARGUS_DATA_DIR"):
+    if env_dir := os.environ.get("ARTEMIS_DATA_DIR"):
         data_dir = Path(env_dir)
     elif xdg := os.environ.get("XDG_DATA_HOME"):
-        data_dir = Path(xdg) / "argus"
+        data_dir = Path(xdg) / "artemis"
     else:
-        data_dir = Path.home() / ".local" / "share" / "argus"
+        data_dir = Path.home() / ".local" / "share" / "artemis"
     data_dir.mkdir(parents=True, exist_ok=True)
     return data_dir / "artemis.db"
 
 
 async def _async_main() -> None:
-    port = int(os.environ.get("ARGUS_PORT", DEFAULT_PORT))
+    port = int(os.environ.get("ARTEMIS_PORT", DEFAULT_PORT))
     db_path = _resolve_db_path()
 
     _log.info("Starting Argus daemon on 127.0.0.1:%d (db: %s)", port, db_path)
@@ -168,10 +168,10 @@ async def _async_main() -> None:
             db=_db, claim_manager=_claim_manager, classifier=_classifier,
         )
         _argus_project_dir = Path(
-            os.environ.get("ARGUS_PROJECT_DIR", str(Path(__file__).resolve().parents[2])),
+            os.environ.get("ARTEMIS_PROJECT_DIR", str(Path(__file__).resolve().parents[2])),
         )
         _settings_path = Path(
-            os.environ.get("ARGUS_SETTINGS_PATH", str(Path.home() / ".claude" / "settings.json")),
+            os.environ.get("ARTEMIS_SETTINGS_PATH", str(Path.home() / ".claude" / "settings.json")),
         )
         # === Phase F path-a wiring (composition) ===
         from artemis.hooks.injector import start_plugin_contribution_consumer
@@ -204,11 +204,11 @@ async def _async_main() -> None:
             _argus_project_dir, _settings_path,
         )
 
-        # ESCALATION #2 (h-w6): plugins_dir default (/etc/argus/plugins.d) does not
-        # exist locally; workforce plugin is at plugins/workforce/argus-plugin.toml.
-        # ARGUS_PLUGINS_DIR env var override allows CI fixture to set a custom path.
+        # ESCALATION #2 (h-w6): plugins_dir default (/etc/artemis/plugins.d) does not
+        # exist locally; workforce plugin is at plugins/workforce/artemis-plugin.toml.
+        # ARTEMIS_PLUGINS_DIR env var override allows CI fixture to set a custom path.
         _plugins_dir = Path(
-            os.environ.get("ARGUS_PLUGINS_DIR", str(_argus_project_dir / "plugins"))
+            os.environ.get("ARTEMIS_PLUGINS_DIR", str(_argus_project_dir / "plugins"))
         )
         _state_machine = StateMachine(_db)
         _plugin_supervisor = PluginSupervisor(

@@ -23,7 +23,7 @@ def _write_yaml(path: Path, content: str) -> None:
 def test_missing_file_returns_defaults() -> None:
     """Cell 1: missing config file → all subsystem defaults returned."""
     with tempfile.TemporaryDirectory() as tmp:
-        os.environ["ARGUS_CONFIG_DIR"] = tmp
+        os.environ["ARTEMIS_CONFIG_DIR"] = tmp
         try:
             # Force fresh module state
             import importlib
@@ -40,14 +40,14 @@ def test_missing_file_returns_defaults() -> None:
             assert "warn_threshold_pct" in result_budget
             assert "hard_threshold_pct" in result_budget
         finally:
-            del os.environ["ARGUS_CONFIG_DIR"]
+            del os.environ["ARTEMIS_CONFIG_DIR"]
     print("PASS cell 1: missing file → defaults for all subsystems")
 
 
 def test_partial_file_merges_with_defaults() -> None:
     """Cell 2: partial YAML (some keys) → file keys override; absent keys use defaults."""
     with tempfile.TemporaryDirectory() as tmp:
-        os.environ["ARGUS_CONFIG_DIR"] = tmp
+        os.environ["ARTEMIS_CONFIG_DIR"] = tmp
         try:
             sentinel_path = Path(tmp) / "sentinel.yaml"
             _write_yaml(sentinel_path, "check_interval_seconds: 60\n")
@@ -67,14 +67,14 @@ def test_partial_file_merges_with_defaults() -> None:
                 f"expected enabled=True from default; got {result['enabled']!r}"
             )
         finally:
-            del os.environ["ARGUS_CONFIG_DIR"]
+            del os.environ["ARTEMIS_CONFIG_DIR"]
     print("PASS cell 2: partial file → merge with defaults")
 
 
 def test_full_file_overrides_defaults() -> None:
     """Cell 3: full YAML overrides all defaults."""
     with tempfile.TemporaryDirectory() as tmp:
-        os.environ["ARGUS_CONFIG_DIR"] = tmp
+        os.environ["ARTEMIS_CONFIG_DIR"] = tmp
         try:
             bash_path = Path(tmp) / "bash.yaml"
             _write_yaml(
@@ -92,14 +92,14 @@ def test_full_file_overrides_defaults() -> None:
             assert result["default_timeout_seconds"] == 60
             assert result["max_output_lines"] == 200
         finally:
-            del os.environ["ARGUS_CONFIG_DIR"]
+            del os.environ["ARTEMIS_CONFIG_DIR"]
     print("PASS cell 3: full file overrides all defaults")
 
 
 def test_reload_reads_changed_file_no_restart() -> None:
     """Cell 4: reload_all() re-reads changed file without daemon restart."""
     with tempfile.TemporaryDirectory() as tmp:
-        os.environ["ARGUS_CONFIG_DIR"] = tmp
+        os.environ["ARTEMIS_CONFIG_DIR"] = tmp
         try:
             import importlib
 
@@ -125,14 +125,14 @@ def test_reload_reads_changed_file_no_restart() -> None:
                 f"expected default 95; got {after['hard_threshold_pct']!r}"
             )
         finally:
-            del os.environ["ARGUS_CONFIG_DIR"]
+            del os.environ["ARTEMIS_CONFIG_DIR"]
     print("PASS cell 4: reload_all re-reads changed file without restart")
 
 
 def test_get_returns_copy() -> None:
     """Cell 5: get() returns a copy — mutations don't affect module-level state."""
     with tempfile.TemporaryDirectory() as tmp:
-        os.environ["ARGUS_CONFIG_DIR"] = tmp
+        os.environ["ARTEMIS_CONFIG_DIR"] = tmp
         try:
             import importlib
 
@@ -147,7 +147,7 @@ def test_get_returns_copy() -> None:
                 f"mutation of returned dict affected module state: {cfg2['enabled']!r}"
             )
         finally:
-            del os.environ["ARGUS_CONFIG_DIR"]
+            del os.environ["ARTEMIS_CONFIG_DIR"]
     print("PASS cell 5: get() returns a defensive copy")
 
 

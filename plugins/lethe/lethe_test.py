@@ -513,7 +513,7 @@ def test_manifest_loads_with_pydantic_discriminator() -> None:
 
     from artemis.plugin.manifest import load_manifest
 
-    manifest_path = _pl.Path(__file__).parent / "argus-plugin.toml"
+    manifest_path = _pl.Path(__file__).parent / "artemis-plugin.toml"
     manifest = load_manifest(manifest_path)
     assert manifest.plugin.name == "lethe"
 

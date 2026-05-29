@@ -22,8 +22,8 @@ CTL = "/home/claude/.local/share/pipx/venvs/argus/bin/artemis-ctl"
 
 
 def _make_env(data_dir: str) -> dict[str, str]:
-    """Build subprocess env with ARGUS_DATA_DIR pointed at isolated temp dir."""
-    return {**os.environ, "ARGUS_DATA_DIR": data_dir}
+    """Build subprocess env with ARTEMIS_DATA_DIR pointed at isolated temp dir."""
+    return {**os.environ, "ARTEMIS_DATA_DIR": data_dir}
 
 
 def cell_1_happy_path() -> None:

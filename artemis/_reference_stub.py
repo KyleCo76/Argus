@@ -4,13 +4,13 @@ NOT a production plugin — only used by Surface D's subprocess verification
 harness to satisfy CR-A items 9 + 10 FULL. Phase F plugins implement the
 same handshake via the (future) plugin-developer SDK.
 
-Runnable as: python -m argus._reference_stub
+Runnable as: python -m artemis._reference_stub
 
 Environment variables:
-  ARGUS_CONTROL_SOCK   (required) path to the daemon's per-plugin UDS
+  ARTEMIS_CONTROL_SOCK   (required) path to the daemon's per-plugin UDS
   STUB_PLUGIN_NAME     plugin name sent in REGISTER; if unset, derived from
                        the socket path (second-to-last path component of
-                       ARGUS_CONTROL_SOCK, e.g. /run/argus/plugins/<name>/...)
+                       ARTEMIS_CONTROL_SOCK, e.g. /run/artemis/plugins/<name>/...)
   STUB_CRASH_AFTER_REGISTER  if set to "1", exits immediately after REGISTER
                              (used by verification harness crash-loop tests)
 """
@@ -31,8 +31,8 @@ import zmq
 import zmq.asyncio
 from pydantic import TypeAdapter
 
-from argus._interfaces import ARGUS_CONTROL_SOCK_ENV
-from argus.plugin.control_plane_messages import (
+from artemis._interfaces import ARTEMIS_CONTROL_SOCK_ENV
+from artemis.plugin.control_plane_messages import (
     DaemonToPluginMessage,
     DrainMessage,
     DrainResponse,
@@ -54,13 +54,13 @@ _daemon_adapter: TypeAdapter[DaemonToPluginMessage] = TypeAdapter(DaemonToPlugin
 
 
 async def _run() -> None:
-    sock_path = os.environ.get(ARGUS_CONTROL_SOCK_ENV)
+    sock_path = os.environ.get(ARTEMIS_CONTROL_SOCK_ENV)
     if not sock_path:
-        log.error("ARGUS_CONTROL_SOCK not set; cannot connect to daemon")
+        log.error("ARTEMIS_CONTROL_SOCK not set; cannot connect to daemon")
         sys.exit(1)
 
     # Derive plugin_name: prefer explicit STUB_PLUGIN_NAME; fall back to the
-    # parent directory of the socket path (e.g. /run/argus/plugins/<name>/...)
+    # parent directory of the socket path (e.g. /run/artemis/plugins/<name>/...)
     plugin_name = os.environ.get("STUB_PLUGIN_NAME")
     if not plugin_name and sock_path:
         plugin_name = pathlib.Path(sock_path).parent.name

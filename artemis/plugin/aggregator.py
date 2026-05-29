@@ -253,7 +253,7 @@ class PluginAggregatorImpl:
             # Resource URI prefixing decision (sealed §4.1.5): prefix the
             # URI's host/path component so the prefixed URI is parseable
             # back to (plugin_id, original_uri). v1 strategy: prepend
-            # `argus-plugin://{plugin_id}/` and strip the original scheme.
+            # `artemis-plugin://{plugin_id}/` and strip the original scheme.
             for res in resources_result.resources:
                 prefixed_resources.append(
                     mcp_types.Resource(
@@ -440,8 +440,8 @@ class PluginAggregatorImpl:
 #
 # Sealed v1 convention: prepend the plugin_id to the URI's host (or root
 # path) component. For a plugin URI `plugin://config/db.yaml` from plugin
-# `workforce`, the prefixed URI becomes `argus-plugin://workforce/config/db.yaml`.
-# The scheme `argus-plugin://` is sealed; the first path segment after the
+# `workforce`, the prefixed URI becomes `artemis-plugin://workforce/config/db.yaml`.
+# The scheme `artemis-plugin://` is sealed; the first path segment after the
 # scheme is the plugin_id; the remainder is the original path verbatim.
 #
 # Future revision: if plugins want to expose URIs with multiple schemes
@@ -449,21 +449,21 @@ class PluginAggregatorImpl:
 # base64. v1 assumes plugin URIs are scheme-uniform (the SDK convention).
 
 
-_ARGUS_PLUGIN_URI_SCHEME: str = "argus-plugin"
+_ARTEMIS_PLUGIN_URI_SCHEME: str = "artemis-plugin"
 
 
 def _prefix_resource_uri(plugin_id: str, original_uri: str) -> str:
     """Build a prefixed resource URI from a plugin's original URI.
 
     v1 strategy: strip the original scheme; rebuild as
-    `argus-plugin://${plugin_id}${original_path}`. If the original URI
+    `artemis-plugin://${plugin_id}${original_path}`. If the original URI
     has no scheme separator, treat the whole string as path.
 
     Examples:
       _prefix_resource_uri("workforce", "plugin://config/db.yaml")
-        → "argus-plugin://workforce/config/db.yaml"
+        → "artemis-plugin://workforce/config/db.yaml"
       _prefix_resource_uri("workforce", "config/db.yaml")
-        → "argus-plugin://workforce/config/db.yaml"
+        → "artemis-plugin://workforce/config/db.yaml"
     """
     # Strip any existing scheme; keep authority + path
     if "://" in original_uri:
@@ -472,7 +472,7 @@ def _prefix_resource_uri(plugin_id: str, original_uri: str) -> str:
         after_scheme = original_uri
     # Ensure exactly one leading slash on the path after plugin_id
     path = "/" + after_scheme.lstrip("/")
-    return f"{_ARGUS_PLUGIN_URI_SCHEME}://{plugin_id}{path}"
+    return f"{_ARTEMIS_PLUGIN_URI_SCHEME}://{plugin_id}{path}"
 
 
 def _unprefix_resource_uri(prefixed_uri: str) -> tuple[str, str] | None:
@@ -483,7 +483,7 @@ def _unprefix_resource_uri(prefixed_uri: str) -> tuple[str, str] | None:
     to route a read_resource request back to the originating plugin's
     ClientSession via session.read_resource(original_path).
     """
-    prefix = f"{_ARGUS_PLUGIN_URI_SCHEME}://"
+    prefix = f"{_ARTEMIS_PLUGIN_URI_SCHEME}://"
     if not prefixed_uri.startswith(prefix):
         return None
     remainder = prefixed_uri[len(prefix):]

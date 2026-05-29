@@ -1,6 +1,6 @@
 """Per-subsystem config loader for Argus V3.
 
-Reads YAML files from the config root (~/.artemis/ or ARGUS_CONFIG_DIR env var).
+Reads YAML files from the config root (~/.artemis/ or ARTEMIS_CONFIG_DIR env var).
 Missing file → subsystem defaults; partial file → merge (key absent → default).
 Phase 1 ships minimal default key-sets; Phases 4/5/6 own the full key-sets.
 
@@ -22,10 +22,10 @@ _log = logging.getLogger(__name__)
 
 
 def _resolve_argus_config_root() -> Path:
-    """Return the config root path (~/.artemis/ or ARGUS_CONFIG_DIR override)."""
-    if env_dir := os.environ.get("ARGUS_CONFIG_DIR"):
+    """Return the config root path (~/.artemis/ or ARTEMIS_CONFIG_DIR override)."""
+    if env_dir := os.environ.get("ARTEMIS_CONFIG_DIR"):
         return Path(env_dir)
-    return Path("~/.argus").expanduser()
+    return Path("~/.artemis").expanduser()
 
 
 # Per-subsystem default dicts — Phase 1 minimal stubs; full key-sets owned by Phases 4/5/6.

@@ -1,7 +1,7 @@
 """Workforce plugin — errand-instruction-injector hook contribution.
 
 Implements `user_prompt_submit_first_fire = "errand-instruction-injector"`
-declared in plugins/workforce/argus-plugin.toml [capabilities.details].
+declared in plugins/workforce/artemis-plugin.toml [capabilities.details].
 
 Layer 1 contract (SEALED — DO NOT conflate with Layer 2 or Layer 3):
   This module constructs ONLY Layer 1: the @<abs-path> reference that CC's

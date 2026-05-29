@@ -85,8 +85,8 @@ class HierarchyResolver:
 
 def _resolve_argus_db_path() -> Path:
     """Mirror server._resolve_db_path() without creating directories."""
-    if env_dir := os.environ.get("ARGUS_DATA_DIR"):
+    if env_dir := os.environ.get("ARTEMIS_DATA_DIR"):
         return Path(env_dir) / "artemis.db"
     if xdg := os.environ.get("XDG_DATA_HOME"):
-        return Path(xdg) / "argus" / "artemis.db"
-    return Path.home() / ".local" / "share" / "argus" / "artemis.db"
+        return Path(xdg) / "artemis" / "artemis.db"
+    return Path.home() / ".local" / "share" / "artemis" / "artemis.db"

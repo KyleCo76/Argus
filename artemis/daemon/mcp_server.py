@@ -45,7 +45,7 @@ from artemis.plugin.aggregator import PluginAggregatorImpl, _unprefix_resource_u
 _prev_env_hash: dict[str, str] = {}
 
 # Phase D: authenticated agent_id for the current SSE connection. Set in
-# handle_sse from request.state.argus_agent_id (resolved by XArgusTokenAuthMiddleware).
+# handle_sse from request.state.argus_agent_id (resolved by XArtemisTokenAuthMiddleware).
 # Accessible in _call_tool handlers via contextvars — SSE is one long-lived
 # connection, so the contextvar flows through all tool calls for that connection.
 _caller_agent_id_var: contextvars.ContextVar[str] = contextvars.ContextVar(
@@ -107,14 +107,14 @@ def _resolve_caller_role(agent_id: str) -> CallerRole:
 
 
 def _extract_token(request: Request) -> str | None:
-    """Extract the auth token from the request (v1: X-Argus-Token header).
+    """Extract the auth token from the request (v1: X-Artemis-Token header).
 
     v2 extension point: add a token_source config-knob branch to also read from
     request.path_params["session_token"] for URL-path mode (see
     phase-a-url-path-fallback.md Design Point 2). The call site in
-    XArgusTokenAuthMiddleware.dispatch() is unchanged — only this function grows.
+    XArtemisTokenAuthMiddleware.dispatch() is unchanged — only this function grows.
     """
-    return request.headers.get("x-argus-token")
+    return request.headers.get("x-artemis-token")
 
 
 def _auth_error(message: str) -> Response:
@@ -134,8 +134,8 @@ def set_sentinel_monitor(monitor: Any) -> None:
     _sentinel_monitor = monitor
 
 
-class XArgusTokenAuthMiddleware(BaseHTTPMiddleware):
-    """Per-request auth: validates X-Argus-Token against sessions.token_hash.
+class XArtemisTokenAuthMiddleware(BaseHTTPMiddleware):
+    """Per-request auth: validates X-Artemis-Token against sessions.token_hash.
 
     On success: sets request.state.argus_agent_id from sessions.agent_id
     (registry-authoritative; any X-Argus-Agent-Id request header is ignored).
@@ -145,7 +145,7 @@ class XArgusTokenAuthMiddleware(BaseHTTPMiddleware):
     async def dispatch(self, request: Request, call_next: Any) -> Response:
         token = _extract_token(request)
         if token is None:
-            return _auth_error("Unauthenticated: missing X-Argus-Token")
+            return _auth_error("Unauthenticated: missing X-Artemis-Token")
 
         db: Database = await get_db()
         row = await db.fetch_one(
@@ -153,7 +153,7 @@ class XArgusTokenAuthMiddleware(BaseHTTPMiddleware):
             (hash_token(token),),
         )
         if row is None:
-            return _auth_error("Unauthenticated: invalid X-Argus-Token")
+            return _auth_error("Unauthenticated: invalid X-Artemis-Token")
 
         # X-Argus-Agent-Id header from the client is intentionally ignored.
         # Identity is bound from the registry lookup result only.
@@ -263,7 +263,7 @@ async def create_mcp_server(
                 description=(
                     "Primary-auth voluntary yield: transfers primary_lock from"
                     " caller to to_agent_id. Caller MUST be current primary"
-                    " (auth derived from request X-Argus-Token)."
+                    " (auth derived from request X-Artemis-Token)."
                 ),
                 inputSchema={
                     "type": "object",
@@ -701,8 +701,8 @@ async def create_mcp_server(
                 return {"ok": False, "error": str(exc)}
 
         if name == "yield_session":
-            # Auth: contextvar carries the agent_id resolved by XArgusTokenAuthMiddleware
-            # from the X-Argus-Token header at SSE connection time. Look up session UUID
+            # Auth: contextvar carries the agent_id resolved by XArtemisTokenAuthMiddleware
+            # from the X-Artemis-Token header at SSE connection time. Look up session UUID
             # so yield_session can verify caller == primary_agent_id via sessions row.
             from artemis.lifecycle.close import AsyncAuditWriter  # noqa: PLC0415
             from artemis.lifecycle.yield_reclaim import (  # noqa: PLC0415
@@ -972,7 +972,7 @@ async def create_mcp_server(
     async def _list_resources() -> list[mcp_types.Resource]:
         return [
             mcp_types.Resource(
-                uri=AnyUrl("mcp://argus/session_state_argus"),  # type: ignore[arg-type]
+                uri=AnyUrl("mcp://artemis/session_state_argus"),  # type: ignore[arg-type]
                 name="Session state (Argus)",
                 description=(
                     "Role-scoped snapshot: one row per visible session. "
@@ -985,7 +985,7 @@ async def create_mcp_server(
                 mimeType="application/json",
             ),
             mcp_types.Resource(
-                uri=AnyUrl("mcp://argus/team_membership_argus"),  # type: ignore[arg-type]
+                uri=AnyUrl("mcp://artemis/team_membership_argus"),  # type: ignore[arg-type]
                 name="Team membership (Argus)",
                 description=(
                     "Crew membership snapshot. Mode 1A (≥2 crews led): nested members. "
@@ -1075,8 +1075,8 @@ async def create_mcp_server(
         # Both reuse mcp_resource_sessions_read op_name (no rules.py touch).
         # Lazy import to avoid circular dep (server.py imports mcp_server.py).
         if uri_str in (
-            "mcp://argus/session_state_argus",
-            "mcp://argus/team_membership_argus",
+            "mcp://artemis/session_state_argus",
+            "mcp://artemis/team_membership_argus",
         ):
             from artemis.daemon import server as _server_mod  # noqa: PLC0415
             from artemis.daemon.mcp_resources_phase7 import (  # noqa: PLC0415
@@ -1113,7 +1113,7 @@ async def create_mcp_server(
                     )
                 ]
             _p7_db = await get_db()
-            if uri_str == "mcp://argus/session_state_argus":
+            if uri_str == "mcp://artemis/session_state_argus":
                 _rows = await read_session_state_argus(_p7_db, _caller_a_id)
                 return [
                     ReadResourceContents(
@@ -1134,7 +1134,7 @@ async def create_mcp_server(
 
     async def handle_sse(request: Request) -> Response:
         # Phase D: bind the auth-resolved agent_id to a contextvar so _call_tool
-        # handlers can read it without direct request access. XArgusTokenAuthMiddleware
+        # handlers can read it without direct request access. XArtemisTokenAuthMiddleware
         # sets request.state.argus_agent_id before handle_sse is invoked; all tool
         # calls within this SSE connection inherit the same context snapshot.
         _agent_id = getattr(request.state, "argus_agent_id", "<unknown>")
@@ -1168,5 +1168,5 @@ async def create_mcp_server(
             Mount("/messages/", app=sse.handle_post_message),
         ],
     )
-    app.add_middleware(XArgusTokenAuthMiddleware)
+    app.add_middleware(XArtemisTokenAuthMiddleware)
     return app

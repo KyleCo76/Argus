@@ -1,6 +1,6 @@
 """Plugin manifest schema for Argus Phase A.a2.
 
-Defines the Pydantic v2 models for argus-plugin.toml, including a
+Defines the Pydantic v2 models for artemis-plugin.toml, including a
 Discriminator-tagged union over 6 sealed capability variants.
 
 Control-plane socket path reference (informational):

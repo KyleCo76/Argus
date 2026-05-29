@@ -27,7 +27,7 @@ def main() -> int:
 
     # ── Cell 1: dispatcher primes get_db() singleton ───────────────────────────
     tmpdir = tempfile.mkdtemp(prefix="artemis-ctl-dispatcher-smoke-")
-    os.environ["ARGUS_DATA_DIR"] = tmpdir
+    os.environ["ARTEMIS_DATA_DIR"] = tmpdir
 
     import artemis.db
     artemis.db._DB = None  # reset singleton in case earlier test runs primed it
@@ -55,7 +55,7 @@ def main() -> int:
     # Pre-fix: aiosqlite background thread persists → process hangs → SIGTERM.
     # Post-fix: connection close in _wrapped's finally → clean exit.
     tmpdir2 = tempfile.mkdtemp(prefix="artemis-ctl-hang-smoke-")
-    env = {**os.environ, "ARGUS_DATA_DIR": tmpdir2}
+    env = {**os.environ, "ARTEMIS_DATA_DIR": tmpdir2}
     try:
         result = subprocess.run(
             ["artemis-ctl", "claim-session", "hang-smoke-test",

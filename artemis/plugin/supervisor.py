@@ -182,12 +182,12 @@ class PluginSupervisor:
     # =========================================================================
 
     async def discover_and_start_all(self) -> None:
-        """Scan plugins_dir for argus-plugin.toml files; load + validate via
+        """Scan plugins_dir for artemis-plugin.toml files; load + validate via
         Surface A; topo-sort the dependency graph; spawn in order. Raises
         on cyclic deps, unknown deps, duplicate plugin names, or invalid manifests.
         """
         manifests: dict[str, PluginManifest] = {}
-        for toml_path in self._plugins_dir.rglob("argus-plugin.toml"):
+        for toml_path in self._plugins_dir.rglob("artemis-plugin.toml"):
             manifest = load_manifest(toml_path)
             plugin_id = manifest.plugin.name
             if plugin_id in manifests:

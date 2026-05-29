@@ -241,24 +241,24 @@ class Database(Protocol):
 # a2-owned section: control-plane env contract + plugin spawn shape
 # ============================================================================
 
-ARGUS_CONTROL_SOCK_ENV: Final[str] = "ARGUS_CONTROL_SOCK"
+ARTEMIS_CONTROL_SOCK_ENV: Final[str] = "ARTEMIS_CONTROL_SOCK"
 """Environment variable carrying the per-plugin control-plane UDS path.
 
 The a2 supervisor creates + binds the UDS pre-spawn at
-ARGUS_CONTROL_SOCK_PATH_TEMPLATE.format(plugin_name=<name>), then passes this
+ARTEMIS_CONTROL_SOCK_PATH_TEMPLATE.format(plugin_name=<name>), then passes this
 env-var to the plugin process via a1.supervisor.spawn(env={...}). The plugin
 reads this env-var on startup, connects back to the socket, and sends its
 first REGISTER message — at which point a2's state machine fires
 spawning → healthy.
 """
 
-ARGUS_CONTROL_SOCK_PATH_TEMPLATE: Final[str] = (
-    "/run/argus/plugins/{plugin_name}/control.sock"
+ARTEMIS_CONTROL_SOCK_PATH_TEMPLATE: Final[str] = (
+    "/run/artemis/plugins/{plugin_name}/control.sock"
 )
 """Per-plugin control-plane Unix Domain Socket path template.
 
 {plugin_name} substitutes the plugin's manifest [plugin].name field. The
-parent directory /run/argus/plugins/<plugin_name>/ must exist and be writable
+parent directory /run/artemis/plugins/<plugin_name>/ must exist and be writable
 by the daemon user before bind. The a2 supervisor owns the entire socket
 lifecycle (create / bind / listen / accept / close); a1's supervisor is
 socket-agnostic.
@@ -269,8 +269,8 @@ class PluginSpawnEnv(TypedDict, total=False):
     """Environment-variable shape the a2 supervisor sets when spawning a plugin.
 
     Sealed entries (always set by the a2 supervisor):
-      - ARGUS_CONTROL_SOCK: path to the per-plugin control-plane UDS
-        (formatted from ARGUS_CONTROL_SOCK_PATH_TEMPLATE)
+      - ARTEMIS_CONTROL_SOCK: path to the per-plugin control-plane UDS
+        (formatted from ARTEMIS_CONTROL_SOCK_PATH_TEMPLATE)
       - PYTHONUNBUFFERED: '1' — stdio multiplexing safety per plan §Phase-A
         <mandatory>; prevents buffering deadlocks when supervisor drains stderr
         on line-delimited JSON framed plugin output
@@ -280,7 +280,7 @@ class PluginSpawnEnv(TypedDict, total=False):
     on key collision.
     """
 
-    ARGUS_CONTROL_SOCK: str
+    ARTEMIS_CONTROL_SOCK: str
     PYTHONUNBUFFERED: str
 
 
@@ -311,11 +311,11 @@ SPAWNING_TIMEOUT_MAX_SECONDS: Final[int] = 60
 # schema docs + state machine implementation)
 # ----------------------------------------------------------------------------
 # 1. a2 supervisor creates + binds UDS at
-#    ARGUS_CONTROL_SOCK_PATH_TEMPLATE.format(plugin_name=<name>)
+#    ARTEMIS_CONTROL_SOCK_PATH_TEMPLATE.format(plugin_name=<name>)
 # 2. a2 supervisor calls a1.supervisor.spawn(name, argv, env={...PluginSpawnEnv...})
 #    where argv is derived from manifest [plugin].entrypoint (a2-internal detail;
 #    not part of this cross-sub-area contract — a1 sees it as opaque list[str])
-# 3. Plugin process reads ARGUS_CONTROL_SOCK env, connects back to the UDS
+# 3. Plugin process reads ARTEMIS_CONTROL_SOCK env, connects back to the UDS
 # 4. Plugin sends REGISTER on the socket; a2 state machine transitions
 #    spawning → healthy
 # 5. If no REGISTER within manifest.lifecycle.spawning_timeout_seconds (default
@@ -905,7 +905,7 @@ class HookContributionEntry(TypedDict):
     """Hook entries in CC's native shape — list of {"type": "command",
     "command": <absolute_script_path>} dicts. Absolute script paths
     MUST conform to Option B sub-namespacing discipline:
-    `${ARGUS_PROJECT_DIR}/hooks/argus-${plugin_id}-${script_label}.sh`.
+    `${ARTEMIS_PROJECT_DIR}/hooks/artemis-${plugin_id}-${script_label}.sh`.
     F.4 aggregator validates conformance at the call-dispatch boundary;
     non-conforming entries rejected with ESCALATION-level log."""
 

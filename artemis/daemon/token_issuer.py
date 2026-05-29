@@ -5,7 +5,7 @@ Security model:
   (mode 0600, readable only by the launching user). Never persisted in SQLite.
 - Token hash (sha256 hex): stored in SQLite sessions.token_hash. Used for
   validation comparisons in W3 middleware (hash(presented token) == stored hash).
-- .mcp.json: carries the token to the spawned CC process via ${ARGUS_SESSION_TOKEN}
+- .mcp.json: carries the token to the spawned CC process via ${ARTEMIS_SESSION_TOKEN}
   env-var expansion in the headers field (Phase 3 Decision 1: static headers, v1).
 """
 
@@ -21,7 +21,7 @@ from pathlib import Path
 
 from artemis._interfaces import Database
 
-ARGUS_SESSION_TOKEN_TMPFILE_DIR = Path("/tmp/argus-session-tokens")
+ARTEMIS_SESSION_TOKEN_TMPFILE_DIR = Path("/tmp/artemis-session-tokens")
 
 
 def mint_session_token() -> str:
@@ -44,7 +44,7 @@ def hash_token(plaintext: str) -> str:
 
 
 def write_tmpfile(plaintext: str, agent_id: str, launching_user: str) -> Path:
-    """Write plaintext token to /tmp/argus-session-tokens/<agent_id>.token.
+    """Write plaintext token to /tmp/artemis-session-tokens/<agent_id>.token.
 
     Ensures the parent directory exists (mode 0700). The token file is
     mode 0600, owned by the launching user's uid/gid. Returns the path.
@@ -54,7 +54,7 @@ def write_tmpfile(plaintext: str, agent_id: str, launching_user: str) -> Path:
     """
     _ensure_tmpfile_dir()
 
-    token_path = ARGUS_SESSION_TOKEN_TMPFILE_DIR / f"{agent_id}.token"
+    token_path = ARTEMIS_SESSION_TOKEN_TMPFILE_DIR / f"{agent_id}.token"
 
     # Write with restrictive permissions from the start.
     # O_WRONLY|O_CREAT|O_TRUNC with mode 0o600 — the umask may restrict further
@@ -80,10 +80,10 @@ def write_tmpfile(plaintext: str, agent_id: str, launching_user: str) -> Path:
 
 
 def _ensure_tmpfile_dir() -> None:
-    """Create /tmp/argus-session-tokens with mode 0700 if it doesn't exist."""
-    ARGUS_SESSION_TOKEN_TMPFILE_DIR.mkdir(mode=0o700, parents=True, exist_ok=True)
+    """Create /tmp/artemis-session-tokens with mode 0700 if it doesn't exist."""
+    ARTEMIS_SESSION_TOKEN_TMPFILE_DIR.mkdir(mode=0o700, parents=True, exist_ok=True)
     # Enforce 0700 even if the directory already existed with different perms.
-    os.chmod(ARGUS_SESSION_TOKEN_TMPFILE_DIR, 0o700)
+    os.chmod(ARTEMIS_SESSION_TOKEN_TMPFILE_DIR, 0o700)
 
 
 async def register_session(
@@ -127,8 +127,8 @@ async def register_session(
 def generate_mcp_json(daemon_port: int) -> dict[str, object]:
     """Return the per-session .mcp.json content dict (header mode, v1).
 
-    The launching environment sets ARGUS_SESSION_TOKEN=<plaintext> before
-    invoking CC. CC expands ${ARGUS_SESSION_TOKEN} in the headers field at
+    The launching environment sets ARTEMIS_SESSION_TOKEN=<plaintext> before
+    invoking CC. CC expands ${ARTEMIS_SESSION_TOKEN} in the headers field at
     MCP-connect time (Phase 3 Decision 1: static headers; NOT headersHelper).
 
     For URL-path fallback mode, see phase-a-url-path-fallback.md §Design Point 3.
@@ -139,7 +139,7 @@ def generate_mcp_json(daemon_port: int) -> dict[str, object]:
             "artemis": {
                 "type": "sse",
                 "url": f"http://127.0.0.1:{daemon_port}/sse",
-                "headers": {"X-Argus-Token": "${ARGUS_SESSION_TOKEN}"},
+                "headers": {"X-Artemis-Token": "${ARTEMIS_SESSION_TOKEN}"},
             }
         }
     }

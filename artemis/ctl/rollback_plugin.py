@@ -56,9 +56,9 @@ async def run(args: argparse.Namespace) -> int:
     grace_seconds: float = args.grace_seconds
 
     plugin_dir = plugins_dir / plugin_id
-    manifest_path = plugin_dir / "argus-plugin.toml"
-    backup_path = plugin_dir / ".argus-plugin.toml.backup"
-    preupgrade_path = plugin_dir / ".argus-plugin.toml.preupgrade-rollback"
+    manifest_path = plugin_dir / "artemis-plugin.toml"
+    backup_path = plugin_dir / ".artemis-plugin.toml.backup"
+    preupgrade_path = plugin_dir / ".artemis-plugin.toml.preupgrade-rollback"
 
     # Step 1: Backup must exist — no backup means nothing to roll back to.
     if not backup_path.exists():
@@ -99,8 +99,8 @@ async def run(args: argparse.Namespace) -> int:
         return 2
 
     # Step 4: Two-phase atomic swap.
-    #   Phase A: argus-plugin.toml → .preupgrade-rollback (preserve post-upgrade state)
-    #   Phase B: .backup → argus-plugin.toml (restore pre-upgrade state)
+    #   Phase A: artemis-plugin.toml → .preupgrade-rollback (preserve post-upgrade state)
+    #   Phase B: .backup → artemis-plugin.toml (restore pre-upgrade state)
     try:
         manifest_path.replace(preupgrade_path)
         backup_path.replace(manifest_path)

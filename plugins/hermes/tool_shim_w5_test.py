@@ -358,8 +358,8 @@ _CANONICAL_PUBLISHED = [
 
 
 def test_manifest_published_events_are_canonical() -> None:
-    """argus-plugin.toml published list matches canonical table §3 item 3 exactly."""
-    toml_path = Path(__file__).parent / "argus-plugin.toml"
+    """artemis-plugin.toml published list matches canonical table §3 item 3 exactly."""
+    toml_path = Path(__file__).parent / "artemis-plugin.toml"
     with toml_path.open("rb") as f:
         manifest = tomllib.load(f)
 
@@ -377,12 +377,12 @@ def test_manifest_published_events_are_canonical() -> None:
 
 
 def test_manifest_no_stale_v2_event_names() -> None:
-    """No stale V2 event names in argus-plugin.toml.
+    """No stale V2 event names in artemis-plugin.toml.
 
     REVERT-PROVE: re-introducing 'hermes.message_sent' into published would
     appear in the set intersection below and fail this assertion.
     """
-    toml_path = Path(__file__).parent / "argus-plugin.toml"
+    toml_path = Path(__file__).parent / "artemis-plugin.toml"
     with toml_path.open("rb") as f:
         manifest = tomllib.load(f)
 
