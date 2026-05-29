@@ -149,7 +149,7 @@ def _write_key_file(path: str, key: bytes) -> None:
 # ===========================================================================
 
 def test_hmac_sign_verify_roundtrip() -> None:
-    from argus.permissions.caller_context import sign_caller_context, verify_caller_context
+    from artemis.permissions.caller_context import sign_caller_context, verify_caller_context
 
     key = secrets.token_bytes(32)
     context = _ctx()  # hmac_signature="" initially
@@ -179,8 +179,8 @@ def test_hmac_sign_verify_roundtrip() -> None:
 # ===========================================================================
 
 def test_hmac_failure_through_router_gate(db_path: str) -> None:
-    from argus.permissions.denial import DenialAuditWriter
-    from argus.permissions.router_gate import RouterGate
+    from artemis.permissions.denial import DenialAuditWriter
+    from artemis.permissions.router_gate import RouterGate
 
     audit = DenialAuditWriter(db_path=Path(db_path))
     try:
@@ -229,7 +229,7 @@ def test_hmac_failure_through_router_gate(db_path: str) -> None:
 # ===========================================================================
 
 def test_op_rule_registry_coverage() -> None:
-    from argus.permissions.rules import (
+    from artemis.permissions.rules import (
         OP_RULE_REGISTRY,
         ResolvedRequest,
     )
@@ -305,7 +305,7 @@ def test_op_rule_registry_coverage() -> None:
 # ===========================================================================
 
 def test_cycle_injection() -> None:
-    from argus.permissions.ancestor_walk import walk_ancestors
+    from artemis.permissions.ancestor_walk import walk_ancestors
 
     # A→B→C→A cycle
     parents: dict[str, str] = {"A": "B", "B": "C", "C": "A"}
@@ -326,7 +326,7 @@ def test_cycle_injection() -> None:
 # ===========================================================================
 
 def test_max_depth_bound() -> None:
-    from argus.permissions.ancestor_walk import MAX_DEPTH, walk_ancestors
+    from artemis.permissions.ancestor_walk import MAX_DEPTH, walk_ancestors
 
     # Build chain of 15 unique nodes: n0→n1→n2→...→n14
     parents = {f"n{i}": f"n{i+1}" for i in range(14)}
@@ -348,7 +348,7 @@ def test_max_depth_bound() -> None:
 # ===========================================================================
 
 def test_resolve_relationship_all_outcomes() -> None:
-    from argus.permissions.ancestor_walk import resolve_relationship
+    from artemis.permissions.ancestor_walk import resolve_relationship
 
     # Hierarchy: CEO → PM-A → Worker-A1, CEO → PM-B
     parents: dict[str, str | None] = {
@@ -395,9 +395,9 @@ def test_resolve_relationship_all_outcomes() -> None:
 # ===========================================================================
 
 def test_visible_sessions_scoping(db_path: str) -> None:
-    from argus.permissions.caller_context import sign_caller_context
-    from argus.permissions.denial import DenialAuditWriter
-    from argus.permissions.router_gate import RouterGate
+    from artemis.permissions.caller_context import sign_caller_context
+    from artemis.permissions.denial import DenialAuditWriter
+    from artemis.permissions.router_gate import RouterGate
 
     # CEO → PM-A, PM-B; PM-A → Worker-A1
     parents: dict[str, str] = {
@@ -471,10 +471,10 @@ def test_visible_sessions_scoping(db_path: str) -> None:
 # ===========================================================================
 
 def test_parent_agent_id_rejection(db_path: str) -> None:
-    import argus.permissions.router_gate as _rg_mod
-    from argus.permissions.caller_context import sign_caller_context
-    from argus.permissions.denial import DenialAuditWriter
-    from argus.permissions.router_gate import RouterGate
+    import artemis.permissions.router_gate as _rg_mod
+    from artemis.permissions.caller_context import sign_caller_context
+    from artemis.permissions.denial import DenialAuditWriter
+    from artemis.permissions.router_gate import RouterGate
 
     key = secrets.token_bytes(32)
     audit = DenialAuditWriter(db_path=Path(db_path))
@@ -531,9 +531,9 @@ def test_parent_agent_id_rejection(db_path: str) -> None:
 # ===========================================================================
 
 def test_unknown_op_default_deny(db_path: str) -> None:
-    from argus.permissions.caller_context import sign_caller_context
-    from argus.permissions.denial import DenialAuditWriter
-    from argus.permissions.router_gate import RouterGate
+    from artemis.permissions.caller_context import sign_caller_context
+    from artemis.permissions.denial import DenialAuditWriter
+    from artemis.permissions.router_gate import RouterGate
 
     key = secrets.token_bytes(32)
     audit = DenialAuditWriter(db_path=Path(db_path))
@@ -671,7 +671,7 @@ def test_uri_to_op_name_translation() -> None:
 # ===========================================================================
 
 def test_dispatch_errand_registry() -> None:
-    from argus.permissions.rules import ResolvedRequest, errand_rule, lookup_op
+    from artemis.permissions.rules import ResolvedRequest, errand_rule, lookup_op
 
     ctx = _ctx(caller_session_id="test-pm-a", caller_role="pm", target_plugin_id="workforce")
 
@@ -739,7 +739,7 @@ def main() -> int:
     # Temp files for HMAC key + SQLite DB
     with tempfile.TemporaryDirectory() as tmpdir:
         key_path = os.path.join(tmpdir, "hmac.key")
-        db_path = os.path.join(tmpdir, "argus.db")
+        db_path = os.path.join(tmpdir, "artemis.db")
 
         # Write a test HMAC key
         test_key = secrets.token_bytes(32)

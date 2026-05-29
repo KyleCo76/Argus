@@ -23,7 +23,7 @@ from typing import Any
 import pytest
 
 import plugins.hermes.tool_shim as shim
-from argus.errors import RejectError
+from artemis.errors import RejectError
 from plugins.hermes.hermes_client import FakeHermesTransport, HermesBrokerClient
 from plugins.hermes.tool_shim import _ResolverConns
 
@@ -130,7 +130,7 @@ def _broker_ctx(
     caller_id: str = _CALLER_ID,
 ) -> Generator[list[tuple[str, dict[str, Any]]], None, None]:
     """Inject broker + conns + caller context + emit capture."""
-    from argus.daemon.mcp_server import _caller_context_var, _CallerContext
+    from artemis.daemon.mcp_server import _caller_context_var, _CallerContext
 
     captured: list[tuple[str, dict[str, Any]]] = []
 
@@ -158,7 +158,7 @@ def _broker_ctx(
 @contextmanager
 def _conns_ctx(conns: _ResolverConns, caller_id: str = _CALLER_ID) -> Generator[None, None, None]:
     """Inject resolver conns + caller context only (no broker override)."""
-    from argus.daemon.mcp_server import _caller_context_var, _CallerContext
+    from artemis.daemon.mcp_server import _caller_context_var, _CallerContext
 
     old_conns = shim._resolver_conns_override
     shim._resolver_conns_override = conns
@@ -298,7 +298,7 @@ async def test_dlq_list_delegates_with_caller_agent_id() -> None:
 @pytest.mark.asyncio
 async def test_register_name_round_trip() -> None:
     """register_name → real resolver; resolve_name after register returns the agent_id."""
-    from argus.plugin.hermes_name_resolver import resolve_name
+    from artemis.plugin.hermes_name_resolver import resolve_name
 
     conns = _make_name_only_conns()
 
@@ -316,7 +316,7 @@ async def test_register_name_round_trip() -> None:
 @pytest.mark.asyncio
 async def test_deregister_name_removes_binding() -> None:
     """deregister_name soft-deletes the binding; resolve_name returns None after deregister."""
-    from argus.plugin.hermes_name_resolver import resolve_name
+    from artemis.plugin.hermes_name_resolver import resolve_name
 
     conns = _make_name_only_conns()
 

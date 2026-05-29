@@ -1,7 +1,7 @@
 """P-W4 tests — kill_agent (→ SIGKILL) + spawn (→ verify_launch).
 
 Injects FakeSpawnPrimitives, FakeSpawnSetup, emit-capture, and in-memory
-sqlite3 so no live Hermes server, tmux session, or argus.db required.
+sqlite3 so no live Hermes server, tmux session, or artemis.db required.
 
 Bakes §4 / §5 invariants:
   PA-1   kill_agent routes to process_tree_sigkill, NEVER a bare op; no orphan PID
@@ -21,8 +21,8 @@ from typing import Any
 import pytest
 
 import plugins.hermes.tool_shim as shim
-from argus.errors import RejectError
-from argus.exec.session_safety import KillResult, LaunchResult, ReadinessCheck
+from artemis.errors import RejectError
+from artemis.exec.session_safety import KillResult, LaunchResult, ReadinessCheck
 from plugins.hermes.hermes_client import FakeHermesTransport, HermesBrokerClient
 from plugins.hermes.tool_shim import (
     LaunchSpec,
@@ -640,10 +640,10 @@ async def test_f2_adapter_delegates_process_tree_sigkill(monkeypatch: pytest.Mon
 
     REVERT-PROVE: if the adapter hardcoded a return value instead of delegating, the
     captured `calls` list would be empty and the assertion would fail. The test exercises
-    the real import+call chain: adapter → import argus.exec.session_safety →
+    the real import+call chain: adapter → import artemis.exec.session_safety →
     _ss.process_tree_sigkill.
     """
-    import argus.exec.session_safety as ss_mod
+    import artemis.exec.session_safety as ss_mod
 
     calls: list[dict] = []
 
@@ -669,7 +669,7 @@ async def test_f2_adapter_delegates_verify_launch(monkeypatch: pytest.MonkeyPatc
     REVERT-PROVE: if the adapter returned a fixed LaunchResult instead of delegating,
     the captured `calls` list would be empty and the assertion would fail.
     """
-    import argus.exec.session_safety as ss_mod
+    import artemis.exec.session_safety as ss_mod
 
     calls: list[dict] = []
 

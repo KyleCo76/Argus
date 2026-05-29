@@ -17,8 +17,8 @@ import subprocess
 import time
 from typing import Any
 
-from argus.plugin.argus_internal_signals import emit_internal_signal
-from argus.plugin.events import EventBusImpl
+from artemis.plugin.argus_internal_signals import emit_internal_signal
+from artemis.plugin.events import EventBusImpl
 from plugins.workforce.retention import _db_path, get_errand, mark_errand_failed
 
 _log = logging.getLogger(__name__)

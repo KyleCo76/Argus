@@ -21,8 +21,8 @@ from mcp.shared.exceptions import McpError
 from mcp.types import TextContent, TextResourceContents
 from pydantic import AnyUrl, BaseModel
 
-from argus.errors import RejectError
-from argus.plugin.hermes_name_resolver import AgentId
+from artemis.errors import RejectError
+from artemis.plugin.hermes_name_resolver import AgentId
 
 _log = logging.getLogger(__name__)
 

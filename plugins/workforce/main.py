@@ -16,9 +16,9 @@ import mcp.types as mcp_types
 from mcp.server import Server
 from mcp.server.stdio import stdio_server
 
-from argus.hermes.admin_socket_client import ADMIN_ENDPOINT, AdminSocketClientImpl
-from argus.plugin.manifest import load_manifest
-from argus.plugin.state_machine import PluginState
+from artemis.hermes.admin_socket_client import ADMIN_ENDPOINT, AdminSocketClientImpl
+from artemis.plugin.manifest import load_manifest
+from artemis.plugin.state_machine import PluginState
 
 _log = logging.getLogger(__name__)
 

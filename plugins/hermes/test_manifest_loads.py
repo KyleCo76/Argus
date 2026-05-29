@@ -3,7 +3,7 @@ from pathlib import Path
 
 from plugins.hermes import _HERMES_TOOL_NAMES
 
-from argus.plugin.manifest import load_manifest
+from artemis.plugin.manifest import load_manifest
 
 
 def main() -> int:

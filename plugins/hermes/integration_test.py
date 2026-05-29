@@ -23,8 +23,8 @@ from typing import Any
 import pytest
 
 import plugins.hermes.tool_shim as shim
-from argus.errors import RejectError
-from argus.exec.session_safety import KillResult, LaunchResult, ReadinessCheck
+from artemis.errors import RejectError
+from artemis.exec.session_safety import KillResult, LaunchResult, ReadinessCheck
 from plugins.hermes.hermes_client import FakeHermesTransport, HermesBrokerClient
 from plugins.hermes.internal_send import artemis_hermes_send_internal
 from plugins.hermes.scheduler import dequeue_and_deliver, schedule_message
@@ -123,7 +123,7 @@ def _test_ctx(
     emit_capture: list[tuple[str, dict[str, Any]]] | None = None,
 ) -> Generator[None, None, None]:
     """Inject broker, conns, caller context, and optional emit capture."""
-    from argus.daemon.mcp_server import _caller_context_var, _CallerContext
+    from artemis.daemon.mcp_server import _caller_context_var, _CallerContext
 
     async def _emit(name: str, payload: dict[str, Any]) -> None:
         if emit_capture is not None:
@@ -384,7 +384,7 @@ async def test_e2e_f1_authorized_effective_sender_delivered_as_effective(
     sender_uuid would equal _CALLER_ID — not _EFFECTIVE_SENDER — causing the assertion
     `stored[0].sender_uuid == _EFFECTIVE_SENDER` to fail.
     """
-    from argus.permissions.rules import PermissionResult
+    from artemis.permissions.rules import PermissionResult
 
     _EFFECTIVE_SENDER = "sentinel"
 
@@ -424,7 +424,7 @@ async def test_e2e_denied_effective_sender_does_not_deliver(
     REVERT-PROVE: if the ACL gate were removed, the send would proceed and broker.send
     would be called — transport._messages would be non-empty, failing the assertion.
     """
-    from argus.permissions.rules import PermissionResult
+    from artemis.permissions.rules import PermissionResult
 
     monkeypatch.setattr(
         shim,

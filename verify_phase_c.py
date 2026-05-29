@@ -20,17 +20,17 @@ import sys
 import time
 import uuid
 
-import argus.exec.pane as _pane_module
-from argus.daemon import event_stream
-from argus.exec import bg_procs as exec_bg_procs
-from argus.exec import interactive_detector as interactive_det
-from argus.exec import output as exec_output
-from argus.exec import queue as exec_queue
-from argus.exec.capture import TmuxPipePaneCapture
-from argus.exec.interactive_detector import PatternInteractiveDetector
-from argus.exec.pane import ExecPane, close_pane, get_or_create_pane
-from argus.exec.queue import CommandResult
-from argus.exec.signals import ProcessGroupSignaller
+import artemis.exec.pane as _pane_module
+from artemis.daemon import event_stream
+from artemis.exec import bg_procs as exec_bg_procs
+from artemis.exec import interactive_detector as interactive_det
+from artemis.exec import output as exec_output
+from artemis.exec import queue as exec_queue
+from artemis.exec.capture import TmuxPipePaneCapture
+from artemis.exec.interactive_detector import PatternInteractiveDetector
+from artemis.exec.pane import ExecPane, close_pane, get_or_create_pane
+from artemis.exec.queue import CommandResult
+from artemis.exec.signals import ProcessGroupSignaller
 
 # ---------------------------------------------------------------------------
 # Event capture — Python logger singletons accept handlers at any time;
@@ -54,7 +54,7 @@ class _EventCaptureHandler(logging.Handler):
                     pass
 
 
-_argus_events_log = logging.getLogger("argus.events")
+_argus_events_log = logging.getLogger("artemis.events")
 _argus_events_log.addHandler(_EventCaptureHandler())
 _argus_events_log.setLevel(logging.DEBUG)
 _argus_events_log.propagate = False
@@ -386,7 +386,7 @@ async def test_07_cancel_sigterm_sigkill() -> None:
 
 
 async def test_08_interrupt_session_contract_documented() -> None:
-    import argus.exec.signals as signals_mod
+    import artemis.exec.signals as signals_mod
     src = inspect.getsource(signals_mod)
     assert "interrupt_session" in src, (
         "signals.py module docstring missing 'interrupt_session' contract"

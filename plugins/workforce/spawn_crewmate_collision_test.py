@@ -18,9 +18,9 @@ import uuid
 from pathlib import Path
 from unittest import mock
 
-from argus._interfaces import CallerContext
-from argus.errors import RejectError
-from argus.permissions.rules import ResolvedRequest
+from artemis._interfaces import CallerContext
+from artemis.errors import RejectError
+from artemis.permissions.rules import ResolvedRequest
 
 
 def _ctx(role: str = "pm") -> CallerContext:

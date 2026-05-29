@@ -26,7 +26,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-import argus.db as _argus_db
+import artemis.db as _argus_db
 
 logging.basicConfig(level=logging.WARNING, format="%(levelname)s %(name)s: %(message)s")
 
@@ -56,7 +56,7 @@ def _fail(msg: str, detail: str = "") -> None:
 async def _make_test_db() -> tuple[str, Any]:
     """Create a fresh temp DB with all migrations applied; return (path, db).
 
-    Resets the argus.db process-singleton so each cell gets a clean state.
+    Resets the artemis.db process-singleton so each cell gets a clean state.
     Migrations 0001-0006 are applied automatically by apply_pending_migrations.
     """
     _argus_db._DB = None
@@ -128,7 +128,7 @@ async def _cell_1_async() -> None:
             def has_in_progress(self, agent_id: str) -> bool:
                 return self._has
 
-        from argus.lifecycle.stalled import StalledDetector
+        from artemis.lifecycle.stalled import StalledDetector
 
         hook = _FakeHookLookup("Stop", now - 70)
         todo = _FakeTodoMirror(True)
@@ -238,7 +238,7 @@ async def _cell_2_async() -> None:
             (now - 100, now - 100),
         )
 
-        from argus.lifecycle.primary_lock import claim_primary
+        from artemis.lifecycle.primary_lock import claim_primary
 
         result = await claim_primary(agent_id="claimant", pane_tty="/dev/pts/99")
 
@@ -294,8 +294,8 @@ def _cell_3_break_glass_rotation() -> None:
 
 
 async def _cell_3_async() -> None:
-    import argus.lifecycle.break_glass as _bg
-    from argus.lifecycle.break_glass import (
+    import artemis.lifecycle.break_glass as _bg
+    from artemis.lifecycle.break_glass import (
         create_initial_token,
         rotate_break_glass,
         verify_break_glass_token,
@@ -394,7 +394,7 @@ async def _cell_3_async() -> None:
             _fail("Cell 3g: new token bytes failed verification")
 
         # Zeroize
-        from argus.lifecycle.break_glass import _best_effort_zeroize
+        from artemis.lifecycle.break_glass import _best_effort_zeroize
         _best_effort_zeroize(old_token_bytes)
         _best_effort_zeroize(new_token_bytes)
 
@@ -438,7 +438,7 @@ async def _cell_4_async() -> None:
                 (now,),
             )
 
-            from argus.lifecycle.autopsy import StalledAutopsyWriter
+            from artemis.lifecycle.autopsy import StalledAutopsyWriter
 
             writer = StalledAutopsyWriter(
                 db=db,

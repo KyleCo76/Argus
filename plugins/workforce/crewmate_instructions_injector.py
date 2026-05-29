@@ -26,7 +26,7 @@ from __future__ import annotations
 import logging
 from pathlib import Path
 
-from argus._interfaces import HookContributionEntry, HookSemantic
+from artemis._interfaces import HookContributionEntry, HookSemantic
 
 _log = logging.getLogger(__name__)
 

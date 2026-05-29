@@ -23,23 +23,23 @@ from typing import Any, NoReturn, Protocol
 
 from pydantic import BaseModel
 
-from argus.errors import RejectError
-from argus.exec.session_safety import KillResult, LaunchResult, ReadinessCheck
-from argus.permissions.ancestor_walk import Relationship
-from argus.permissions.rules import PermissionResult, ResolvedRequest, evaluate
-from argus.plugin.argus_internal_signals import _write_audit_row
-from argus.plugin.hermes_name_resolver import (
+from artemis.errors import RejectError
+from artemis.exec.session_safety import KillResult, LaunchResult, ReadinessCheck
+from artemis.permissions.ancestor_walk import Relationship
+from artemis.permissions.rules import PermissionResult, ResolvedRequest, evaluate
+from artemis.plugin.argus_internal_signals import _write_audit_row
+from artemis.plugin.hermes_name_resolver import (
     AgentId,
     resolve_address,
 )
-from argus.plugin.hermes_name_resolver import (
+from artemis.plugin.hermes_name_resolver import (
     deregister_name as _resolver_deregister_name,
 )
-from argus.plugin.hermes_name_resolver import (
+from artemis.plugin.hermes_name_resolver import (
     register_name as _resolver_register_name,
 )
-from argus.send_keys.handoff import write_handoff
-from argus.send_keys.validator import validate_send_payload
+from artemis.send_keys.handoff import write_handoff
+from artemis.send_keys.validator import validate_send_payload
 from plugins.hermes.hermes_client import (
     HermesBrokerClient,
     LiveHermesTransport,
@@ -103,7 +103,7 @@ def get_broker() -> HermesBrokerClient:
 # DB-connection seam for resolve_address
 # ---------------------------------------------------------------------------
 # Decision: hermes_names + sessions + claimed_sessions all live in the SAME
-# argus.db (single-file architecture confirmed by migration list). Production
+# artemis.db (single-file architecture confirmed by migration list). Production
 # opens one short-lived sync sqlite3 connection and passes it for both
 # hermes_conn and sessions_conn. wf_conn=None (workforce optional).
 # Tests inject an in-memory sqlite3 connection via _resolver_conns_override.
@@ -123,7 +123,7 @@ _resolver_conns_override: _ResolverConns | None = None
 def get_resolver_conns() -> _ResolverConns:
     """Return DB connections for resolve_address.
 
-    Production: short-lived sqlite3 connection to argus.db (same file as
+    Production: short-lived sqlite3 connection to artemis.db (same file as
     get_db(); all hermes_names/sessions/claimed_sessions tables co-located).
     The connection is owned by the caller and must be closed after use.
     Tests: inject via _resolver_conns_override (in-memory, caller owns lifecycle).
@@ -131,7 +131,7 @@ def get_resolver_conns() -> _ResolverConns:
     if _resolver_conns_override is not None:
         return _resolver_conns_override
     # lazy import: avoids importing daemon modules at plugin module-load time
-    from argus.daemon.hierarchy_resolver import _resolve_argus_db_path  # noqa: PLC0415
+    from artemis.daemon.hierarchy_resolver import _resolve_argus_db_path  # noqa: PLC0415
 
     path = str(_resolve_argus_db_path())
     conn = sqlite3.connect(path)
@@ -246,7 +246,7 @@ class _SessionSafetyAdapter:
         timeout_s: float = 15.0,
         readiness: ReadinessCheck = ReadinessCheck.BOTH,
     ) -> LaunchResult:
-        import argus.exec.session_safety as _ss  # noqa: PLC0415
+        import artemis.exec.session_safety as _ss  # noqa: PLC0415
         return await _ss.verify_launch(
             session_id, pane=pane, workdir=workdir, timeout_s=timeout_s, readiness=readiness
         )
@@ -257,7 +257,7 @@ class _SessionSafetyAdapter:
         *,
         session_id: str | None = None,
     ) -> KillResult:
-        import argus.exec.session_safety as _ss  # noqa: PLC0415
+        import artemis.exec.session_safety as _ss  # noqa: PLC0415
         return await _ss.process_tree_sigkill(pane, session_id=session_id)
 
 
@@ -275,7 +275,7 @@ def get_spawn_primitives() -> SpawnPrimitives:
     if _spawn_primitives_override is not None:
         return _spawn_primitives_override
     try:
-        import argus.exec.session_safety  # noqa: PLC0415, F401
+        import artemis.exec.session_safety  # noqa: PLC0415, F401
         return _SessionSafetyAdapter()
     except ImportError:
         _log.warning("get_spawn_primitives: argus.exec.session_safety unavailable; using LOUD stub")
@@ -530,11 +530,11 @@ _audit_conn_override: sqlite3.Connection | None = None
 
 
 def _get_audit_conn() -> tuple[sqlite3.Connection, bool]:
-    """Return (conn, caller_owns_conn). Production opens argus.db; tests inject override."""
+    """Return (conn, caller_owns_conn). Production opens artemis.db; tests inject override."""
     if _audit_conn_override is not None:
         return _audit_conn_override, False
     # lazy import: avoids importing daemon modules at plugin module-load time
-    from argus.daemon.hierarchy_resolver import _resolve_argus_db_path  # noqa: PLC0415
+    from artemis.daemon.hierarchy_resolver import _resolve_argus_db_path  # noqa: PLC0415
 
     return sqlite3.connect(str(_resolve_argus_db_path())), True
 
@@ -654,7 +654,7 @@ async def send_message(
 ) -> dict[str, Any]:
     # lazy import: avoids circular dep — mcp_server may load hermes plugin at startup;
     # promote to top-level when plugin→daemon dep direction stabilizes (post-P-W2)
-    from argus.daemon.mcp_server import _caller_context_var  # noqa: PLC0415
+    from artemis.daemon.mcp_server import _caller_context_var  # noqa: PLC0415
 
     caller_ctx = _caller_context_var.get()
     if caller_ctx is None:
@@ -674,7 +674,7 @@ async def send_message(
             _log.warning("II.7 ACL gate + audit row active (effective_sender cross-attribution)")
             _acl_warning_emitted = True
 
-        from argus._interfaces import CallerContext  # noqa: PLC0415
+        from artemis._interfaces import CallerContext  # noqa: PLC0415
 
         cc: CallerContext = {
             "caller_session_id": caller_ctx.session_id,
@@ -1033,7 +1033,7 @@ async def kill_agent(agent_id: AgentId) -> dict[str, Any]:
 async def dlq_list(limit: int = 100) -> list[dict[str, Any]]:
     # Hermes-owned DLQ keyed by CALLER's sender_uuid (AGREED §2 dlq_list row).
     # Plugin does friendly-name presentation only — no divergent failed-send view.
-    from argus.daemon.mcp_server import _caller_context_var  # noqa: PLC0415
+    from artemis.daemon.mcp_server import _caller_context_var  # noqa: PLC0415
 
     caller_ctx = _caller_context_var.get()
     if caller_ctx is None:

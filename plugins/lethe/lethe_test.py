@@ -511,7 +511,7 @@ def test_manifest_loads_with_pydantic_discriminator() -> None:
     """Plugin manifest is valid per Pydantic-Discriminator schema."""
     import pathlib as _pl
 
-    from argus.plugin.manifest import load_manifest
+    from artemis.plugin.manifest import load_manifest
 
     manifest_path = _pl.Path(__file__).parent / "argus-plugin.toml"
     manifest = load_manifest(manifest_path)

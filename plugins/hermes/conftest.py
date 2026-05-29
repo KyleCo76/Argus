@@ -14,7 +14,7 @@ from pathlib import Path
 
 
 def _inject_send_keys_stubs() -> None:
-    if importlib.util.find_spec("argus.send_keys") is not None:
+    if importlib.util.find_spec("artemis.send_keys") is not None:
         return  # real package present — skip injection
 
     @dataclass(frozen=True, slots=True)
@@ -40,7 +40,7 @@ def _inject_send_keys_stubs() -> None:
             original_size_chars=len(payload),
         )
 
-    pkg = types.ModuleType("argus.send_keys")
+    pkg = types.ModuleType("artemis.send_keys")
     validator_mod = types.ModuleType("argus.send_keys.validator")
     validator_mod.ValidationResult = ValidationResult  # type: ignore[attr-defined]
     validator_mod.validate_send_payload = _validate_send_payload  # type: ignore[attr-defined]
@@ -51,7 +51,7 @@ def _inject_send_keys_stubs() -> None:
     handoff_mod.write_handoff = _write_handoff  # type: ignore[attr-defined]
     handoff_mod._IS_STUB = True  # type: ignore[attr-defined]
 
-    sys.modules.setdefault("argus.send_keys", pkg)
+    sys.modules.setdefault("artemis.send_keys", pkg)
     sys.modules.setdefault("argus.send_keys.validator", validator_mod)
     sys.modules.setdefault("argus.send_keys.handoff", handoff_mod)
 

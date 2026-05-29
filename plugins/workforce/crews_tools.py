@@ -24,8 +24,8 @@ import time
 import uuid
 from typing import Any
 
-from argus.errors import RejectError
-from argus.permissions.rules import ResolvedRequest
+from artemis.errors import RejectError
+from artemis.permissions.rules import ResolvedRequest
 from plugins.workforce.crews import (
     get_active_crewmate_by_name_in_crew,
     get_crew_by_name,

@@ -1,6 +1,6 @@
 """Workforce plugin — SQLite errand registry schema + retention sweeper.
 
-Plugin-local SQLite at ~/.argus/plugins/workforce/errands.db (TL-Workforce
+Plugin-local SQLite at ~/.artemis/plugins/workforce/errands.db (TL-Workforce
 decision: isolates plugin state from Argus core DB; supports removable-plugin
 v2 vision).
 
@@ -32,7 +32,7 @@ FAILED_RETENTION_SECONDS    = 15 * 24 * 60 * 60   # 15 days
 # ---------------------------------------------------------------------------
 
 def _db_path() -> Path:
-    p = Path("~/.argus/plugins/workforce/errands.db").expanduser()
+    p = Path("~/.artemis/plugins/workforce/errands.db").expanduser()
     p.parent.mkdir(parents=True, exist_ok=True)
     return p
 

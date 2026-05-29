@@ -10,8 +10,8 @@ import uuid
 
 import pytest
 
-from argus.errors import RejectError
-from argus.plugin.hermes_name_resolver import _init_schema, register_name
+from artemis.errors import RejectError
+from artemis.plugin.hermes_name_resolver import _init_schema, register_name
 from plugins.hermes.hermes_client import (
     FakeHermesTransport,
     HermesBrokerClient,

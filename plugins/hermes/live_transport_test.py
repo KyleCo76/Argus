@@ -18,7 +18,7 @@ import pytest
 from mcp.types import CallToolResult, ReadResourceResult, TextContent, TextResourceContents
 
 import plugins.hermes.tool_shim as shim
-from argus.errors import RejectError
+from artemis.errors import RejectError
 from plugins.hermes.hermes_client import LiveHermesTransport
 from plugins.hermes.tool_shim import LaunchSpec, _LiveSpawnSetup
 

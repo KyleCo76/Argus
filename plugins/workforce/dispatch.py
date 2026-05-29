@@ -33,9 +33,9 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
-    from argus.plugin.events import EventBusImpl
+    from artemis.plugin.events import EventBusImpl
 
-from argus.permissions.rules import ResolvedRequest
+from artemis.permissions.rules import ResolvedRequest
 from plugins.workforce.retention import get_errand, insert_errand, mark_errand_failed
 
 _log = logging.getLogger(__name__)
@@ -49,8 +49,8 @@ _ERRAND_INSTRUCTIONS_PATH: Path = Path(
     "/home/claude/Projects/kyle-projects/argus/instructions/errand-instructions.md"
 )
 
-_ERRAND_WORKDIR_BASE: Path = Path("~/.argus/plugins/workforce/errands").expanduser()
-_AUTOPSY_DIR: Path = Path("~/.argus/plugins/workforce/autopsies").expanduser()
+_ERRAND_WORKDIR_BASE: Path = Path("~/.artemis/plugins/workforce/errands").expanduser()
+_AUTOPSY_DIR: Path = Path("~/.artemis/plugins/workforce/autopsies").expanduser()
 
 _CLAUDE_MODEL: str = "sonnet"
 _ERRAND_ID_SHORT_LEN: int = 8
@@ -59,7 +59,7 @@ _ERRAND_ID_SHORT_LEN: int = 8
 _CREWMATE_INSTRUCTIONS_PATH: Path = Path(
     "/home/claude/Projects/kyle-projects/argus/instructions/crewmate-instructions.md"
 )
-_CREWMATE_WORKDIR_BASE: Path = Path("~/.argus/plugins/workforce/crewmates").expanduser()
+_CREWMATE_WORKDIR_BASE: Path = Path("~/.artemis/plugins/workforce/crewmates").expanduser()
 
 # ---------------------------------------------------------------------------
 # Module-level event bus — injected by W6 path-a wiring via set_event_bus()

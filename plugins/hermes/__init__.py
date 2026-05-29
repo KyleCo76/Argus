@@ -19,4 +19,4 @@ _HERMES_TOOL_NAMES = [
     "deregister_name",
 ]
 
-# TODO: import AgentId from argus.plugin.hermes_name_resolver once name-keyed-translation-w1 lands
+# TODO: import AgentId from artemis.plugin.hermes_name_resolver once name-keyed-translation-w1 lands

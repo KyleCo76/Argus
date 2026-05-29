@@ -221,7 +221,7 @@ async def cri_08_phase_e_crew_rule_denies_non_ancestor() -> CellResult:
     predicate denies non-ancestor. Gated on crews-permissions-w1 (requires
     caller-role-runtime-w1 — CEO §13 Gate A).
     """
-    from argus.permissions.rules import OP_RULE_REGISTRY
+    from artemis.permissions.rules import OP_RULE_REGISTRY
 
     crew_ops = {
         k for k in OP_RULE_REGISTRY
@@ -288,7 +288,7 @@ async def cri_10_crew_crewmate_cannot_spawn_recursively() -> CellResult:
     TODO(wave-3/Gate-A): assert OP_RULE_REGISTRY has spawn_crew/spawn_crewmate
     with crew/crewmate recursion-deny predicates. Gated on crews-permissions-w1.
     """
-    from argus.permissions.rules import OP_RULE_REGISTRY
+    from artemis.permissions.rules import OP_RULE_REGISTRY
 
     spawn_ops = {k for k in OP_RULE_REGISTRY if k in ("spawn_crew", "spawn_crewmate")}
     if not ({"spawn_crew", "spawn_crewmate"} <= spawn_ops):

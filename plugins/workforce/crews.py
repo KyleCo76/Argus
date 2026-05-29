@@ -1,6 +1,6 @@
 """Workforce plugin — SQLite crew + crewmate registries (V2 Phase I).
 
-Plugin-local SQLite at ~/.argus/plugins/workforce/crews.db (SEPARATE from
+Plugin-local SQLite at ~/.artemis/plugins/workforce/crews.db (SEPARATE from
 errands.db per v2-crew-crewmate-persistence-notes.md §4.2 belt-and-suspenders:
 Signal B's get_errand() lookup returns None for non-errand-registered senders,
 protecting Crew/Crewmate sessions from spurious Signal-B close).
@@ -45,7 +45,7 @@ KILLED_CREWMATE_RETENTION_SECONDS = 15 * 24 * 60 * 60   # 15 days (failure-class
 # ---------------------------------------------------------------------------
 
 def _db_path() -> Path:
-    p = Path("~/.argus/plugins/workforce/crews.db").expanduser()
+    p = Path("~/.artemis/plugins/workforce/crews.db").expanduser()
     p.parent.mkdir(parents=True, exist_ok=True)
     return p
 

@@ -1,6 +1,6 @@
 """Lethe config parser, threshold comparator, and alert dispatcher.
 
-Config root: ~/.argus/plugins/lethe/
+Config root: ~/.artemis/plugins/lethe/
   compaction-ladder.yaml          — global thresholds + templates
   sessions/<name>/compaction-ladder.yaml — per-session override (merged on top)
   state.json                      — persisted last-seen-threshold state
@@ -20,7 +20,7 @@ from typing import Any
 
 import yaml
 
-from argus.errors import RejectError
+from artemis.errors import RejectError
 
 _log = logging.getLogger(__name__)
 
@@ -179,7 +179,7 @@ class ThresholdState:
     """Tracks which (session, threshold) pairs have already fired alerts.
 
     In-memory: set of (session, threshold) tuples.
-    Persisted: ~/.argus/plugins/lethe/state.json for restart recovery.
+    Persisted: ~/.artemis/plugins/lethe/state.json for restart recovery.
     """
 
     def __init__(self, state_path: pathlib.Path) -> None:

@@ -102,7 +102,7 @@ def _test_ctx(
     conns: _ResolverConns,
     caller_id: str = _CALLER_ID,
 ) -> Generator[None, None, None]:
-    from argus.daemon.mcp_server import _caller_context_var, _CallerContext
+    from artemis.daemon.mcp_server import _caller_context_var, _CallerContext
 
     old_broker = shim._broker_override
     old_conns = shim._resolver_conns_override
@@ -131,9 +131,9 @@ async def test_oversize_payload_triggers_auto_handoff() -> None:
     conns = _make_conns()
 
     oversize_payload = "x" * 301
-    fake_path = Path("/home/user/.argus/handoffs/abc123.txt")
+    fake_path = Path("/home/user/.artemis/handoffs/abc123.txt")
     fake_pointer = (
-        "[ARGUS-HANDOFF] file=/home/user/.argus/handoffs/abc123.txt"
+        "[ARGUS-HANDOFF] file=/home/user/.artemis/handoffs/abc123.txt"
         " size=301 sender=pm-artemis preview=" + "x" * 50
     )
 
@@ -174,9 +174,9 @@ async def test_crlf_payload_triggers_auto_handoff() -> None:
     conns = _make_conns()
 
     crlf_payload = "line1\r\nline2"
-    fake_path = Path("/home/user/.argus/handoffs/def456.txt")
+    fake_path = Path("/home/user/.artemis/handoffs/def456.txt")
     fake_pointer = (
-        r"[ARGUS-HANDOFF] file=/home/user/.argus/handoffs/def456.txt"
+        r"[ARGUS-HANDOFF] file=/home/user/.artemis/handoffs/def456.txt"
         r" size=12 sender=pm-artemis preview=line1\r\nline2"
     )
 
@@ -247,9 +247,9 @@ async def test_oversize_revert_prove_non_vacuous() -> None:
     conns = _make_conns()
 
     oversize_payload = "x" * 301
-    fake_path = Path("/home/user/.argus/handoffs/rp123.txt")
+    fake_path = Path("/home/user/.artemis/handoffs/rp123.txt")
     fake_pointer = (
-        "[ARGUS-HANDOFF] file=/home/user/.argus/handoffs/rp123.txt"
+        "[ARGUS-HANDOFF] file=/home/user/.artemis/handoffs/rp123.txt"
         " size=301 sender=pm-artemis preview=" + "x" * 50
     )
 

@@ -23,8 +23,8 @@ import asyncio
 import sys
 from typing import Any
 
-from argus._interfaces import CallerContext
-from argus.plugin.aggregator import (
+from artemis._interfaces import CallerContext
+from artemis.plugin.aggregator import (
     _PERMISSION_DENIED_CODE,
     _PLUGIN_UNAVAILABLE_CODE,
     PluginAggregatorImpl,
@@ -131,7 +131,7 @@ async def test_partition_not_split_for_tool_names_with_underscores() -> None:
 
 async def test_event_bus_subscribe_and_broadcast() -> None:
     """Item 5: stub plugin subscribes to session_stalled; receives EVENT_BROADCAST."""
-    from argus.plugin.events import create_event_bus
+    from artemis.plugin.events import create_event_bus
 
     bus = create_event_bus()
     received: list[tuple[str, str, dict[str, Any]]] = []
@@ -159,7 +159,7 @@ async def test_event_bus_subscribe_and_broadcast() -> None:
 
 async def test_middleware_chain_ordering_and_timeout() -> None:
     """Item 6: chain ordering by (priority asc, registration_order asc); per-middleware timeout."""
-    from argus.plugin.middleware import create_middleware_chain
+    from artemis.plugin.middleware import create_middleware_chain
 
     chain = create_middleware_chain(default_timeout_s=0.05)
     invocation_log: list[str] = []
@@ -214,7 +214,7 @@ async def test_hook_contributions_aggregation_and_option_b_validation() -> None:
     """Item 9: hook contributions aggregated; Option B path-prefix enforced."""
     from pathlib import Path
 
-    from argus.plugin.hook_contributions import create_hook_contribution_aggregator
+    from artemis.plugin.hook_contributions import create_hook_contribution_aggregator
 
     agg = create_hook_contribution_aggregator(argus_project_dir=Path("/test/argus"))
 
@@ -290,9 +290,9 @@ async def test_aggregator_bypass_attempt_denied() -> None:
     import tempfile
     from pathlib import Path
 
-    from argus.permissions.caller_context import sign_caller_context
-    from argus.permissions.denial import DenialAuditWriter
-    from argus.permissions.router_gate import RouterGate
+    from artemis.permissions.caller_context import sign_caller_context
+    from artemis.permissions.denial import DenialAuditWriter
+    from artemis.permissions.router_gate import RouterGate
 
     test_key = secrets.token_bytes(32)
     result: dict[str, Any] = {}

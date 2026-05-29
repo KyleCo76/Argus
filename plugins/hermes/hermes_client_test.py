@@ -6,7 +6,7 @@ from __future__ import annotations
 
 import pytest
 
-from argus.errors import RejectError
+from artemis.errors import RejectError
 from plugins.hermes.hermes_client import (
     FakeHermesTransport,
     HermesBrokerClient,

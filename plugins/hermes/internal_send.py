@@ -9,8 +9,8 @@ import logging
 import sqlite3
 from collections.abc import Callable
 
-from argus.errors import RejectError
-from argus.plugin.hermes_name_resolver import resolve_address
+from artemis.errors import RejectError
+from artemis.plugin.hermes_name_resolver import resolve_address
 from plugins.hermes.hermes_client import HermesBrokerClient, SendResult, SendState
 
 _log = logging.getLogger(__name__)

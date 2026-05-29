@@ -254,7 +254,7 @@ def _cell_3_ma1_errand_recursion_deny() -> None:
     predicate directly (argus/permissions/rules.py:107) without needing
     a live RouterGate. Three sub-checks cover: deny path, worker allow, PM allow.
     """
-    from argus.permissions.rules import ResolvedRequest, errand_rule
+    from artemis.permissions.rules import ResolvedRequest, errand_rule
 
     # MA1 deny: errand caller dispatching another errand
     errand_ctx: dict[str, Any] = {
@@ -559,7 +559,7 @@ def _cell_6_dispatch_errand_kill_compact_round_trip() -> None:
         _dispatch._AUTOPSY_DIR = autopsy_dir  # type: ignore[misc]
         subprocess.run = _mock_subproc  # type: ignore[assignment]
         try:
-            from argus.permissions.rules import ResolvedRequest
+            from artemis.permissions.rules import ResolvedRequest
             from plugins.workforce.dispatch import dispatch_errand, kill_errand
 
             caller_ctx: dict[str, Any] = {

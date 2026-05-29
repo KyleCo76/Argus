@@ -1,7 +1,7 @@
 """P-W2 integration tests — send_message/read_message routing + attribution.
 
 Injects HermesBrokerClient(FakeHermesTransport()) and in-memory sqlite3
-so no live Hermes server or argus.db required.
+so no live Hermes server or artemis.db required.
 
 Covers AGREED §8 items relevant to P-W2:
   §8 #1  msg_id round-trip
@@ -20,7 +20,7 @@ from contextlib import contextmanager
 import pytest
 
 import plugins.hermes.tool_shim as shim
-from argus.errors import RejectError
+from artemis.errors import RejectError
 from plugins.hermes.hermes_client import FakeHermesTransport, HermesBrokerClient
 from plugins.hermes.tool_shim import _ResolverConns
 
@@ -40,7 +40,7 @@ def _make_conns(
     """In-memory sqlite3 DB with minimal resolver schema.
 
     hermes_names, sessions, claimed_sessions tables only — sufficient for
-    resolve_address() without the full argus.db migration set.
+    resolve_address() without the full artemis.db migration set.
     """
     conn = sqlite3.connect(":memory:")
     conn.executescript(
@@ -92,7 +92,7 @@ def _test_ctx(
     caller_id: str = _CALLER_ID,
 ) -> Generator[None, None, None]:
     """Inject broker, conns, and caller context for a single test."""
-    from argus.daemon.mcp_server import _caller_context_var, _CallerContext
+    from artemis.daemon.mcp_server import _caller_context_var, _CallerContext
 
     old_broker = shim._broker_override
     old_conns = shim._resolver_conns_override
