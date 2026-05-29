@@ -3,7 +3,7 @@
 Measures SSE connection-establishment latency (auth + endpoint event)
 under concurrent load at N = 5, 10, 20, 30, 50, 100 simultaneous connections.
 
-Method: each concurrent "slot" opens GET /sse with X-Argus-Token, waits for
+Method: each concurrent "slot" opens GET /sse with X-Artemis-Token, waits for
 the `endpoint` SSE event (confirming auth + MCP session creation), then closes.
 This exercises the auth-middleware DB lookup + asyncio task scheduling under load.
 
@@ -37,7 +37,7 @@ async def _measure_one(client: httpx.AsyncClient, token: str) -> float | None:
         async with client.stream(
             "GET",
             "/sse",
-            headers={"X-Argus-Token": token},
+            headers={"X-Artemis-Token": token},
             timeout=SSE_TIMEOUT_S,
         ) as resp:
             if resp.status_code != 200:

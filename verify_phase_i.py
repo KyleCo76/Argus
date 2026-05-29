@@ -30,7 +30,7 @@ _log = logging.getLogger(__name__)
 
 _ARGUS_ROOT = Path(__file__).parent
 _SIGNALS_PATH = _ARGUS_ROOT / "plugins" / "workforce" / "signals.py"
-_RULES_PATH = _ARGUS_ROOT / "argus" / "permissions" / "rules.py"
+_RULES_PATH = _ARGUS_ROOT / "artemis" / "permissions" / "rules.py"
 _CREWMATE_INSTRUCTIONS_PATH = _ARGUS_ROOT / "instructions" / "crewmate-instructions.md"
 
 CellResult = Literal["PASS", "SKIP"]
@@ -381,12 +381,12 @@ async def cri_13_ruff_pyright_clean() -> CellResult:
     """
     ruff_targets = [
         str(_ARGUS_ROOT / "plugins" / "workforce"),
-        str(_ARGUS_ROOT / "argus" / "permissions" / "rules.py"),
+        str(_ARGUS_ROOT / "artemis" / "permissions" / "rules.py"),
         str(Path(__file__)),
     ]
     pyright_targets = [
         str(_ARGUS_ROOT / "plugins" / "workforce"),
-        str(_ARGUS_ROOT / "argus" / "permissions" / "rules.py"),
+        str(_ARGUS_ROOT / "artemis" / "permissions" / "rules.py"),
         str(Path(__file__)),
     ]
 

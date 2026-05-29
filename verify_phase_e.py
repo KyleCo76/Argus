@@ -746,7 +746,7 @@ def main() -> int:
         _write_key_file(key_path, test_key)
 
         # Override HMAC key path so load_hmac_key() finds it
-        os.environ["ARGUS_HMAC_KEY_PATH"] = key_path
+        os.environ["ARTEMIS_HMAC_KEY_PATH"] = key_path
 
         # Build test DB with 0001 + 0003 + 0005 applied
         db_conn = _make_test_db(db_path)

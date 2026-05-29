@@ -489,7 +489,7 @@ async def _cell_4_async() -> None:
             # Assert metadata sub-keys
             metadata = snapshot.get("metadata", {})
             required_meta = {
-                "agent_id", "role", "threshold_used", "since", "autopsy_ts", "argus_version"
+                "agent_id", "role", "threshold_used", "since", "autopsy_ts", "artemis_version"
             }
             actual_meta = set(metadata.keys())
             if required_meta.issubset(actual_meta):

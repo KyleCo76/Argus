@@ -216,7 +216,7 @@ async def test_hook_contributions_aggregation_and_option_b_validation() -> None:
 
     from artemis.plugin.hook_contributions import create_hook_contribution_aggregator
 
-    agg = create_hook_contribution_aggregator(argus_project_dir=Path("/test/argus"))
+    agg = create_hook_contribution_aggregator(artemis_project_dir=Path("/test/argus"))
 
     consumer_calls: list[tuple[str, str, list[dict[str, Any]]]] = []
 
@@ -231,13 +231,13 @@ async def test_hook_contributions_aggregation_and_option_b_validation() -> None:
 
     agg.register_consumer(_CounterConsumer())  # type: ignore[arg-type]
 
-    # Valid: path conforms to Option B prefix /test/argus/hooks/argus-workforce-
+    # Valid: path conforms to Option B prefix /test/argus/hooks/artemis-workforce-
     valid_entry = {
         "plugin_id": "workforce",
         "priority": 50,
         "matcher": "Bash",
         "hooks": [
-            {"type": "command", "command": "/test/argus/hooks/argus-workforce-audit.sh"}
+            {"type": "command", "command": "/test/argus/hooks/artemis-workforce-audit.sh"}
         ],
     }
     # Invalid: path violates Option B sub-namespace
