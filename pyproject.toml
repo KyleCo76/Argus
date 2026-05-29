@@ -28,6 +28,7 @@ packages = ["artemis"]
 [tool.pytest.ini_options]
 markers = [
     "e2e_live: live e2e tests against a running Hermes server (require HERMES_E2E_LIVE=1)",
+    "e2e_daemon: cross-phase E2E against a booted artemis daemon (require ARTEMIS_E2E_DAEMON=1; run-track-d-e2e.sh boots + sets it)",
 ]
 
 [tool.pyright]

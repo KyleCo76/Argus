@@ -84,12 +84,20 @@ async def _hook_event_handler(request: Request) -> Response:
     """POST /hooks/event handler. Middleware has already validated X-Artemis-Token
     and bound request.state.argus_agent_id."""
     try:
-        body = await request.json()
+        raw_body = await request.body()
     except Exception:
         return JSONResponse({"error": "invalid_json"}, status_code=400)
 
+    # Validate from raw JSON bytes via model_validate_json — NOT
+    # request.json()+model_validate(dict). With strict=True, dict-validation
+    # rejects the ISO-8601 string for `observed_at` (strict requires a native
+    # datetime, which JSON cannot carry); JSON-mode parsing accepts the ISO-8601
+    # string while still enforcing every other strict/extra='forbid' constraint
+    # (e.g. event_type Literal narrowing, extra-field rejection). Without this,
+    # EVERY real hook POST over HTTP would 400 on observed_at. (A4 hook-body
+    # fix — gate-2 catch; cross-checked end-to-end by Track D.)
     try:
-        client_event = _HookEventPayload.model_validate(body)
+        client_event = _HookEventPayload.model_validate_json(raw_body)
     except Exception as exc:
         return JSONResponse(
             {"error": "invalid_payload", "detail": str(exc)},
