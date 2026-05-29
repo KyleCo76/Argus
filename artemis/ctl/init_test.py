@@ -2,8 +2,9 @@
 
 Cell 1: config tree created; _migrations table populated; exit 0.
 Cell 2: idempotent re-run; same env; exit 0; no duplicate rows.
-Cell 3: token mint printed with correct hex shape; re-run with live primary
-        prints NOTE (exit 0, not 1).
+Cell 3: token mint printed with correct hex shape.
+Cell 4: V2→V3 migration with un-checkpointed WAL — row survives.
+Cell 5: V2→V3 non-destructive guard — existing V3 DB not overwritten.
 
 Run: .venv/bin/python /home/claude/Projects/kyle-projects/argus/artemis/ctl/init_test.py
 """
@@ -153,11 +154,158 @@ def cell_3_token_mint() -> None:
         shutil.rmtree(data_dir, ignore_errors=True)
 
 
+def cell_4_v2_migration_wal_survives() -> None:
+    """V2→V3 migration: un-checkpointed WAL data survives the copy.
+
+    Simulates kill-9 on V2 daemon: data committed to WAL but never
+    checkpointed into main .db. Both -wal and -shm are copied alongside
+    .db; SQLite replays the WAL on first V3 open, recovering all rows.
+
+    init uses a sentinel file (.v2-migrated in config root) to detect first
+    run because the ctl dispatcher always creates the V3 DB before run()
+    executes — file-existence alone cannot identify a fresh install.
+    """
+    v2_dir = tempfile.mkdtemp(prefix="init-test-c4-v2-")
+    v3_dir = tempfile.mkdtemp(prefix="init-test-c4-v3-")
+    cfg_dir = tempfile.mkdtemp(prefix="init-test-c4-cfg-")
+    v2_db = os.path.join(v2_dir, "argus.db")
+
+    # Seed V2 DB: WAL mode, autocheckpoint disabled, data committed to WAL only.
+    # Keep conn open to hold the WAL alive (passive checkpoint only fires without readers).
+    conn = sqlite3.connect(v2_db)
+    try:
+        conn.execute("PRAGMA journal_mode=WAL")
+        conn.execute("PRAGMA wal_autocheckpoint=0")
+        conn.execute("CREATE TABLE wal_test (val INTEGER)")
+        conn.execute("INSERT INTO wal_test VALUES (42)")
+        conn.commit()
+
+        wal_path = v2_db + "-wal"
+        assert os.path.exists(wal_path), (
+            f"FAIL cell 4 setup: -wal not present after commit "
+            f"(wal_autocheckpoint=0 should prevent checkpoint): {wal_path}"
+        )
+
+        # Fresh cfg_dir has no sentinel → migration runs; V2 conn still open, WAL present.
+        env = {
+            **os.environ,
+            "ARTEMIS_CONFIG_DIR": cfg_dir,
+            "ARTEMIS_DATA_DIR": v3_dir,
+            "ARGUS_DATA_DIR": v2_dir,
+        }
+        result = subprocess.run(
+            [CTL, "init", "--skip-statusline"],
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        assert result.returncode == 0, (
+            f"FAIL cell 4: RC={result.returncode}\nstderr={result.stderr!r}"
+        )
+        assert "V2→V3 migration" in result.stdout, (
+            f"FAIL cell 4: migration not reported in stdout: {result.stdout!r}"
+        )
+        assert os.path.exists(os.path.join(cfg_dir, ".v2-migrated")), (
+            "FAIL cell 4: sentinel file .v2-migrated not written to config root"
+        )
+    finally:
+        conn.close()
+
+    # After conn close, check V3 DB for the WAL row.
+    v3_db = os.path.join(v3_dir, "artemis.db")
+    assert os.path.exists(v3_db), f"FAIL cell 4: V3 DB not created at {v3_db}"
+    conn2 = sqlite3.connect(v3_db)
+    try:
+        rows = conn2.execute("SELECT val FROM wal_test").fetchall()
+        assert rows == [(42,)], (
+            f"FAIL cell 4: WAL data lost in V3 (un-checkpointed row missing); got {rows!r}"
+        )
+    finally:
+        conn2.close()
+
+    print("Cell 4 PASS: V2→V3 migration; un-checkpointed WAL row recovered in V3; sentinel written")
+    shutil.rmtree(v2_dir, ignore_errors=True)
+    shutil.rmtree(v3_dir, ignore_errors=True)
+    shutil.rmtree(cfg_dir, ignore_errors=True)
+
+
+def cell_5_v2_migration_non_destructive() -> None:
+    """Sentinel present → copy skipped; established V3 DB unchanged.
+
+    The sentinel file (.v2-migrated in config root) protects established V3
+    installs from being overwritten on subsequent init runs. Pre-writing the
+    sentinel simulates a V3 install that has already completed migration.
+    """
+    v2_dir = tempfile.mkdtemp(prefix="init-test-c5-v2-")
+    v3_dir = tempfile.mkdtemp(prefix="init-test-c5-v3-")
+    cfg_dir = tempfile.mkdtemp(prefix="init-test-c5-cfg-")
+    v2_db = os.path.join(v2_dir, "argus.db")
+
+    # Seed V2 DB with a canary row.
+    conn_v2 = sqlite3.connect(v2_db)
+    conn_v2.execute("CREATE TABLE canary (val TEXT)")
+    conn_v2.execute("INSERT INTO canary VALUES ('v2-canary')")
+    conn_v2.commit()
+    conn_v2.close()
+
+    # Pre-write the sentinel file to config root → simulates established V3 install.
+    # init must create the config root first; we create it manually here.
+    os.makedirs(cfg_dir, exist_ok=True)
+    open(os.path.join(cfg_dir, ".v2-migrated"), "w").close()
+
+    env = {
+        **os.environ,
+        "ARTEMIS_CONFIG_DIR": cfg_dir,
+        "ARTEMIS_DATA_DIR": v3_dir,
+        "ARGUS_DATA_DIR": v2_dir,
+    }
+    result = subprocess.run(
+        [CTL, "init", "--skip-statusline"],
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert result.returncode == 0, (
+        f"FAIL cell 5: RC={result.returncode}\nstderr={result.stderr!r}"
+    )
+    assert "V2→V3 migration" not in result.stdout, (
+        f"FAIL cell 5: migration copy ran despite sentinel; stdout={result.stdout!r}"
+    )
+
+    # V2 canary table must NOT appear in V3 DB (copy was skipped).
+    v3_db = os.path.join(v3_dir, "artemis.db")
+    conn_check = sqlite3.connect(v3_db)
+    try:
+        tables = {
+            r[0]
+            for r in conn_check.execute(
+                "SELECT name FROM sqlite_master WHERE type='table'"
+            ).fetchall()
+        }
+        assert "canary" not in tables, (
+            f"FAIL cell 5: V2 'canary' table appeared in V3 (copy not skipped); tables={tables}"
+        )
+    finally:
+        conn_check.close()
+
+    print(
+        f"Cell 5 PASS: sentinel present → copy skipped; V2 canary absent from V3; "
+        f"init RC={result.returncode}"
+    )
+    shutil.rmtree(v2_dir, ignore_errors=True)
+    shutil.rmtree(v3_dir, ignore_errors=True)
+    shutil.rmtree(cfg_dir, ignore_errors=True)
+
+
 def main() -> int:
     cell_1_happy_path()
     cell_2_idempotent_rerun()
     cell_3_token_mint()
-    print("\nPASS: all 3 init cells")
+    cell_4_v2_migration_wal_survives()
+    cell_5_v2_migration_non_destructive()
+    print("\nPASS: all 5 init cells")
     return 0
 
 

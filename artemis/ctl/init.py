@@ -32,6 +32,14 @@ _CONFIG_SUBDIRS: tuple[str, ...] = (
 # confirmed via argus-v2-livetest/env.sh comment: "prod ~/.local/share/argus/argus.db").
 _V2_LEGACY_DATA_DIR_DEFAULT = Path.home() / ".local" / "share" / "argus"
 
+# Sentinel written to config root after V2 migration check completes.
+# Prevents re-copy on subsequent init runs and protects established V3 installs.
+# The ctl dispatcher calls get_db() before run() executes, creating the V3 DB file,
+# so db_path.exists() is always True inside run() — file-existence alone cannot
+# distinguish "fresh dispatcher-created DB" from "established install".
+# Sentinel makes the distinction explicit and idempotent.
+_V2_MIGRATE_DONE_SENTINEL = ".v2-migrated"
+
 
 def register(subparsers: argparse._SubParsersAction) -> None:
     p = subparsers.add_parser(
@@ -77,16 +85,49 @@ async def run(args: argparse.Namespace) -> int:
     # 2. V2→V3 DB migration: copy-if-absent from V2 data dir.
     #    V2 wrote to ~/.local/share/argus/argus.db; V3 reads ~/.local/share/artemis/artemis.db.
     #    ARGUS_DATA_DIR env var overrides the V2 source dir (mirrors V2 resolver).
+    #
+    #    Architecture note: the ctl dispatcher calls get_db() before run() executes,
+    #    so the V3 DB file always exists by this point — db_path.exists() cannot
+    #    distinguish "fresh dispatcher-created DB" from "established install".
+    #    We use a sentinel file (.v2-migrated in config root) instead:
+    #      absent  → first run: copy if V2 present, then write sentinel
+    #      present → established install: skip copy unconditionally
     if not args.skip_v2_migrate:
-        v2_data_dir = Path(os.environ.get("ARGUS_DATA_DIR", str(_V2_LEGACY_DATA_DIR_DEFAULT)))
-        v2_src = v2_data_dir / "argus.db"
-        if v2_src.exists() and not db_path.exists():
-            db_path.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(str(v2_src), str(db_path))
-            _log.info("init: V2→V3 DB copied %s → %s", v2_src, db_path)
-            print(f"init: V2→V3 migration: copied {v2_src} → {db_path}")
-        elif not v2_src.exists():
-            _log.debug("init: no V2 DB at %s; skipping migration", v2_src)
+        migrate_sentinel = root / _V2_MIGRATE_DONE_SENTINEL
+        if migrate_sentinel.exists():
+            _log.debug("init: V2 migration already done (sentinel present); skipping")
+        else:
+            v2_data_dir = Path(os.environ.get("ARGUS_DATA_DIR", str(_V2_LEGACY_DATA_DIR_DEFAULT)))
+            v2_src = v2_data_dir / "argus.db"
+            if v2_src.exists():
+                # Close the dispatcher-primed V3 DB connection before overwriting its
+                # files. The dispatcher created an empty schema-only V3; copying V2
+                # content in its place is safe. We reopen after copy.
+                import artemis.db as _artemis_db  # noqa: PLC0415
+
+                if _artemis_db._DB is not None:
+                    await _artemis_db._DB._conn.close()
+                    _artemis_db._DB = None
+                # Copy .db + WAL/SHM sidecars. This fleet routinely kill-9s (kill_agent
+                # op-gap doctrine), so V2 DB may have un-checkpointed WAL data. A bare
+                # .db copy silently drops it; 3-file copy lets SQLite replay WAL on open.
+                db_path.parent.mkdir(parents=True, exist_ok=True)
+                for suffix in ("", "-wal", "-shm"):
+                    src = Path(str(v2_src) + suffix)
+                    if src.exists():
+                        shutil.copy2(str(src), str(db_path) + suffix)
+                _log.info(
+                    "init: V2→V3 DB copied (incl. WAL sidecars) %s → %s", v2_src, db_path
+                )
+                print(
+                    f"init: V2→V3 migration: copied {v2_src} "
+                    f"(+WAL sidecars if present) → {db_path}"
+                )
+                # Re-open V3 with V2 data; additive migrations applied on open.
+                await get_db(db_path=str(db_path))
+            else:
+                _log.debug("init: no V2 DB at %s; skipping migration", v2_src)
+            migrate_sentinel.touch()  # sentinel written regardless (check is done)
 
     # 3. DB + migrations (idempotent; dispatcher already primed get_db)
     await get_db(db_path=str(db_path))
