@@ -36,7 +36,7 @@ def _discover_subcommands() -> dict[str, _Subcommand]:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(prog="artemis-ctl", description="Argus admin CLI")
+    parser = argparse.ArgumentParser(prog="artemis-ctl", description="Artemis admin CLI")
     subparsers = parser.add_subparsers(dest="subcommand", required=True)
 
     subcommands = _discover_subcommands()
