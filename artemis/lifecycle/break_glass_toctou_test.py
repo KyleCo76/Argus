@@ -3,14 +3,20 @@
 Proves the BEGIN IMMEDIATE + in-transaction SELECT guard in
 create_initial_token() serializes concurrent mint attempts correctly.
 
-Cell 1 (concurrent mint race): asyncio.gather both racers → exactly one
-        wins (int row_id); other raises; exactly one active DB row.
+Cell 1 (concurrent mint race): two threads each with an independent aiosqlite
+        connection race to mint → exactly one wins (int row_id); the other
+        raises sqlite3.IntegrityError (guard-specific, not a single-connection
+        OperationalError); exactly one active DB row.
 Cell 2 (old-token rejection): mint → rotate → old→False, new→True.
 Cell 3 (unconfigured guard): _db_path=None → verify returns False, never raises.
 
 Monkeypatches:
   - break_glass.TOKEN_FILE_PATH  → writable temp path (default is root-only)
+  - break_glass.get_db           → thread-local wrapper in Cell 1 (bypasses
+                                   the process singleton so each thread gets
+                                   its own DB connection)
   - artemis.db._DB singleton     → reset per cell via _setup/_teardown helpers
+                                   (Cells 2 + 3 only)
 
 A5 SEALED: asserts on row_id shape (int > 0) + bool returns only.
 No sha256 hashes, token bytes, or plaintext content asserted on.
@@ -24,7 +30,10 @@ import shutil
 import sqlite3
 import sys
 import tempfile
+import threading
 from pathlib import Path
+
+import aiosqlite
 
 import artemis.db as _db_mod
 import artemis.lifecycle.break_glass as bg
@@ -69,52 +78,96 @@ async def _teardown_db(td: str) -> None:
 
 
 def cell_1_concurrent_mint_race() -> None:
-    """asyncio.gather racers → exactly one int winner; exactly one active row."""
+    """Race two separate DB connections → one int winner; IntegrityError loser; one active row.
+
+    Runs two threads each with an independent aiosqlite connection to the same
+    SQLite file. A threading.Barrier synchronizes both writers into the TOCTOU
+    window simultaneously so BEGIN IMMEDIATE + the in-transaction existence check
+    (not a single-connection OperationalError) is what stops the loser.
+    """
     token_dir = tempfile.mkdtemp(prefix="bg-toctou-tok-c1-")
+    td = tempfile.mkdtemp(prefix="bg-toctou-c1-")
+    db_path = str(Path(td) / "artemis.db")
     orig_token_path = bg.TOKEN_FILE_PATH
     bg.TOKEN_FILE_PATH = str(Path(token_dir) / "break-glass.token")
+    apply_pending_migrations(db_path)
 
-    async def run() -> None:
-        _, db_path, td = await _setup_db("bg-toctou-c1-")
-        try:
-            results = await asyncio.gather(
-                create_initial_token("racer-A"),
-                create_initial_token("racer-B"),
-                return_exceptions=True,
-            )
-            winners = [r for r in results if isinstance(r, int)]
-            losers = [r for r in results if isinstance(r, Exception)]
+    # Monkeypatch bg.get_db to return the calling thread's own connection so
+    # each create_initial_token() coroutine uses a distinct writer.
+    orig_get_db = bg.get_db
+    _tls: threading.local = threading.local()
 
-            assert len(winners) == 1, (
-                f"FAIL Cell 1: expected 1 winner, got {len(winners)}; results={results!r}"
-            )
-            assert len(losers) == 1, (
-                f"FAIL Cell 1: expected 1 loser, got {len(losers)}; results={results!r}"
-            )
-            assert isinstance(winners[0], int) and winners[0] > 0, (
-                f"FAIL Cell 1: winner row_id shape fail: {winners[0]!r}"
-            )
+    async def _tls_get_db() -> _db_mod.Database:
+        return _tls.db  # type: ignore[attr-defined]
 
-            # Verify exactly one active row in the DB (shape-only check)
-            conn = sqlite3.connect(db_path)
+    bg.get_db = _tls_get_db  # type: ignore[assignment]
+
+    barrier = threading.Barrier(2)
+    results: list[int | Exception | None] = [None, None]
+
+    def _racer(idx: int, agent_id: str) -> None:
+        async def _run() -> int:
+            conn = await aiosqlite.connect(db_path, isolation_level=None)
+            conn.row_factory = aiosqlite.Row
+            await conn.execute("PRAGMA journal_mode = WAL")
+            await conn.execute("PRAGMA busy_timeout = 5000")
+            await conn.execute("PRAGMA synchronous = NORMAL")
+            await conn.execute("PRAGMA foreign_keys = ON")
+            _tls.db = _db_mod.Database(conn)
             try:
-                active = conn.execute(
-                    "SELECT id FROM break_glass_tokens WHERE rotated_out_at IS NULL"
-                ).fetchall()
+                barrier.wait()  # both writers enter TOCTOU window together
+                return await create_initial_token(agent_id)
             finally:
-                conn.close()
-            assert len(active) == 1, (
-                f"FAIL Cell 1: expected exactly 1 active row, got {len(active)}"
-            )
-        finally:
-            await _teardown_db(td)
+                await conn.close()
+
+        try:
+            results[idx] = asyncio.run(_run())
+        except Exception as exc:
+            results[idx] = exc
 
     try:
-        asyncio.run(run())
-        print("Cell 1 PASS: concurrent mint race — exactly one winner; one active row")
+        t1 = threading.Thread(target=_racer, args=(0, "racer-A"))
+        t2 = threading.Thread(target=_racer, args=(1, "racer-B"))
+        t1.start()
+        t2.start()
+        t1.join()
+        t2.join()
+
+        winners = [r for r in results if isinstance(r, int)]
+        losers = [r for r in results if isinstance(r, Exception)]
+
+        assert len(winners) == 1, (
+            f"FAIL Cell 1: expected 1 winner, got {len(winners)}; results={results!r}"
+        )
+        assert len(losers) == 1, (
+            f"FAIL Cell 1: expected 1 loser, got {len(losers)}; results={results!r}"
+        )
+        assert isinstance(winners[0], int) and winners[0] > 0, (
+            f"FAIL Cell 1: winner row_id shape fail: {winners[0]!r}"
+        )
+        assert isinstance(losers[0], sqlite3.IntegrityError), (
+            f"FAIL Cell 1: loser must raise sqlite3.IntegrityError (guard-specific),"
+            f" got {type(losers[0]).__name__}: {losers[0]!r}"
+        )
+
+        # Verify exactly one active row in the DB (shape-only check)
+        sync_conn = sqlite3.connect(db_path)
+        try:
+            active = sync_conn.execute(
+                "SELECT id FROM break_glass_tokens WHERE rotated_out_at IS NULL"
+            ).fetchall()
+        finally:
+            sync_conn.close()
+        assert len(active) == 1, (
+            f"FAIL Cell 1: expected exactly 1 active row, got {len(active)}"
+        )
     finally:
+        bg.get_db = orig_get_db
         bg.TOKEN_FILE_PATH = orig_token_path
         shutil.rmtree(token_dir, ignore_errors=True)
+        shutil.rmtree(td, ignore_errors=True)
+
+    print("Cell 1 PASS: concurrent mint race — 1 winner; IntegrityError loser; 1 active row")
 
 
 def cell_2_old_token_rejection() -> None:
