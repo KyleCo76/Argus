@@ -76,22 +76,33 @@ echo "E2E-SEEDED-STATUSLINE-OK"
 SCRIPT
 chmod +x "${SEEDED_STATUSLINE_CMD}"
 
-# skip-keys (re-run#7 Fix): suppress the bypass-permissions warning dialog whose DEFAULT is
-# "1. No, exit" — a bare Enter (issue_launch's double-Enter + the harness dismissal) selects
-# EXIT and KILLS the child (re-run#7 panes died). The live ~/.claude/settings.json carries these
-# (which is why fleet workers boot fine); the E2E must seed them too. With them set, the only
-# remaining dialogs (folder-trust, MCP-approval) DEFAULT to safe ("Yes"/"Use") → bare Enter is safe.
+# HOME settings = fleet-parity for E2E spawned children (re-run#9/#10 config-parity audit, CEO nudge).
+# - statusLine.type:"command" — REQUIRED by claude v2.1.158: a type-less statusLine raises a "Settings
+#   Error" dialog that blocks boot (the live ~/.claude/settings.json carries type). augment_statusline
+#   (Phase-2 artemis init) mutates ONLY .command, so it PRESERVES this type.
+# - permissions.bypassPermissions + skip-keys (re-run#7): suppress the "Bypass Permissions mode" warning
+#   whose DEFAULT is "1. No, exit" (a bare Enter KILLS the child). MUST be co-located in HOME; the
+#   per-workdir bypass override is DROPPED in _fleet_plain_launch (re-run#9 finding).
+# - suppression set (fleet-parity, behavior): autoCompact (a child auto-compacting mid-test = defect) +
+#   promptSuggestion/awaySummary/inputNeededNotif/remoteControlAtStartup. NOT copied (isolation): the
+#   live hooks (live argus paths; daemon injects its own), enabledPlugins (~45, slow/err boot), env (secrets).
 cat > "${ARTEMIS_SETTINGS_PATH}" << SETTINGS
 {
   "statusLine": {
+    "type": "command",
     "command": "${SEEDED_STATUSLINE_CMD}"
   },
   "permissions": { "defaultMode": "bypassPermissions" },
   "skipDangerousModePermissionPrompt": true,
-  "skipAutoPermissionPrompt": true
+  "skipAutoPermissionPrompt": true,
+  "autoCompactEnabled": false,
+  "promptSuggestionEnabled": false,
+  "awaySummaryEnabled": false,
+  "inputNeededNotifEnabled": false,
+  "remoteControlAtStartup": false
 }
 SETTINGS
-echo "[setup] Wrote base settings.json (statusLine + bypass skip-keys) → ${ARTEMIS_SETTINGS_PATH}"
+echo "[setup] Wrote base settings.json (statusLine.type + bypass skip-keys + suppression set) → ${ARTEMIS_SETTINGS_PATH}"
 
 # ---------------------------------------------------------------------------
 # Write E2E env file (for re-sourcing in sub-shells / teardown)

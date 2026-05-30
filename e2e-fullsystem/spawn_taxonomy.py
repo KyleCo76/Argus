@@ -322,11 +322,12 @@ async def _fleet_plain_launch(agent_id: str) -> _tool_shim.LaunchSpec:
         )
 
     (workdir / ".claude").mkdir(parents=True)
-    # bypassPermissions pre-trusts the folder; the HOME skip-keys (setup.sh fbbe284) suppress the
-    # bypass-permissions warning whose default is "No, exit".
-    (workdir / ".claude" / "settings.json").write_text(
-        json.dumps({"permissions": {"defaultMode": "bypassPermissions"}}), encoding="utf-8"
-    )
+    # re-run#9/#10 config-parity (CEO nudge): do NOT write a per-workdir bypassPermissions
+    # settings.json. A PROJECT-level bypass grant WITHOUT co-located skip-keys re-triggers the
+    # "Bypass Permissions mode" warning (default "1. No, exit" = KILL) even though E2E_HOME has
+    # bypass+skip co-located. The fleet (launch-tl-argus.sh) + the surviving crewmates/errands write
+    # NO per-workdir bypass — bypass mode comes from HOME (setup.sh). Only settings.local (the
+    # claudeMdExcludes) is workdir-local. folder-trust is then dialog-aware-dismissed (Enter-safe).
     (workdir / ".claude" / "settings.local.json").write_text(
         json.dumps({"claudeMdExcludes": _tool_shim._CLAUDEMD_EXCLUDES}), encoding="utf-8"
     )

@@ -146,7 +146,23 @@ find "${E2E_HOME}" -name "*.json" -path "*/.claude/*" -exec rm -f {} \; 2>/dev/n
 _info "Removing E2E tree: ${E2E}..."
 # Safety: must be under the expected prefix
 if [[ "${E2E}" == "${EXPECTED_E2E}"* ]] && [[ -d "${E2E}" ]]; then
-    rm -rf "${E2E}" && _ok "E2E=${E2E} removed" || _warn "could not fully remove ${E2E}"
+    # LC-T34 teardown-parity: the first rm -rf intermittently hits "Directory not empty" because
+    # claude/MCP subprocesses can briefly outlive `kill-session` (kill_agent op-gap, banked) and
+    # keep writing under $E2E/home/.claude/projects AFTER rm enumerates the dir. Settle + bounded
+    # retry (+ chmod fallback for any 0500 dir a child left) clears it WITHOUT process-hunting
+    # (pgrep-by-cwd risks matching live processes). Stays non-fatal if a writer truly persists.
+    _e2e_removed=""
+    for _attempt in 1 2 3; do
+        rm -rf "${E2E}" 2>/dev/null || true
+        [[ -d "${E2E}" ]] || { _e2e_removed=1; break; }
+        chmod -R u+rwx "${E2E}" 2>/dev/null || true
+        sleep 1
+    done
+    if [[ -n "${_e2e_removed}" ]]; then
+        _ok "E2E=${E2E} removed"
+    else
+        _warn "could not fully remove ${E2E} after 3 attempts (lingering child write?)"
+    fi
 else
     _warn "E2E=${E2E} is not under ${EXPECTED_E2E} — skipping rm"
 fi
