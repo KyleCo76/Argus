@@ -23,6 +23,11 @@ export ARTEMIS_PORT="8799"
 export ARTEMIS_DATA_DIR="${E2E}/data"
 export ARTEMIS_CONFIG_DIR="${E2E}/.artemis"
 export ARTEMIS_SETTINGS_PATH="${E2E_HOME}/.claude/settings.json"
+# ARTEMIS_RATE_LIMITS_PATH (F-a, re-run#12 A-S5 fix): point the daemon's BudgetMonitor
+# READ-path at a wrapper-FREE file under .run/.artemis/state (NOT the HOME-relative path
+# the statusline wrapper writes) so A-S5's synthetic inject is not clobbered by the
+# children's real rate-limits. Symmetric with ARTEMIS_SETTINGS_PATH.
+export ARTEMIS_RATE_LIMITS_PATH="${ARTEMIS_CONFIG_DIR}/state/rate-limits-inject.json"
 export ARTEMIS_PLUGINS_DIR="${REPO_ROOT}/plugins"
 export ARTEMIS_PROJECT_DIR="${REPO_ROOT}"
 export E2E_TMUX_SESSION="artemis-e2e"
@@ -49,7 +54,7 @@ fi
 
 echo "[setup] Creating E2E directory tree..."
 rm -rf "${E2E}" "${E2E_HOME}"
-mkdir -p "${E2E}/data" "${E2E}/.artemis" "${E2E}/run" "${E2E}/logs"
+mkdir -p "${E2E}/data" "${E2E}/.artemis" "${E2E}/.artemis/state" "${E2E}/run" "${E2E}/logs"
 mkdir -p "${E2E_HOME}/.claude" "${E2E_HOME}/.artemis" "${E2E_HOME}/.local/bin"
 
 # ---------------------------------------------------------------------------
@@ -129,6 +134,7 @@ export ARTEMIS_PORT="${ARTEMIS_PORT}"
 export ARTEMIS_DATA_DIR="${ARTEMIS_DATA_DIR}"
 export ARTEMIS_CONFIG_DIR="${ARTEMIS_CONFIG_DIR}"
 export ARTEMIS_SETTINGS_PATH="${ARTEMIS_SETTINGS_PATH}"
+export ARTEMIS_RATE_LIMITS_PATH="${ARTEMIS_RATE_LIMITS_PATH}"
 export ARTEMIS_PLUGINS_DIR="${ARTEMIS_PLUGINS_DIR}"
 export ARTEMIS_PROJECT_DIR="${ARTEMIS_PROJECT_DIR}"
 export E2E_TMUX_SESSION="${E2E_TMUX_SESSION}"

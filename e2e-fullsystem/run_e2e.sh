@@ -95,6 +95,7 @@ ARTEMIS_PORT="${ARTEMIS_PORT:-8799}" \
 ARTEMIS_DATA_DIR="${ARTEMIS_DATA_DIR}" \
 ARTEMIS_CONFIG_DIR="${ARTEMIS_CONFIG_DIR}" \
 ARTEMIS_SETTINGS_PATH="${ARTEMIS_SETTINGS_PATH}" \
+ARTEMIS_RATE_LIMITS_PATH="${ARTEMIS_RATE_LIMITS_PATH}" \
 ARTEMIS_PLUGINS_DIR="${ARTEMIS_PLUGINS_DIR}" \
 ARTEMIS_PROJECT_DIR="${ARTEMIS_PROJECT_DIR}" \
 ARTEMIS_CONTROL_SOCK_PATH_TEMPLATE="${E2E}/run/sock/{plugin_name}/control.sock" \
@@ -165,8 +166,8 @@ run_stressor() {
     local name="$1"
     local script="$2"
     _info "Running stressor: ${name}"
-    HOME="${E2E_HOME}" "${VENV_PYTHON}" "${script}"
-    local exit_code=$?
+    local exit_code=0
+    HOME="${E2E_HOME}" "${VENV_PYTHON}" "${script}" || exit_code=$?
     if [[ "${exit_code}" -eq 2 ]]; then
         # Exit code 2 = SKIP (flagged) — not a pass, not a fail; carries to summary.
         # SKIP must NOT read as PASS (CEO §13 gate-arithmetic check).

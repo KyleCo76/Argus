@@ -41,10 +41,16 @@ ARTEMIS_DATA_DIR = os.environ.get("ARTEMIS_DATA_DIR", "")
 DB_PATH = Path(ARTEMIS_DATA_DIR) / "artemis.db" if ARTEMIS_DATA_DIR else E2E / "data" / "artemis.db"
 WRAPPER_PATH = E2E_HOME / ".local" / "bin" / "artemis-statusline-wrapper.sh"
 
-# Rate-limits.json injection path:
-# _DEFAULT_RATE_LIMITS_PATH = Path.home() / ".artemis" / "state" / "rate-limits.json"
-# In E2E: HOME=E2E_HOME → daemon reads E2E_HOME/.artemis/state/rate-limits.json
-RATE_LIMITS_PATH = E2E_HOME / ".artemis" / "state" / "rate-limits.json"
+# Rate-limits.json injection path (F-a, re-run#12 producer-collision fix):
+# inject into the daemon's ARTEMIS_RATE_LIMITS_PATH read-path — a wrapper-FREE file
+# under .run/.artemis/state that NO statusline wrapper writes. The legacy HOME-relative
+# path (E2E_HOME/.artemis/state/rate-limits.json) is ALSO the children's statusline
+# write-target, so injecting there was clobbered by the real rate-limits every tick
+# (re-run#12 root-cause). Env-unset fallback = legacy path (standalone runs).
+_RL_ENV = os.environ.get("ARTEMIS_RATE_LIMITS_PATH")
+RATE_LIMITS_PATH = (
+    Path(_RL_ENV) if _RL_ENV else E2E_HOME / ".artemis" / "state" / "rate-limits.json"
+)
 
 # BudgetMonitor poll interval = 30s (artemis/budget/_background.py:_POLL_INTERVAL)
 # Wait ≥2 poll intervals (65s) to guarantee at least one full tick reads the file.
@@ -75,7 +81,7 @@ def _poll(predicate: Any, timeout_s: float, interval_s: float = 2.0) -> bool:
 
 
 def _inject_rate_limits() -> tuple[bool, str]:
-    """Write synthetic rate-limits.json at E2E_HOME/.artemis/state/rate-limits.json.
+    """Write synthetic rate-limits.json at ARTEMIS_RATE_LIMITS_PATH (wrapper-free).
 
     Schema confirmed from artemis/budget/_background.py _extract_pcts:
       data["rate_limits"]["five_hour"]["used_percentage"]

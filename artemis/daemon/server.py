@@ -346,10 +346,19 @@ async def _async_main() -> None:
             NullSender,
         )
 
+        # ARTEMIS_RATE_LIMITS_PATH: optional operator/test override for the budget
+        # monitor's rate-limits.json read-path — symmetric with ARTEMIS_SETTINGS_PATH
+        # (see _settings_path above). Unset → None → BudgetMonitor falls back to the
+        # HOME-relative _DEFAULT_RATE_LIMITS_PATH (production behavior unchanged).
+        # Honored ONLY by the monitor READ; the statusline wrapper write-path is
+        # unaffected — that read/write decoupling is what makes the monitor testable.
+        _rate_limits_env = os.environ.get("ARTEMIS_RATE_LIMITS_PATH")
+        _rate_limits_path = Path(_rate_limits_env) if _rate_limits_env else None
         _budget_monitor = BudgetMonitor(
             event_bus=_event_bus,
             sender=NullSender(),          # Phase 3-H stub until that phase lands
             schedule_cancel=NullScheduleCancel(),  # Phase 3-P/8 stub
+            rate_limits_path=_rate_limits_path,
             settings_path=_settings_path,
         )
         _budget_monitor_task = asyncio.create_task(
