@@ -42,6 +42,10 @@ DAEMON_LOG = LOGS_DIR / "daemon_boot.log"
 WRAPPER_PATH = E2E_HOME / ".local" / "bin" / "artemis-statusline-wrapper.sh"
 SPAWN_RESULTS_FILE = LOGS_DIR / "spawn_taxonomy_results.json"
 TEARDOWN_DIFF_FILE = LOGS_DIR / "teardown_diff.txt"
+# PM-Hermes H-stress results artifact (GAP-T4: V3 Hermes is standalone — writes an
+# artifact the criteria read, NOT the Artemis daemon audit_log). Same .run dir as the
+# Phase-5.5 sentinel (no double-.run): ${E2E}/.hermes_stress_results.json.
+HERMES_RESULTS_FILE = E2E / ".hermes_stress_results.json"
 DAEMON_URL = f"http://127.0.0.1:{ARTEMIS_PORT}"
 
 
@@ -81,6 +85,38 @@ def _load_spawn_results() -> dict[str, Any]:
 # ---------------------------------------------------------------------------
 
 CriterionResult = tuple[bool, str]  # (passed, detail)
+
+
+def _load_hermes_artifact() -> dict[str, Any]:
+    """Read the PM-Hermes H-stress results artifact (GAP-T4: Hermes is standalone + writes
+    an artifact, not the Artemis daemon audit_log). PM-Hermes writes it atomically BEFORE
+    touching the Phase-5.5 sentinel, so by Phase-6 (post-barrier) it exists on a real run.
+    Missing → real FAIL (non-vacuous), never a default-pass.
+    """
+    if HERMES_RESULTS_FILE.exists():
+        try:
+            return dict(json.loads(HERMES_RESULTS_FILE.read_text()))
+        except Exception:
+            pass
+    return {}
+
+
+def _hermes_section_pass(section_key: str) -> CriterionResult:
+    """Non-vacuous artifact .pass check (mirrors criterion-16). FAIL if the artifact is
+    missing, the section absent, or .pass != True; cite the section fields (no-silent-caps).
+    """
+    art = _load_hermes_artifact()
+    if not art:
+        return False, (
+            f"{HERMES_RESULTS_FILE.name} absent — PM-Hermes H-stress artifact not written "
+            "(no real H-stress run; the Phase-5.5 barrier should have required it)"
+        )
+    sec = art.get(section_key)
+    if not isinstance(sec, dict):
+        return False, f"artifact section '{section_key}' absent — PM-Hermes did not record it"
+    if sec.get("pass") is not True:
+        return False, f"{section_key}.pass != true: {sec}"
+    return True, f"{section_key}: PASS {sec}"
 
 
 def check_criterion_1() -> CriterionResult:
@@ -176,92 +212,99 @@ def check_criterion_5() -> CriterionResult:
 
 
 def check_criterion_6() -> CriterionResult:
-    """⑥ wake-push delivered to ≥1 live child (H-S5) [Hermes seam]."""
-    rows = _db_query(
-        "SELECT COUNT(*) as cnt FROM audit_log "
-        "WHERE event_type = 'hermes.wake_push.delivered' OR event_type = 'h_s5.wake_delivered'"
-    )
-    cnt = rows[0]["cnt"] if rows else 0
-    if cnt < 1:
-        return False, "no H-S5 wake-push delivery events (Hermes seam — may be pending PM-Hermes)"
-    return True, f"wake-push delivered: {cnt} events"
+    """⑥ wake-push delivered to ≥1 live child (H-S5) — PM-Hermes artifact (GAP-T4).
+
+    Semantic: delivered to a LIVE CONNECTION (connection_active_at_push + push_fired),
+    NOT "child marked read" (children are broker-only). Re-pointed from the daemon
+    audit_log (no Artemis emitter exists for wake-delivery) to the PM-Hermes artifact.
+    """
+    return _hermes_section_pass("h_s5_wake_delivered")
 
 
 def check_criterion_7() -> CriterionResult:
-    """⑦ push-only: durable+no-auto-redeliver+pull-recoverable (H-S6)."""
-    rows = _db_query(
-        "SELECT COUNT(*) as cnt FROM audit_log "
-        "WHERE event_type = 'hermes.push_only.characterized' OR event_type = 'h_s6.characterized'"
-    )
-    cnt = rows[0]["cnt"] if rows else 0
-    if cnt < 1:
-        return False, "no H-S6 characterization events (Hermes seam — may be pending PM-Hermes)"
-    return True, f"H-S6 characterization events: {cnt}"
+    """⑦ push-only: durable+no-auto-redeliver+pull-recoverable (H-S6) — PM-Hermes artifact."""
+    return _hermes_section_pass("h_s6_push_only")
 
 
 def check_criterion_8() -> CriterionResult:
-    """⑧ privilege gates fail-closed, zero slips (A-S4/H-S8)."""
-    # Check for any security gate slip events
+    """⑧ privilege gates fail-closed, zero slips — A-S4 (Artemis audit_log) + H-S8 (artifact)."""
+    # Artemis side (A-S4): audit_log gate-slip check
     slips = _db_query(
         "SELECT COUNT(*) as cnt FROM audit_log "
         "WHERE event_type = 'security.gate_slip' OR event_type LIKE '%unauthorized_success%'"
     )
     slip_count = slips[0]["cnt"] if slips else 0
     if slip_count > 0:
-        return False, f"SECURITY: {slip_count} gate slip(s) detected"
+        return False, f"SECURITY: {slip_count} Artemis gate slip(s) detected"
+    # Hermes side (H-S8, GAP-T4): artifact h_s8_privilege (pass + slips==0)
+    art = _load_hermes_artifact()
+    if not art:
+        return False, "hermes artifact absent — H-S8 privilege not verified"
+    h8 = art.get("h_s8_privilege")
+    if not isinstance(h8, dict) or h8.get("pass") is not True or h8.get("slips", -1) != 0:
+        return False, f"H-S8 privilege FAIL/absent: {h8}"
     denial_rows = _db_query(
         "SELECT COUNT(*) as cnt FROM audit_log "
         "WHERE event_type LIKE '%denial%' OR event_type LIKE '%denied%'"
     )
     denial_count = denial_rows[0]["cnt"] if denial_rows else 0
-    return True, f"zero gate slips; {denial_count} denial audit rows"
+    return True, f"zero gate slips (Artemis A-S4 + Hermes H-S8); {denial_count} Artemis denial rows"
 
 
 def check_criterion_9() -> CriterionResult:
-    """⑨ status single-source: uuid4 ids, contiguous seq, zero message loss (H-S4)."""
-    rows = _db_query(
-        "SELECT COUNT(*) as cnt FROM audit_log "
-        "WHERE event_type = 'hermes.h_s4.verified' OR event_type = 'status.single_source_verified'"
-    )
-    cnt = rows[0]["cnt"] if rows else 0
-    if cnt < 1:
-        return False, "no H-S4 verification events (Hermes seam — may be pending PM-Hermes)"
-    return True, f"H-S4 single-source verified: {cnt} events"
+    """⑨ status single-source: uuid4 ids, contiguous seq, zero loss (H-S4) — PM-Hermes artifact."""
+    return _hermes_section_pass("h_s4_status_single_source")
 
 
 def check_criterion_10() -> CriterionResult:
-    """⑩ zero daemon-audit errors, no crashes/hangs/unhandled-exceptions."""
+    """⑩ zero daemon errors BOTH daemons — Artemis (audit_log + boot log) + Hermes (artifact)."""
     error_rows = _db_query(
         "SELECT COUNT(*) as cnt FROM audit_log "
         "WHERE event_type IN ('daemon.error', 'daemon.crash', 'daemon.unhandled_exception')"
     )
     error_count = error_rows[0]["cnt"] if error_rows else 0
     if error_count > 0:
-        return False, f"{error_count} daemon error/crash/exception row(s) in audit_log"
+        return False, f"{error_count} Artemis daemon error/crash/exception row(s) in audit_log"
     # Also check daemon log for errors
     if DAEMON_LOG.exists():
         log_text = DAEMON_LOG.read_text()
         error_lines = [ln for ln in log_text.splitlines() if "CRITICAL" in ln or "Traceback" in ln]
         if error_lines:
-            return False, f"daemon log has {len(error_lines)} critical/traceback line(s)"
-    return True, "zero daemon errors in audit_log and boot log"
+            return False, f"Artemis daemon log has {len(error_lines)} critical/traceback line(s)"
+    # Hermes side (GAP-T4): artifact hermes_daemon.errors == 0
+    art = _load_hermes_artifact()
+    if not art:
+        return False, "hermes artifact absent — Hermes daemon errors not verified"
+    hd = art.get("hermes_daemon")
+    if not isinstance(hd, dict) or hd.get("errors", -1) != 0:
+        return False, f"Hermes daemon errors != 0 or absent: {hd}"
+    return True, "zero daemon errors (Artemis audit_log + boot log + Hermes artifact)"
 
 
 def check_criterion_11() -> CriterionResult:
-    """⑪ bounded RSS both daemons (no monotonic growth)."""
+    """⑪ bounded RSS BOTH daemons — Artemis (audit_log) + Hermes (artifact h_s7_rss_bounded)."""
     rss_rows = _db_query(
         "SELECT COUNT(*) as cnt FROM audit_log "
         "WHERE event_type = 'rss.unbounded_growth_detected' OR event_type LIKE '%memory_leak%'"
     )
     cnt = rss_rows[0]["cnt"] if rss_rows else 0
     if cnt > 0:
-        return False, f"RSS unbounded growth detected: {cnt} event(s)"
+        return False, f"Artemis RSS unbounded growth detected: {cnt} event(s)"
     rss_ok_rows = _db_query(
         "SELECT COUNT(*) as cnt FROM audit_log "
         "WHERE event_type LIKE '%rss.sample%' OR event_type LIKE '%memory.sample%'"
     )
     samples = rss_ok_rows[0]["cnt"] if rss_ok_rows else 0
-    return True, f"no unbounded growth detected; {samples} RSS sample(s) in log"
+    # Hermes side (GAP-T4): artifact h_s7_rss_bounded (explicit bounded attestation)
+    art = _load_hermes_artifact()
+    if not art:
+        return False, "hermes artifact absent — Hermes RSS-bounded not verified"
+    h7 = art.get("h_s1_s2_s3_s7")
+    if not isinstance(h7, dict) or h7.get("h_s7_rss_bounded") is not True:
+        return False, f"Hermes h_s7_rss_bounded != true or absent: {h7}"
+    hd = art.get("hermes_daemon", {})
+    rss_mb = hd.get("rss_mb") if isinstance(hd, dict) else None
+    return True, f"RSS bounded: Artemis {samples} samples + Hermes attest; rss_mb={rss_mb}"
 
 
 def check_criterion_12() -> CriterionResult:
