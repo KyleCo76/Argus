@@ -2,21 +2,24 @@
 
 Script-mode: .venv/bin/python argus/budget/budget_test.py
 
-Coverage (14 cells):
+Coverage (17 cells):
   1.  statusline: augment writes wrapper + settings.json pointer + backup created.
   2.  statusline: re-augment (idempotent) does NOT re-mutate settings.json.
   3.  statusline: user edit detected → re-augment updates wrapper.
   4.  statusline: missing rate_limits → safe-fallback (wrapper never crashes).
   5.  statusline: already-wrapper detected → original unwrapped correctly.
   6.  statusline: restore-statusline restores from backup.
-  7.  ladder: 5h thresholds 70/80/87/90 fire alert_primary.
-  8.  ladder: 5h 95% fires broadcast_save_halt + starts grace timer.
-  9.  ladder: 5h 98% fires force_exit_all (active first, idle last).
-  10. ladder: 7d(T) thresholds fire; 98% force_exit_all.
-  11. ladder: 7d(R) floor(98*N/7) math correct per day 1-7.
-  12. ladder: override-r ≥ 90 → (T)-only; caps at 98%.
-  13. ladder: midnight roll resets (R) fired-set + clears override.
-  14. plateau: 5 flat readings triggers alert; burn-down resets (no double-alert).
+  7.  statusline: litmus — wrapper runs clean under sh+bash (POSIX fix non-vacuous).
+  8.  statusline: round-trip — re-augment preserves real original; RENDER_OK on sh exec.
+  9.  statusline: self-reference guard — no # Original command: header → default fallback.
+  10. ladder: 5h thresholds 70/80/87/90 fire alert_primary.
+  11. ladder: 5h 95% fires broadcast_save_halt + starts grace timer.
+  12. ladder: 5h 98% fires force_exit_all (active first, idle last).
+  13. ladder: 7d(T) thresholds fire; 98% force_exit_all.
+  14. ladder: 7d(R) floor(98*N/7) math correct per day 1-7.
+  15. ladder: override-r ≥ 90 → (T)-only; caps at 98%.
+  16. ladder: midnight roll resets (R) fired-set + clears override.
+  17. plateau: 5 flat readings triggers alert; burn-down resets (no double-alert).
   REVERT-PROVE: non-vacuous — (A) sessions-present → IS awaited (proves patch
   intercepts real call site); (B) sessions-absent → NOT awaited; (C) buggy
   force_exit_all ignores session list → assert_not_awaited FAILS (load-bearing).
@@ -26,6 +29,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import subprocess
 import tempfile
 from datetime import date
 from pathlib import Path
@@ -293,7 +297,157 @@ def test_restore_statusline() -> None:
 
 
 # ---------------------------------------------------------------------------
-# Cell 7: 5h thresholds 70/80/87/90 fire alert_primary
+# Cell 7: statusline litmus — wrapper executes under sh + bash (POSIX fix)
+# ---------------------------------------------------------------------------
+
+
+def test_wrapper_executes_under_sh_and_bash() -> None:
+    """Litmus: generated wrapper must run under both sh (POSIX) and bash.
+
+    This cell FAILS on the old set -euo pipefail under sh/dash (Illegal option
+    -o pipefail), proving the set -eu fix is non-vacuous.
+    """
+    from artemis.budget.statusline import augment_statusline
+
+    with tempfile.TemporaryDirectory() as tmp:
+        tmpdir = Path(tmp)
+
+        orig = tmpdir / "original.sh"
+        orig.write_text("#!/bin/sh\nprintf '%s' 'RENDER_OK'\n")
+        orig.chmod(0o755)
+
+        settings = tmpdir / "settings.json"
+        settings.write_text(json.dumps({"statusLine": {"command": str(orig)}}))
+        wrapper = tmpdir / "wrapper.sh"
+        rate_limits = tmpdir / "rate-limits.json"
+
+        augment_statusline(
+            settings_path=settings, wrapper_path=wrapper, rate_limits_path=rate_limits
+        )
+
+        for shell in ("sh", "bash"):
+            result = subprocess.run(
+                [shell, str(wrapper)], input=b'{"x":1}', capture_output=True
+            )
+            assert result.returncode == 0, (
+                f"{shell}: wrapper exited {result.returncode}; stderr={result.stderr!r}"
+            )
+            assert b"Illegal option" not in result.stderr, (
+                f"{shell}: got 'Illegal option' in stderr: {result.stderr!r}"
+            )
+            assert b"pipefail" not in result.stderr, (
+                f"{shell}: got 'pipefail' in stderr: {result.stderr!r}"
+            )
+            assert b"RENDER_OK" in result.stdout, (
+                f"{shell}: expected RENDER_OK in stdout; got {result.stdout!r}"
+            )
+
+    print("PASS: cell 7 — statusline litmus: wrapper runs clean under sh+bash, RENDER_OK on stdout")
+
+
+# ---------------------------------------------------------------------------
+# Cell 8: round-trip — re-augment preserves real original; RENDER_OK on sh exec
+# ---------------------------------------------------------------------------
+
+
+def test_wrapper_round_trip_preserves_original() -> None:
+    """Round-trip: augment twice → real original preserved; sh exec still RENDER_OK."""
+    from artemis.budget.statusline import augment_statusline
+
+    with tempfile.TemporaryDirectory() as tmp:
+        tmpdir = Path(tmp)
+
+        orig = tmpdir / "original.sh"
+        orig.write_text("#!/bin/sh\nprintf '%s' 'RENDER_OK'\n")
+        orig.chmod(0o755)
+
+        settings = tmpdir / "settings.json"
+        settings.write_text(json.dumps({"statusLine": {"command": str(orig)}}))
+        wrapper = tmpdir / "wrapper.sh"
+        rate_limits = tmpdir / "rate-limits.json"
+
+        # First augment: settings → wrapper.
+        augment_statusline(
+            settings_path=settings, wrapper_path=wrapper, rate_limits_path=rate_limits
+        )
+        assert json.loads(settings.read_text())["statusLine"]["command"] == str(wrapper)
+        assert f"# Original command: {orig}" in wrapper.read_text()
+
+        # Second augment: settings already points at wrapper → unwrap and keep real original.
+        augment_statusline(
+            settings_path=settings, wrapper_path=wrapper, rate_limits_path=rate_limits
+        )
+        content = wrapper.read_text()
+        orig_header = content.split("# Original command: ")[1].split("\n")[0]
+        assert orig_header == str(orig), (
+            f"re-augment overwrote real original with: {orig_header!r}"
+        )
+
+        # Execute wrapper under sh — real original must still be invoked.
+        result = subprocess.run(
+            ["sh", str(wrapper)], input=b'{"x":1}', capture_output=True
+        )
+        assert result.returncode == 0 and b"RENDER_OK" in result.stdout, (
+            f"round-trip exec failed: rc={result.returncode} stdout={result.stdout!r}"
+        )
+
+    print("PASS: cell 8 — round-trip: original preserved through re-augment; RENDER_OK on sh")
+
+
+# ---------------------------------------------------------------------------
+# Cell 9: self-reference guard — no # Original command: header → default fallback
+# ---------------------------------------------------------------------------
+
+
+def test_self_reference_guard_falls_back_to_default() -> None:
+    """Self-reference guard: wrapper missing # Original command: header → falls back to default.
+
+    Without the guard, original_cmd stays as str(wrapper_path) after the unwrap
+    loop finds nothing → generated wrapper exec-delegates to itself → infinite recursion.
+    """
+    from artemis.budget.statusline import (
+        _ARTEMIS_WRAPPER_MARKER,
+        _DEFAULT_ORIGINAL_CMD,
+        augment_statusline,
+    )
+
+    with tempfile.TemporaryDirectory() as tmp:
+        tmpdir = Path(tmp)
+
+        # "Bad" existing wrapper: has our marker but NO # Original command: line.
+        wrapper = tmpdir / "wrapper.sh"
+        wrapper.write_text(
+            f"{_ARTEMIS_WRAPPER_MARKER} — auto-generated\n"
+            "# DO NOT EDIT\n"
+            "set -eu\n"
+            "exec /some/script\n"
+        )
+        wrapper.chmod(0o755)
+
+        # settings.json points at the wrapper itself (self-reference scenario).
+        settings = tmpdir / "settings.json"
+        settings.write_text(json.dumps({"statusLine": {"command": str(wrapper)}}))
+        rate_limits = tmpdir / "rate-limits.json"
+
+        augment_statusline(
+            settings_path=settings, wrapper_path=wrapper, rate_limits_path=rate_limits
+        )
+
+        content = wrapper.read_text()
+        # Guard must have kicked in: exec line must NOT delegate to the wrapper itself.
+        exec_lines = [ln for ln in content.splitlines() if "exec" in ln and not ln.startswith("#")]
+        assert all(str(wrapper) not in ln for ln in exec_lines), (
+            f"self-reference guard did not fire: wrapper self-delegates in: {exec_lines}"
+        )
+        assert _DEFAULT_ORIGINAL_CMD in content, (
+            "guard fired but _DEFAULT_ORIGINAL_CMD not found in generated wrapper"
+        )
+
+    print("PASS: cell 9 — self-reference guard: falls back to default original cmd")
+
+
+# ---------------------------------------------------------------------------
+# Cell 10: 5h thresholds 70/80/87/90 fire alert_primary
 # ---------------------------------------------------------------------------
 
 
@@ -580,6 +734,9 @@ def main() -> int:
     test_wrapper_safe_fallback()
     test_augment_unwraps_existing_wrapper()
     test_restore_statusline()
+    test_wrapper_executes_under_sh_and_bash()
+    test_wrapper_round_trip_preserves_original()
+    test_self_reference_guard_falls_back_to_default()
     test_5h_lower_thresholds_alert_primary()
     test_5h_95pct_save_halt_and_grace()
     test_5h_98pct_force_exit_active_first()
@@ -589,7 +746,7 @@ def main() -> int:
     test_override_r_t_only_and_cap()
     test_midnight_roll_clears_override()
     test_plateau_alerts_on_flat_readings()
-    print("\nPASS: all 15 budget cells GREEN")
+    print("\nPASS: all 18 budget cells GREEN")
     return 0
 
 
