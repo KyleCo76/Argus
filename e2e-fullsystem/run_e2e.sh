@@ -37,6 +37,16 @@ trap_teardown() {
     local exit_code=$?
     if [[ "${exit_code}" -ne 0 ]]; then
         _fail "E2E failed with exit code ${exit_code} — running teardown"
+        # LOG-PRESERVE (run#3 bug): teardown's rm -rf $E2E destroys $E2E/logs — copy them OUT
+        # FIRST so a FAILING run is diagnosable (run#3's spawn failure was un-recoverable post-hoc).
+        if [[ -n "${E2E:-}" ]] && [[ -d "${E2E}/logs" ]]; then
+            _preserved="/tmp/e2e-run-logs-$(date +%Y%m%d-%H%M%S)-$$"
+            if cp -r "${E2E}/logs" "${_preserved}" 2>/dev/null; then
+                _info "Preserved run logs (pre-teardown) -> ${_preserved}"
+            else
+                _info "Log-preserve attempt failed (non-fatal)"
+            fi
+        fi
     fi
     # Always run teardown to avoid leftover state
     if [[ -f "${E2E_DIR}/teardown.sh" ]]; then
@@ -122,6 +132,13 @@ if ! HOME="${E2E_HOME}" "${VENV_PYTHON}" "${E2E_DIR}/spawn_taxonomy.py"; then
     _fail "spawn_taxonomy FAIL"
     E2E_FAIL=1
 fi
+# FAIL-FAST (run#3 bug): the stressors + clean-gate REQUIRE the spawned hierarchy; running them
+# after a spawn FAIL is vacuous (run#3 ran Phase-5 on zero spawned sessions). Abort now — the EXIT
+# trap preserves logs + tears down.
+if [[ "${E2E_FAIL}" -ne 0 ]]; then
+    _fail "Phase-4 spawn FAILED — aborting before stressors/gate (FAIL-FAST)."
+    exit 1
+fi
 
 # ---------------------------------------------------------------------------
 # Phase 5: stressors
@@ -150,6 +167,12 @@ run_stressor "A-S12 mcp-resources"    "${E2E_DIR}/stressors/a_s12_mcp_resources.
 if [[ "${STRESSOR_FAIL}" -ne 0 ]]; then
     _fail "One or more stressors FAILED"
     E2E_FAIL=1
+fi
+# FAIL-FAST: a non-clean run is not cutover-ready; abort before the clean-gate (the gate asserts a
+# CLEAN run). Preserved logs + stressor output carry the diagnostics.
+if [[ "${E2E_FAIL}" -ne 0 ]]; then
+    _fail "Phase-5 stressors FAILED — aborting before clean-gate (FAIL-FAST)."
+    exit 1
 fi
 
 # ---------------------------------------------------------------------------
