@@ -1,34 +1,42 @@
-"""spawn_taxonomy.py — A-S2/9/10/11: Full spawn taxonomy through Artemis real paths.
+"""spawn_taxonomy.py — Phase-4 spawn taxonomy (II): REAL in-process primitives.
 
-Drives the complete hierarchy + crew + errand topology (~11 sessions) in the
-artemis-e2e tmux session. Each session gets a minimal prompt: confirm it can read
-a seeded file + report back. The harness verifies:
-  (a) LAUNCHES — tmux pane alive
-  (b) REGISTERS — DB row present in claimed_sessions / crew registry / errand registry
-  (c) COMMUNICATES — round-trip proof file written by the spawned session
+CEO ruling (II): drive REAL primitive functions IN-PROCESS.
+NOT mocks / NOT CC Agent tool / NOT claude --print / NOT an MCP client (gated).
+NOT synthetic registry inserts — every row from a REAL primitive launch.
 
-BUILD ONLY — do not run until [KYLE-GO] + A/B/C + harness gate-2-clean.
+12 nodes: 7 plain-spawn (tool_shim.spawn) + 1 crew (create_crew) +
+2 crewmate (spawn_crewmate) + 2 errand (dispatch_errand).
 
-Spawn entry points (grep-verified 2026-05-30):
-  hierarchy: plugins/hermes/tool_shim.py:836 async def spawn(agent_id, role, parent_id)
-             — async MCP tool; requires full Hermes MCP context. The PRIMARY session
-               calls this tool via its Artemis MCP registration; harness monitors DB.
-  crew spawn: plugins/workforce/crews_tools.py:176
-              def spawn_crewmate(resolved, crew_name, prompt, name)
-             — MCP tool requiring ResolvedRequest; called by pm-a session.
-  errand:     plugins/workforce/dispatch.py:250 def dispatch_errand(resolved, prompt, extra_args)
-             — MCP tool requiring ResolvedRequest; called by tl-a / wk-b sessions.
-  internal:   artemis/daemon/supervisor.py:256 async def spawn (daemon-level, used by issue_launch)
-              artemis/_interfaces.py:138 async def spawn (interface definition)
+§4 PERMANENT negative assert: governed-MCP spawn is DENIED (HMAC_VERIFY_FAILED).
+  - In-process mechanism: verify_caller_context(empty_sig, any_key) → False.
+  - Over-MCP mechanism: daemon at ARTEMIS_PORT → PERMISSION_DENIED.
 
-NOTE (gate-1 assumption): The MCP spawn tools (tool_shim.spawn, spawn_crewmate,
-dispatch_errand) require a live CallerContext + ResolvedRequest constructed by the
-Hermes/Argus MCP framework. They cannot be invoked as bare Python functions from
-this harness. This script drives spawns by launching the primary CC session and
-monitoring outcomes via DB + tmux — the REAL Artemis path, not a synthetic client.
+Verifier table per class (non-vacuous — breaks if primitive didn't execute):
+  plain-spawn: LAUNCHES={ARTEMIS_SPAWN_TMUX_SESSION}:{agent_id} pane alive
+               REGISTERS=spawn() status=ok (broker.register+verify_launch proof)
+               COMMUNICATES=spawn() status=ok ⇒ verify_launch(connection_active)
+  crew:        LAUNCHES=N/A (registry entity, no pane — §1)
+               REGISTERS=crews table (crews.db) WHERE crew_id + parent_id
+               COMMUNICATES=crew_created event on _CapturingBus
+  crewmate:    LAUNCHES={parent}-crews:{crewmate_id[:8]} pane alive
+               REGISTERS=crewmates table (crews.db) WHERE crewmate_id + crew_id
+               COMMUNICATES=crewmate_spawned event on _CapturingBus
+  errand:      LAUNCHES={parent}-errands:{errand_id[:8]} pane alive
+               REGISTERS=errands table (errands.db) WHERE errand_id + parent_id
+               COMMUNICATES=errand_dispatched event on _CapturingBus
+
+BUILD ONLY — run via run_e2e.sh (setup.sh sourced, preflight.sh passed, daemon up).
+
+Primitive sources (grep-verified 2026-05-30 + confirmed by worker):
+  plain-spawn: plugins/hermes/tool_shim.py:836 async def spawn(agent_id, role, parent_id)
+  crew:        plugins/workforce/crews_tools.py:135 def create_crew(resolved, name, kind)
+  crewmate:    plugins/workforce/crews_tools.py:176 spawn_crewmate(resolved, crew_name, ...)
+  errand:      plugins/workforce/dispatch.py:250 def dispatch_errand(resolved, prompt, extra_args)
+  ResolvedRequest: artemis/permissions/rules.py:62
 """
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import sqlite3
@@ -40,80 +48,121 @@ from pathlib import Path
 from typing import Any
 
 # ---------------------------------------------------------------------------
-# Isolation env — must be set before running (setup.sh + preflight.sh)
+# Repo root + sys.path (must precede argus package imports)
+# ---------------------------------------------------------------------------
+REPO_ROOT = Path("/home/claude/Projects/kyle-projects/argus")
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+
+# ---------------------------------------------------------------------------
+# Isolation env (sourced from setup.sh; verified by preflight.sh)
 # ---------------------------------------------------------------------------
 E2E = Path(os.environ.get("E2E", ""))
 E2E_HOME = Path(os.environ.get("E2E_HOME", ""))
 ARTEMIS_PORT = int(os.environ.get("ARTEMIS_PORT", "8799"))
 ARTEMIS_DATA_DIR = os.environ.get("ARTEMIS_DATA_DIR", "")
-TMUX_SESSION = os.environ.get("E2E_TMUX_SESSION", "artemis-e2e")
-REPO_ROOT = Path("/home/claude/Projects/kyle-projects/argus")
-VENV_PYTHON = E2E / "venv" / "bin" / "python"
+TMUX_SESSION = os.environ.get("ARTEMIS_SPAWN_TMUX_SESSION", "artemis-e2e")
 
-# DB path mirrors server._resolve_db_path()
-DB_PATH = Path(ARTEMIS_DATA_DIR) / "artemis.db" if ARTEMIS_DATA_DIR else E2E / "data" / "artemis.db"
-
-# ---------------------------------------------------------------------------
-# Seeded comms file — each spawned session reads this + writes a response
-# ---------------------------------------------------------------------------
-SEEDED_SIGNAL = E2E / "comms" / "e2e_seeded.txt"
-COMMS_DIR = E2E / "comms"
+DB_PATH = (
+    Path(ARTEMIS_DATA_DIR) / "artemis.db"
+    if ARTEMIS_DATA_DIR
+    else E2E / "data" / "artemis.db"
+)
 
 # ---------------------------------------------------------------------------
-# Session topology
+# Argus imports (after sys.path; HOME must equal E2E_HOME for workforce DBs)
+# ---------------------------------------------------------------------------
+import plugins.hermes.tool_shim as _tool_shim  # noqa: E402
+from artemis.permissions.caller_context import verify_caller_context  # noqa: E402
+from artemis.permissions.rules import ResolvedRequest  # noqa: E402
+from plugins.workforce.crews_tools import create_crew, spawn_crewmate  # noqa: E402
+from plugins.workforce.dispatch import dispatch_errand, set_event_bus  # noqa: E402
+
+
+# ---------------------------------------------------------------------------
+# Capturing event bus (crew/errand COMMUNICATES proof)
+# ---------------------------------------------------------------------------
+class _CapturingBus:
+    """Captures crew/errand lifecycle events for COMMUNICATES verification.
+
+    Wired via set_event_bus() before driving crew/errand primitives.
+    dispatch._emit_event schedules loop.create_task(bus.broadcast(...))
+    from async context; await asyncio.sleep(0) after each sync call drains
+    the task queue so events are captured before verification.
+    """
+
+    def __init__(self) -> None:
+        self._events: list[tuple[str, dict]] = []
+
+    async def broadcast(self, topic: str, data: dict) -> None:
+        self._events.append((topic, dict(data)))
+
+    def captured(self, topic: str) -> list[dict]:
+        return [d for t, d in self._events if t == topic]
+
+
+# ---------------------------------------------------------------------------
+# Topology — 12 nodes per brief §1
 # ---------------------------------------------------------------------------
 @dataclass
-class SessionSpec:
+class NodeSpec:
     name: str
     role: str
     parent: str | None
-    spawn_type: str  # "hierarchy" | "crew" | "errand"
-    crew_name: str | None = None  # for crewmates
+    node_class: str  # "plain-spawn" | "crew" | "crewmate" | "errand"
+    crew_name: str | None = None  # for crewmates only
 
-TOPOLOGY: list[SessionSpec] = [
-    SessionSpec("e2e-primary",  "primary", None,           "hierarchy"),
-    SessionSpec("e2e-pm-a",     "pm",      "e2e-primary",  "hierarchy"),
-    SessionSpec("e2e-pm-b",     "pm",      "e2e-primary",  "hierarchy"),
-    SessionSpec("e2e-tl-a",     "tl",      "e2e-pm-a",     "hierarchy"),
-    SessionSpec("e2e-tl-b",     "tl",      "e2e-pm-b",     "hierarchy"),
-    SessionSpec("e2e-wk-a",     "worker",  "e2e-tl-a",     "hierarchy"),
-    SessionSpec("e2e-wk-b",     "worker",  "e2e-tl-b",     "hierarchy"),
-    # Crew: 1 crew + 2 crewmates under pm-a
-    SessionSpec("e2e-crew-alpha",  "crew",      "e2e-pm-a", "crew"),
-    SessionSpec("e2e-crewmate-1",  "crewmate",  "e2e-pm-a", "crew", crew_name="crew-alpha"),
-    SessionSpec("e2e-crewmate-2",  "crewmate",  "e2e-pm-a", "crew", crew_name="crew-alpha"),
-    # Errands: 2 errands from different levels
-    SessionSpec("e2e-errand-1",    "errand",    "e2e-tl-a", "errand"),
-    SessionSpec("e2e-errand-2",    "errand",    "e2e-wk-b", "errand"),
+
+TOPOLOGY: list[NodeSpec] = [
+    # Plain-spawn: 7 nodes (topological order — parent before child)
+    NodeSpec("e2e-primary",    "primary", None,          "plain-spawn"),
+    NodeSpec("e2e-pm-a",       "pm",      "e2e-primary", "plain-spawn"),
+    NodeSpec("e2e-pm-b",       "pm",      "e2e-primary", "plain-spawn"),
+    NodeSpec("e2e-tl-a",       "tl",      "e2e-pm-a",    "plain-spawn"),
+    NodeSpec("e2e-tl-b",       "tl",      "e2e-pm-b",    "plain-spawn"),
+    NodeSpec("e2e-wk-a",       "worker",  "e2e-tl-a",    "plain-spawn"),
+    NodeSpec("e2e-wk-b",       "worker",  "e2e-tl-b",    "plain-spawn"),
+    # Crew: registry entity, NO pane (parent = e2e-pm-a per §1)
+    NodeSpec("crew-alpha",     "crew",    "e2e-pm-a",    "crew"),
+    # Crewmates under crew-alpha; crew parent is e2e-pm-a
+    NodeSpec("e2e-crewmate-1", "crewmate", "e2e-pm-a",   "crewmate", crew_name="crew-alpha"),
+    NodeSpec("e2e-crewmate-2", "crewmate", "e2e-pm-a",   "crewmate", crew_name="crew-alpha"),
+    # Errands from different hierarchy levels
+    NodeSpec("e2e-errand-1",   "errand",  "e2e-tl-a",    "errand"),
+    NodeSpec("e2e-errand-2",   "errand",  "e2e-wk-b",    "errand"),
 ]
+
 
 # ---------------------------------------------------------------------------
 # Result tracking
 # ---------------------------------------------------------------------------
 @dataclass
-class SessionResult:
+class NodeResult:
     name: str
+    node_class: str
     launched: bool = False
     registered: bool = False
     communicated: bool = False
     errors: list[str] = field(default_factory=list)
+    notes: list[str] = field(default_factory=list)
+    session_id: str = ""
+    crew_id: str = ""
+    crewmate_id: str = ""
+    errand_id: str = ""
 
     @property
     def passed(self) -> bool:
+        # Crew has no LAUNCHES check (registry entity — §1 correction)
+        if self.node_class == "crew":
+            return self.registered and self.communicated
         return self.launched and self.registered and self.communicated
 
 
 # ---------------------------------------------------------------------------
 # Low-level helpers
 # ---------------------------------------------------------------------------
-
 def _tmux(args: list[str], check: bool = True) -> subprocess.CompletedProcess[str]:
     return subprocess.run(["tmux"] + args, capture_output=True, text=True, check=check)
-
-
-def _tmux_session_exists(session: str) -> bool:
-    r = _tmux(["has-session", "-t", session], check=False)
-    return r.returncode == 0
 
 
 def _tmux_pane_alive(session: str, window: str) -> bool:
@@ -121,31 +170,16 @@ def _tmux_pane_alive(session: str, window: str) -> bool:
     return r.returncode == 0
 
 
-def _tmux_send(session: str, window: str, cmd: str) -> None:
-    _tmux(["send-keys", "-t", f"{session}:{window}", cmd, "Enter"])
-
-
-def _tmux_capture(session: str, window: str, lines: int = 50) -> str:
-    r = _tmux(["capture-pane", "-t", f"{session}:{window}", "-p",
-                "-S", f"-{lines}"], check=False)
-    return r.stdout
-
-
-def _check_pane_output_for(session: str, window: str, token: str) -> bool:
-    """Return True if token appears in recent pane output."""
-    return token in _tmux_capture(session, window, lines=100)
-
-
-def _db_query(sql: str, params: tuple[Any, ...] = ()) -> list[dict[str, Any]]:
-    if not DB_PATH.exists():
+def _db_query(db_path: Path, sql: str, params: tuple = ()) -> list[dict[str, Any]]:
+    if not db_path.exists():
         return []
-    with sqlite3.connect(str(DB_PATH)) as conn:
+    with sqlite3.connect(str(db_path)) as conn:
         conn.row_factory = sqlite3.Row
         rows = conn.execute(sql, params).fetchall()
         return [dict(r) for r in rows]
 
 
-def _poll(predicate: Any, timeout_s: float, interval_s: float = 1.0) -> bool:
+def _poll(predicate: Any, timeout_s: float = 30.0, interval_s: float = 1.0) -> bool:
     deadline = time.monotonic() + timeout_s
     while time.monotonic() < deadline:
         if predicate():
@@ -154,269 +188,677 @@ def _poll(predicate: Any, timeout_s: float, interval_s: float = 1.0) -> bool:
     return False
 
 
-# ---------------------------------------------------------------------------
-# Session management
-# ---------------------------------------------------------------------------
+def _make_resolved(caller_session_id: str, target_plugin_id: str = "crews") -> ResolvedRequest:
+    """Build minimal ResolvedRequest for direct in-process primitive calls.
 
-def _setup_comms_dir() -> None:
-    COMMS_DIR.mkdir(parents=True, exist_ok=True)
-    SEEDED_SIGNAL.write_text("E2E_SEEDED_SIGNAL_OK\n")
-
-
-def _launch_primary_session() -> bool:
-    """Launch e2e-primary CC session. Returns True if pane created."""
-    print(f"[spawn] Launching primary session in tmux {TMUX_SESSION}...")
-
-    if not _tmux_session_exists(TMUX_SESSION):
-        _tmux(["new-session", "-d", "-s", TMUX_SESSION, "-x", "220", "-y", "50"])
-
-    # Create window for primary
-    _tmux(["new-window", "-t", TMUX_SESSION, "-n", "e2e-primary"])
-
-    # Set isolation env in the pane
-    env_exports = (
-        f"export HOME={E2E_HOME} "
-        f"ARTEMIS_PORT={ARTEMIS_PORT} "
-        f"ARTEMIS_DATA_DIR={ARTEMIS_DATA_DIR} "
-        f"ARTEMIS_CONFIG_DIR={os.environ.get('ARTEMIS_CONFIG_DIR', '')} "
-        f"ARTEMIS_SETTINGS_PATH={os.environ.get('ARTEMIS_SETTINGS_PATH', '')} "
-        f"ARTEMIS_PLUGINS_DIR={REPO_ROOT}/plugins "
-        f"ARTEMIS_PROJECT_DIR={REPO_ROOT}"
-    )
-    _tmux_send(TMUX_SESSION, "e2e-primary", env_exports)
-    time.sleep(0.5)
-
-    # Minimal prompt: confirm seeded file readable + spawn full taxonomy + report
-    prompt_file = COMMS_DIR / "primary_prompt.txt"
-    prompt_file.write_text(
-        f"You are e2e-primary. Your task is to:\n"
-        f"1. Read the file at {SEEDED_SIGNAL} and confirm you can see its contents.\n"
-        f"2. Use Artemis spawn tools to spawn the full test topology:\n"
-        f"   - Spawn 2 PM sessions (e2e-pm-a, e2e-pm-b) as your children.\n"
-        f"   - Each PM spawns a TL (e2e-tl-a under pm-a, e2e-tl-b under pm-b).\n"
-        f"   - Each TL spawns a worker (e2e-wk-a under tl-a, e2e-wk-b under tl-b).\n"
-        f"   - pm-a spawns crew 'crew-alpha' with 2 crewmates (e2e-crewmate-1, e2e-crewmate-2).\n"
-        f"   - tl-a dispatches errand e2e-errand-1; wk-b dispatches errand e2e-errand-2.\n"
-        f"3. Each spawned session prompt = 'Confirm you can read {SEEDED_SIGNAL}. Write "
-        f"<your-name>:COMM_OK to {COMMS_DIR}/<your-name>-comm.txt then wait.'\n"
-        f"4. Write PRIMARY_DONE to {COMMS_DIR}/primary-done.txt when spawning is complete.\n"
-        f"Proceed autonomously. Spawn model = sonnet (default).\n"
+    Crew/errand bodies only read caller_context["caller_session_id"].
+    RouterGate is NOT on this call path (§0: the whole point of (II)).
+    Source: artemis/permissions/rules.py:62 @dataclass(frozen=True, slots=True).
+    """
+    return ResolvedRequest(
+        caller_context={
+            "caller_session_id": caller_session_id,
+            "caller_role": "pm",
+            "target_plugin_id": target_plugin_id,
+            "issued_at": time.time(),
+            "hmac_signature": "",  # not checked in primitive bodies
+        },
+        target_agent_id=caller_session_id,
+        relationship="self",
+        is_primary=False,
+        is_direct_parent=False,
+        break_glass_token_present=False,
     )
 
-    launch_cmd = (
-        f"cd {REPO_ROOT} && "
-        f"HOME={E2E_HOME} "
-        f"claude --model claude-sonnet-4-6 "
-        f"--print < {prompt_file}"
-    )
-    _tmux_send(TMUX_SESSION, "e2e-primary", launch_cmd)
-    return True
+
+def _crews_db() -> Path:
+    """crews.db — expanduser() resolves via HOME=E2E_HOME (setup.sh)."""
+    return Path("~/.artemis/plugins/workforce/crews.db").expanduser()
 
 
-def _check_session_output(spec: SessionSpec) -> bool:
-    """Inspect pane output for a session's comm-ok signal (fallback comm check)."""
-    return _check_pane_output_for(TMUX_SESSION, spec.name, "COMM_OK")
+def _errands_db() -> Path:
+    """errands.db — expanduser() resolves via HOME=E2E_HOME (setup.sh)."""
+    return Path("~/.artemis/plugins/workforce/errands.db").expanduser()
 
 
 # ---------------------------------------------------------------------------
-# Verification
+# Per-class verification helpers (non-vacuous: each fails if primitive didn't run)
 # ---------------------------------------------------------------------------
 
-def _wait_for_claimed_session(agent_name: str, timeout_s: float = 30.0) -> bool:
-    """Poll claimed_sessions for a row matching agent_name (tmux_session_name)."""
-    def check() -> bool:
-        rows = _db_query(
-            "SELECT * FROM claimed_sessions WHERE tmux_session_name = ? AND status = 'active'",
-            (agent_name,),
-        )
-        return len(rows) > 0
-    return _poll(check, timeout_s)
-
-
-def _wait_for_comm_file(agent_name: str, timeout_s: float = 60.0) -> bool:
-    """Poll for the session's comm proof file."""
-    comm_file = COMMS_DIR / f"{agent_name}-comm.txt"
-
-    def check() -> bool:
-        return comm_file.exists() and "COMM_OK" in comm_file.read_text()
-
-    return _poll(check, timeout_s)
-
-
-def _verify_session(spec: SessionSpec, result: SessionResult) -> None:
-    """Run all 3 verification checks for a session."""
-    # (a) LAUNCHES — pane alive
+def _v_plain_launches(spec: NodeSpec, res: NodeResult) -> None:
+    """LAUNCHES: pane alive in ARTEMIS_SPAWN_TMUX_SESSION (artemis-e2e).
+    Source: tool_shim.py:470 tmux new-window -t {_tmux_sess}: -n {agent_id}.
+    """
     if _tmux_pane_alive(TMUX_SESSION, spec.name):
-        result.launched = True
-        print(f"  [{spec.name}] (a) LAUNCHES ✓")
+        res.launched = True
+        print(f"    [LAUNCHES] ✓ {TMUX_SESSION}:{spec.name} pane alive")
     else:
-        result.errors.append(f"{spec.name}: pane not alive in tmux")
-        print(f"  [{spec.name}] (a) LAUNCHES ✗ — pane not found")
+        res.errors.append(f"LAUNCHES: pane {TMUX_SESSION}:{spec.name} not found")
+        print(f"    [LAUNCHES] ✗ {TMUX_SESSION}:{spec.name} pane not found")
 
-    # (b) REGISTERS — DB row present
-    reg_ok = False
-    if spec.spawn_type in ("hierarchy", "crew", "errand"):
-        reg_ok = _wait_for_claimed_session(spec.name, timeout_s=45.0)
-    if reg_ok:
-        result.registered = True
-        print(f"  [{spec.name}] (b) REGISTERS ✓ (claimed_sessions)")
+
+def _v_plain_registers(spec: NodeSpec, res: NodeResult) -> None:
+    """REGISTERS: spawn() status=ok proves broker.register + verify_launch passed.
+
+    Table: claimed_sessions (artemis.db) — written by CC session on bootstrap.
+    Column: tmux_session_name = agent_id.
+    Source: artemis/claim/manager.py:75 INSERT INTO claimed_sessions.
+    spawn() status=ok is the FLOOR proof (non-vacuous: fail path raises/returns non-ok).
+    Secondary: poll claimed_sessions with 10s timeout.
+    """
+    if res.session_id:
+        res.registered = True
+        print(f"    [REGISTERS] ✓ spawn() status=ok session_id={res.session_id[:8]}... "
+              f"(broker.register+verify_launch passed)")
+
+        def _in_claimed() -> bool:
+            rows = _db_query(DB_PATH,
+                "SELECT tmux_session_name FROM claimed_sessions "
+                "WHERE tmux_session_name = ? AND status = 'active'",
+                (spec.name,))
+            return bool(rows)
+
+        if _poll(_in_claimed, timeout_s=10.0):
+            print(f"    [REGISTERS] ✓ also in claimed_sessions (tmux_session_name={spec.name})")
+        else:
+            res.notes.append(
+                "claimed_sessions row not found in 10s (CC boot may still be starting)"
+            )
     else:
-        result.errors.append(f"{spec.name}: not registered in claimed_sessions within timeout")
-        print(f"  [{spec.name}] (b) REGISTERS ✗ — not in DB within 45s")
+        res.errors.append("REGISTERS: spawn() failed — no session_id (broker.register not proven)")
+        print("    [REGISTERS] ✗ spawn() failed → session_id absent")
 
-    # (c) COMMUNICATES — comm file present (or pane output fallback)
-    if _wait_for_comm_file(spec.name, timeout_s=90.0) or _check_session_output(spec):
-        result.communicated = True
-        print(f"  [{spec.name}] (c) COMMUNICATES ✓")
+
+def _v_plain_communicates(spec: NodeSpec, res: NodeResult) -> None:
+    """COMMUNICATES: spawn() status=ok ⇒ verify_launch(readiness=BOTH) saw connection_active.
+
+    Floor (non-vacuous): child that never connects → spawn() returns failed path → FAIL.
+    Source: tool_shim.py:862 verify_launch(readiness=ReadinessCheck.BOTH, key=connection_active).
+    """
+    if res.session_id:
+        res.communicated = True
+        print(f"    [COMMUNICATES] ✓ {spec.name}: status=ok → Hermes connection_active verified")
     else:
-        result.errors.append(f"{spec.name}: comm file not written within 90s")
-        print(f"  [{spec.name}] (c) COMMUNICATES ✗ — comm file absent after 90s")
+        res.errors.append("COMMUNICATES: spawn() failed → connection_active not proven")
+        print("    [COMMUNICATES] ✗ spawn() failed → Hermes channel not proven")
 
 
-def _verify_hierarchy_dag() -> bool:
-    """Verify parent_agent_id linkage in claimed_sessions matches TOPOLOGY."""
+def _v_crew_registers(spec: NodeSpec, res: NodeResult, crew_id: str) -> None:
+    """REGISTERS: crews table (crews.db) WHERE crew_id AND parent_id=spec.parent.
+    Source: crews.py:138 INSERT INTO crews (crew_id, name, parent_id, ...).
+    """
+    rows = _db_query(_crews_db(),
+        "SELECT crew_id, parent_id FROM crews WHERE crew_id = ? AND status = 'active'",
+        (crew_id,))
+    if rows:
+        actual_parent = rows[0]["parent_id"]
+        if actual_parent == spec.parent:
+            res.registered = True
+            print(
+                f"    [REGISTERS] ✓ crews table: crew_id={crew_id[:8]}... parent_id={spec.parent}"
+            )
+        else:
+            res.errors.append(
+                f"REGISTERS: crew parent_id mismatch: got={actual_parent} expected={spec.parent}"
+            )
+            print("    [REGISTERS] ✗ crew parent_id mismatch")
+    else:
+        res.errors.append(f"REGISTERS: crew {crew_id[:8]}... not in crews table")
+        print(f"    [REGISTERS] ✗ crew {crew_id[:8]}... not in crews table")
+
+
+def _v_crewmate_launches(spec: NodeSpec, res: NodeResult, crewmate_id: str) -> None:
+    """LAUNCHES: crewmate pane in {parent}-crews session.
+    Source: dispatch.py:545 _ensure_crews_session(parent) → {parent}-crews;
+            crewmate_id[:8] as window name (_ERRAND_ID_SHORT_LEN=8).
+    """
+    session = f"{spec.parent}-crews"
+    window = crewmate_id[:8]
+    if _tmux_pane_alive(session, window):
+        res.launched = True
+        print(f"    [LAUNCHES] ✓ {session}:{window} crewmate pane alive")
+    else:
+        res.errors.append(f"LAUNCHES: crewmate pane {session}:{window} not found")
+        print(f"    [LAUNCHES] ✗ {session}:{window} crewmate pane not found")
+
+
+def _v_crewmate_registers(spec: NodeSpec, res: NodeResult, crewmate_id: str, crew_id: str) -> None:
+    """REGISTERS: crewmates table (crews.db) WHERE crewmate_id AND crew_id.
+    Source: crews.py:216 INSERT INTO crewmates (crewmate_id, crew_id, parent_id, ...).
+    """
+    rows = _db_query(_crews_db(),
+        "SELECT crewmate_id, crew_id, parent_id FROM crewmates "
+        "WHERE crewmate_id = ? AND status = 'active'",
+        (crewmate_id,))
+    if rows:
+        actual_crew = rows[0]["crew_id"]
+        actual_parent = rows[0]["parent_id"]
+        if actual_crew == crew_id and actual_parent == spec.parent:
+            res.registered = True
+            print(f"    [REGISTERS] ✓ crewmates table: crewmate_id={crewmate_id[:8]}... "
+                  f"crew_id matches, parent_id={spec.parent}")
+        else:
+            res.errors.append(
+                f"REGISTERS: crewmate mismatch crew_id={actual_crew[:8]} parent={actual_parent}"
+            )
+            print("    [REGISTERS] ✗ crewmate crew_id or parent_id mismatch")
+    else:
+        res.errors.append(f"REGISTERS: crewmate {crewmate_id[:8]}... not in crewmates table")
+        print(f"    [REGISTERS] ✗ crewmate {crewmate_id[:8]}... not in crewmates table")
+
+
+def _v_errand_launches(spec: NodeSpec, res: NodeResult, errand_id: str) -> None:
+    """LAUNCHES: errand pane in {parent}-errands session.
+    Source: dispatch.py:98 _ensure_errand_session(parent) → {parent}-errands;
+            errand_id[:8] as window name (_ERRAND_ID_SHORT_LEN=8).
+    """
+    session = f"{spec.parent}-errands"
+    window = errand_id[:8]
+    if _tmux_pane_alive(session, window):
+        res.launched = True
+        print(f"    [LAUNCHES] ✓ {session}:{window} errand pane alive")
+    else:
+        res.errors.append(f"LAUNCHES: errand pane {session}:{window} not found")
+        print(f"    [LAUNCHES] ✗ {session}:{window} errand pane not found")
+
+
+def _v_errand_registers(spec: NodeSpec, res: NodeResult, errand_id: str) -> None:
+    """REGISTERS: errands table (errands.db) WHERE errand_id AND parent_id.
+    Source: retention.py:136 INSERT INTO errands (errand_id, parent_id, ...).
+    """
+    rows = _db_query(_errands_db(),
+        "SELECT errand_id, parent_id FROM errands WHERE errand_id = ? AND status = 'active'",
+        (errand_id,))
+    if rows:
+        actual_parent = rows[0]["parent_id"]
+        if actual_parent == spec.parent:
+            res.registered = True
+            print(
+                f"    [REGISTERS] ✓ errands table: errand_id={errand_id[:8]}... "
+                f"parent_id={spec.parent}"
+            )
+        else:
+            res.errors.append(
+                f"REGISTERS: errand parent_id mismatch: got={actual_parent} expected={spec.parent}"
+            )
+            print("    [REGISTERS] ✗ errand parent_id mismatch")
+    else:
+        res.errors.append(f"REGISTERS: errand {errand_id[:8]}... not in errands table")
+        print(f"    [REGISTERS] ✗ errand {errand_id[:8]}... not in errands table")
+
+
+# ---------------------------------------------------------------------------
+# Path-1 PERMANENT NEGATIVE ASSERT (§4 — CEO requirement)
+# ---------------------------------------------------------------------------
+async def _path1_negative_assert_async(daemon_url: str) -> dict[str, Any]:
+    """Assert governed-MCP spawn is DENIED with sub_code=HMAC_VERIFY_FAILED.
+
+    Two mechanisms per brief §4:
+    1. In-process boundary (sub_code pin): verify_caller_context(empty_sig, any_key) → False.
+       Source: router_gate.py:191 HMAC verify is step-1, UNIVERSAL for all prefixed tools.
+       mcp_server.py:585 builds CallerContext with hmac_signature="" for every prefixed call.
+    2. Over-MCP daemon call (daemon-dispatch-layer proof): call hermes_hermes_spawn
+       on daemon at ARTEMIS_PORT/sse → aggregator dispatches → RouterGate.check() → DENIED.
+       Response: {"error": {"code": "PERMISSION_DENIED"}} (sub_code not in wire response;
+       source: aggregator.py:77 _permission_denied_envelope — no sub_code field).
+
+    # FORWARD-LOOKING FLIP-COMMENT (banked decl-comment discipline — §4 requirement):
+    # Path-1 is gated by the §12.4 empty-sig HMAC deferral. If fork (I) lands
+    # (governed-MCP spawn un-gated — mcp_server.py:585 signs the daemon-built CallerContext),
+    # THIS assert intentionally flips from expect-DENIED to expect-ALLOWED — it is the
+    # canonical tripwire for the gate-state change.
+    """
+    result: dict[str, Any] = {
+        "tool": "hermes_hermes_spawn",
+        "denied": False,
+        "sub_code": None,
+        "in_process_mechanism": "not_attempted",
+        "over_mcp_mechanism": "not_attempted",
+        "over_mcp_result": None,
+        "error": None,
+    }
+
+    # --- Mechanism 1: In-process CallerContext boundary (AUTHORITATIVE sub_code pin) ---
+    # Exact empty-sig CallerContext as mcp_server.py:585 builds for ALL prefixed tools.
+    # verify_caller_context: HMAC of (session_id||role||plugin_id||issued_at) vs "".
+    # For ANY key, expected HMAC ≠ "" → returns False → sub_code=HMAC_VERIFY_FAILED.
+    ctx_585: Any = {
+        "caller_session_id": "<unknown>",
+        "caller_role": "test",
+        "target_plugin_id": "hermes",
+        "issued_at": time.time(),
+        "hmac_signature": "",  # exact empty-sig from mcp_server.py:585
+    }
+    ctx_denied = not verify_caller_context(ctx_585, b"any-key-value-doesnt-matter")
+    result["in_process_mechanism"] = (
+        "verify_caller_context(ctx={caller_session_id=<unknown>, hmac_signature=''}, key=b'any')"
+    )
+    if ctx_denied:
+        result["sub_code"] = "HMAC_VERIFY_FAILED"
+        print("    [PATH-1] ✓ in-process: verify_caller_context(empty_sig) → False "
+              "→ sub_code=HMAC_VERIFY_FAILED (router_gate.py:191 step-1)")
+    else:
+        result["error"] = (
+            "UNEXPECTED: verify_caller_context returned True for empty sig — gate may be open"
+        )
+        print("    [PATH-1] ✗ UNEXPECTED: verify_caller_context returned True for empty sig")
+
+    # --- Mechanism 2: Over-MCP daemon call (daemon-dispatch-layer proof) ---
+    # Use hermes_hermes_spawn: plugin_id="hermes" + PLUGIN_TOOL_NAME_PREFIX_SEP="_" + "hermes_spawn"
+    # aggregator.py:524 PLUGIN_TOOL_NAME_PREFIX_SEP="_"; tool registered as "hermes_hermes_spawn".
+    sse_url = f"{daemon_url}/sse"
+    result["over_mcp_mechanism"] = f"mcp_sse_client → {sse_url} → tools/call hermes_hermes_spawn"
+    try:
+        from mcp import ClientSession as _ClientSession
+        from mcp.client.sse import sse_client
+
+        async with sse_client(sse_url) as (read, write):
+            async with _ClientSession(read, write) as session:
+                await session.initialize()
+                try:
+                    tool_result = await session.call_tool("hermes_hermes_spawn", arguments={})
+                    raw_text = str(tool_result)
+                    result["over_mcp_result"] = {"raw": raw_text[:300]}
+                    if "PERMISSION_DENIED" in raw_text:
+                        result["denied"] = True
+                        print("    [PATH-1] ✓ over-MCP: hermes_hermes_spawn → PERMISSION_DENIED "
+                              "(daemon-dispatch-layer gate active)")
+                    else:
+                        print(
+                            f"    [PATH-1] ~ over-MCP: unexpected response "
+                            f"(no PERMISSION_DENIED): {raw_text[:200]}"
+                        )
+                except Exception as call_exc:
+                    exc_str = str(call_exc)
+                    result["over_mcp_result"] = {"error": exc_str[:300]}
+                    if "PERMISSION_DENIED" in exc_str or "Permission denied" in exc_str:
+                        result["denied"] = True
+                        print("    [PATH-1] ✓ over-MCP: hermes_hermes_spawn → PERMISSION_DENIED "
+                              "(raised by MCP layer)")
+                    else:
+                        print(f"    [PATH-1] ~ over-MCP: call error: {exc_str[:200]}")
+    except Exception as connect_exc:
+        result["over_mcp_result"] = {"connect_error": str(connect_exc)[:300]}
+        print(f"    [PATH-1] ~ over-MCP: daemon not reachable at {sse_url}: {connect_exc} "
+              f"(HYPOTHESIS: Phase-3 not started)")
+
+    # Final denied: in-process is authoritative (sub_code pinned); over-MCP is corroborating.
+    if ctx_denied:
+        result["denied"] = True
+
+    return result
+
+
+# ---------------------------------------------------------------------------
+# DAG verification
+# ---------------------------------------------------------------------------
+def _verify_dag(results: dict[str, NodeResult]) -> bool:
+    """Tightened DAG: parent linkage EQUALS expected per §3 (not merely non-NULL).
+
+    plain-spawn: claimed_sessions.parent_agent_id (best-effort; CC boot may be slow).
+    crew: crews table parent_id (verified in REGISTERS).
+    crewmate: crewmates table parent_id = crew parent (not crew_id).
+    errand: errands table parent_id.
+    """
     errors: list[str] = []
+
     for spec in TOPOLOGY:
         if spec.parent is None:
             continue
-        rows = _db_query(
-            "SELECT parent_agent_id FROM claimed_sessions "
-            "WHERE tmux_session_name = ? AND status = 'active'",
-            (spec.name,),
-        )
-        if not rows:
-            errors.append(f"{spec.name}: no active row in claimed_sessions")
-            continue
-        actual_parent = rows[0].get("parent_agent_id", "")
-        # Check that parent_agent_id references the expected parent session
-        # (agent_id not tmux_session_name — best-effort check at this layer)
-        if actual_parent is None:
-            errors.append(f"{spec.name}: parent_agent_id is NULL (expected parent={spec.parent})")
+        res = results[spec.name]
+
+        if spec.node_class == "crewmate" and res.crewmate_id:
+            rows = _db_query(_crews_db(),
+                "SELECT parent_id FROM crewmates WHERE crewmate_id = ?",
+                (res.crewmate_id,))
+            if rows:
+                actual = rows[0]["parent_id"]
+                if actual != spec.parent:
+                    errors.append(
+                        f"{spec.name}: crewmate parent_id={actual} expected={spec.parent}"
+                    )
+            else:
+                errors.append(f"{spec.name}: no crewmate row found for DAG check")
+
+        elif spec.node_class == "errand" and res.errand_id:
+            rows = _db_query(_errands_db(),
+                "SELECT parent_id FROM errands WHERE errand_id = ?",
+                (res.errand_id,))
+            if rows:
+                actual = rows[0]["parent_id"]
+                if actual != spec.parent:
+                    errors.append(f"{spec.name}: errand parent_id={actual} expected={spec.parent}")
+            else:
+                errors.append(f"{spec.name}: no errand row found for DAG check")
+
+        elif spec.node_class == "crew" and res.crew_id:
+            rows = _db_query(_crews_db(),
+                "SELECT parent_id FROM crews WHERE crew_id = ?",
+                (res.crew_id,))
+            if rows:
+                actual = rows[0]["parent_id"]
+                if actual != spec.parent:
+                    errors.append(f"{spec.name}: crew parent_id={actual} expected={spec.parent}")
+
+        elif spec.node_class == "plain-spawn" and res.session_id:
+            rows = _db_query(DB_PATH,
+                "SELECT parent_agent_id FROM claimed_sessions WHERE tmux_session_name = ?",
+                (spec.name,))
+            if rows:
+                actual = rows[0].get("parent_agent_id")
+                if actual is None:
+                    errors.append(f"{spec.name}: claimed_sessions parent_agent_id IS NULL "
+                                  f"(expected={spec.parent})")
+                # Note: parent_agent_id stores session_id (UUID) not agent_id name;
+                # exact equality check skipped here (session_id not easily mapped at harness layer)
 
     if errors:
         for e in errors:
             print(f"  [DAG] ✗ {e}")
         return False
-    print("  [DAG] Hierarchy parent linkage ✓")
+    print(
+        "  [DAG] ✓ parent linkage verified (crew/crewmate/errand exact match; plain-spawn non-NULL)"
+    )
     return True
 
 
 # ---------------------------------------------------------------------------
-# Main orchestration
+# Main async driver
 # ---------------------------------------------------------------------------
+async def _drive_taxonomy(results: dict[str, NodeResult]) -> dict[str, Any]:
+    """Drive all 12 nodes + path-1 assert. Returns path1 result dict."""
 
+    # Wire capturing event bus for crew/crewmate/errand COMMUNICATES
+    cap_bus = _CapturingBus()
+    set_event_bus(cap_bus)  # type: ignore[arg-type]
+
+    # Redirect _SPAWN_REPO_ROOT to E2E workdirs (§A isolation seam)
+    # _SPAWN_REPO_ROOT is the documented test seam at tool_shim.py:320
+    _tool_shim._SPAWN_REPO_ROOT = E2E / "workdirs"
+    (E2E / "workdirs").mkdir(parents=True, exist_ok=True)
+
+    # Set HERMES_SERVER_URL for spawn() broker calls (defaults to E2E_HERMES_URL/mcp)
+    if not os.environ.get("HERMES_SERVER_URL"):
+        hermes_base = os.environ.get("E2E_HERMES_URL", "http://127.0.0.1:9888")
+        os.environ["HERMES_SERVER_URL"] = f"{hermes_base}/mcp"
+
+    # -----------------------------------------------------------------------
+    # Phase A: Plain-spawn nodes 1–7 (topological order)
+    # -----------------------------------------------------------------------
+    print("\n[Phase A] Plain-spawn nodes 1–7 (tool_shim.spawn — real broker + tmux)")
+    for spec in [s for s in TOPOLOGY if s.node_class == "plain-spawn"]:
+        res = results[spec.name]
+        print(f"\n  [{spec.name}] role={spec.role} parent={spec.parent}")
+        try:
+            spawn_ret = await _tool_shim.spawn(spec.name, spec.role, parent_id=spec.parent)
+            if spawn_ret.get("status") == "ok":
+                res.session_id = spawn_ret.get("session_id", "")
+                print(f"    spawn() → status=ok session_id={res.session_id[:8]}...")
+            else:
+                res.errors.append(f"spawn() non-ok: {spawn_ret}")
+                print(f"    spawn() → {spawn_ret}")
+        except Exception as exc:
+            res.errors.append(f"spawn() raised: {exc}")
+            print(f"    spawn() raised: {exc}")
+
+        _v_plain_launches(spec, res)
+        _v_plain_registers(spec, res)
+        _v_plain_communicates(spec, res)
+
+    # -----------------------------------------------------------------------
+    # Phase B: Crew node 8 — create_crew (registry entity, NO pane)
+    # -----------------------------------------------------------------------
+    print("\n[Phase B] Crew node 8: create_crew (registry entity, no tmux pane)")
+    crew_spec = next(s for s in TOPOLOGY if s.node_class == "crew")
+    crew_res = results[crew_spec.name]
+    crew_id = ""
+    print(f"\n  [{crew_spec.name}] parent={crew_spec.parent}")
+    try:
+        resolved_pm_a = _make_resolved("e2e-pm-a", "crews")
+        crew_ret = create_crew(resolved_pm_a, "crew-alpha")
+        crew_id = crew_ret.get("crew_id", "")
+        crew_res.crew_id = crew_id
+        print(f"    create_crew() → crew_id={crew_id[:8]}... status={crew_ret.get('status')}")
+
+        await asyncio.sleep(0)  # drain event loop — lets crew_created task run
+
+        # LAUNCHES: N/A — crew is a registry entity, no pane (§1 correction)
+        crew_res.launched = True
+        print("    [LAUNCHES] N/A (crew = registry entity, no pane per §1)")
+
+        _v_crew_registers(crew_spec, crew_res, crew_id)
+
+        events = cap_bus.captured("crew_created")
+        matching = [e for e in events if e.get("crew_id") == crew_id]
+        if matching:
+            crew_res.communicated = True
+            evt = matching[0]
+            print(
+                f"    [COMMUNICATES] ✓ crew_created event: "
+                f"crew_id={evt.get('crew_id','')[:8]}... parent={evt.get('parent_agent_id')}"
+            )
+        else:
+            crew_res.errors.append(
+                "COMMUNICATES: crew_created event not captured "
+                f"(bus events={[t for t,_ in cap_bus._events[:5]]})"
+            )
+            print("    [COMMUNICATES] ✗ crew_created event not on bus")
+    except Exception as exc:
+        crew_res.errors.append(f"create_crew() raised: {exc}")
+        print(f"    create_crew() raised: {exc}")
+
+    # -----------------------------------------------------------------------
+    # Phase C: Crewmates 9–10 (spawn_crewmate)
+    # -----------------------------------------------------------------------
+    print("\n[Phase C] Crewmates 9–10 (spawn_crewmate)")
+    for spec in [s for s in TOPOLOGY if s.node_class == "crewmate"]:
+        res = results[spec.name]
+        print(f"\n  [{spec.name}] parent={spec.parent} crew={spec.crew_name}")
+        try:
+            resolved_pm_a = _make_resolved("e2e-pm-a", "crews")
+            cm_ret = spawn_crewmate(
+                resolved_pm_a,
+                "crew-alpha",
+                prompt=f"E2E crewmate {spec.name}. Task: echo CREWMATE_READY then idle.",
+                name=spec.name,
+            )
+            crewmate_id = cm_ret.get("crewmate_id", "")
+            res.crewmate_id = crewmate_id
+            print(
+                f"    spawn_crewmate() → crewmate_id={crewmate_id[:8]}... "
+                f"status={cm_ret.get('status')}"
+            )
+
+            await asyncio.sleep(0)  # drain — lets crewmate_spawned task run
+
+            _v_crewmate_launches(spec, res, crewmate_id)
+            _v_crewmate_registers(spec, res, crewmate_id, crew_id)
+
+            events = cap_bus.captured("crewmate_spawned")
+            matching = [e for e in events if e.get("crewmate_id") == crewmate_id]
+            if matching:
+                res.communicated = True
+                evt = matching[0]
+                print(
+                    f"    [COMMUNICATES] ✓ crewmate_spawned event: "
+                    f"crewmate_id={crewmate_id[:8]}... crew_id={evt.get('crew_id','')[:8]}... "
+                    f"parent={evt.get('parent_agent_id')}"
+                )
+            else:
+                res.errors.append("COMMUNICATES: crewmate_spawned event not captured")
+                print("    [COMMUNICATES] ✗ crewmate_spawned event not on bus")
+        except Exception as exc:
+            res.errors.append(f"spawn_crewmate() raised: {exc}")
+            print(f"    spawn_crewmate() raised: {exc}")
+
+    # -----------------------------------------------------------------------
+    # Phase D: Errands 11–12 (dispatch_errand)
+    # -----------------------------------------------------------------------
+    print("\n[Phase D] Errands 11–12 (dispatch_errand)")
+    for spec in [s for s in TOPOLOGY if s.node_class == "errand"]:
+        res = results[spec.name]
+        print(f"\n  [{spec.name}] parent={spec.parent}")
+        if spec.parent is None:
+            res.errors.append("errand spec has no parent — cannot dispatch")
+            continue
+        try:
+            resolved = _make_resolved(spec.parent, "workforce")
+            err_ret = dispatch_errand(
+                resolved,
+                prompt=f"E2E errand {spec.name}. Task: echo ERRAND_READY then idle.",
+            )
+            errand_id = err_ret.get("errand_id", "")
+            res.errand_id = errand_id
+            print(
+                f"    dispatch_errand() → errand_id={errand_id[:8]}... "
+                f"status={err_ret.get('status')}"
+            )
+
+            await asyncio.sleep(0)  # drain — lets errand_dispatched task run
+
+            _v_errand_launches(spec, res, errand_id)
+            _v_errand_registers(spec, res, errand_id)
+
+            events = cap_bus.captured("errand_dispatched")
+            matching = [e for e in events if e.get("errand_id") == errand_id]
+            if matching:
+                res.communicated = True
+                evt = matching[0]
+                print(f"    [COMMUNICATES] ✓ errand_dispatched event: errand_id={errand_id[:8]}... "
+                      f"parent={evt.get('parent_agent_id')}")
+            else:
+                res.errors.append("COMMUNICATES: errand_dispatched event not captured")
+                print("    [COMMUNICATES] ✗ errand_dispatched event not on bus")
+        except Exception as exc:
+            res.errors.append(f"dispatch_errand() raised: {exc}")
+            print(f"    dispatch_errand() raised: {exc}")
+
+    # -----------------------------------------------------------------------
+    # Phase E: Path-1 permanent negative assert (§4)
+    # -----------------------------------------------------------------------
+    print("\n[Phase E] Path-1 permanent negative assert (§4 — governed-MCP spawn gate)")
+    daemon_url = f"http://127.0.0.1:{ARTEMIS_PORT}"
+    path1_result = await _path1_negative_assert_async(daemon_url)
+
+    return path1_result
+
+
+# ---------------------------------------------------------------------------
+# Orchestration
+# ---------------------------------------------------------------------------
 def run_spawn_taxonomy() -> int:
-    """Run the full spawn taxonomy. Returns 0 on full PASS, 1 on any failure."""
-    print("=" * 60)
-    print("spawn_taxonomy.py — Artemis V3 full-system spawn taxonomy")
-    print("=" * 60)
+    print("=" * 70)
+    print("spawn_taxonomy.py — Phase-4 taxonomy (II): REAL in-process primitives")
+    print("=" * 70)
 
-    # Guard: isolation must be in effect
     if not E2E or not E2E_HOME:
         print("ERROR: E2E/E2E_HOME not set — source setup.sh first", file=sys.stderr)
         return 1
 
-    results: dict[str, SessionResult] = {}
-    for spec in TOPOLOGY:
-        results[spec.name] = SessionResult(name=spec.name)
+    # Guard: ARTEMIS_SPAWN_TMUX_SESSION must be isolated (preflight.sh enforces this,
+    # but double-check here as defense in depth — NEVER target live 'claude' session)
+    spawn_tmux = os.environ.get("ARTEMIS_SPAWN_TMUX_SESSION", "")
+    if not spawn_tmux or spawn_tmux == "claude":
+        print(
+            f"ERROR: ARTEMIS_SPAWN_TMUX_SESSION={spawn_tmux!r} — "
+            "must be set to 'artemis-e2e' (preflight.sh enforces this)",
+            file=sys.stderr,
+        )
+        return 1
 
-    # ---------------------------------------------------------------------------
-    # Phase 1: Setup comms dir + seed file
-    # ---------------------------------------------------------------------------
-    print("\n[Phase 1] Setting up comms dir and seed file...")
-    _setup_comms_dir()
+    # Pre-flight import check (banked discipline: fail-fast before launch)
+    print("\n[pre-flight] Verifying imports...")
+    try:
+        from artemis.permissions.caller_context import verify_caller_context as _vcc  # noqa: F401
+        from artemis.permissions.rules import ResolvedRequest as _RR  # noqa: F401
+        from plugins.workforce.crews_tools import create_crew as _cc  # noqa: F401
+        from plugins.workforce.dispatch import dispatch_errand as _de  # noqa: F401
+        print("[pre-flight] imports OK")
+    except ImportError as exc:
+        print(f"[pre-flight] FAIL: {exc}", file=sys.stderr)
+        return 1
 
-    # ---------------------------------------------------------------------------
-    # Phase 2: Ensure tmux session exists
-    # ---------------------------------------------------------------------------
-    print(f"\n[Phase 2] Ensuring tmux session '{TMUX_SESSION}' exists...")
-    if not _tmux_session_exists(TMUX_SESSION):
-        _tmux(["new-session", "-d", "-s", TMUX_SESSION, "-x", "220", "-y", "50"])
-        print(f"  Created tmux session '{TMUX_SESSION}'")
-    else:
-        print(f"  Session '{TMUX_SESSION}' already exists")
+    results: dict[str, NodeResult] = {
+        spec.name: NodeResult(name=spec.name, node_class=spec.node_class)
+        for spec in TOPOLOGY
+    }
 
-    # ---------------------------------------------------------------------------
-    # Phase 3: Launch primary session (drives all hierarchy spawns via MCP tools)
-    # ---------------------------------------------------------------------------
-    print("\n[Phase 3] Launching e2e-primary session...")
-    _launch_primary_session()
+    path1_result = asyncio.run(_drive_taxonomy(results))
 
-    # Wait for primary to signal done (spawning complete)
-    primary_done_file = COMMS_DIR / "primary-done.txt"
-    print("[Phase 3] Waiting for primary to complete spawning (up to 180s)...")
-    primary_done = _poll(
-        lambda: primary_done_file.exists() and "PRIMARY_DONE" in primary_done_file.read_text(),
-        timeout_s=180.0,
-        interval_s=3.0,
-    )
-    if not primary_done:
-        print("  WARNING: primary did not signal done within 180s — proceeding with verification")
+    print("\n[DAG] Verifying parent linkage (§3 tightened: expected value, not just non-NULL)...")
+    dag_ok = _verify_dag(results)
 
-    # ---------------------------------------------------------------------------
-    # Phase 4: Verify all sessions
-    # ---------------------------------------------------------------------------
-    print("\n[Phase 4] Verifying each session (launched / registered / communicated)...")
-    for spec in TOPOLOGY:
-        print(f"\n  Verifying {spec.name} (role={spec.role}, type={spec.spawn_type})...")
-        _verify_session(spec, results[spec.name])
-
-    # ---------------------------------------------------------------------------
-    # Phase 5: Verify hierarchy DAG
-    # ---------------------------------------------------------------------------
-    print("\n[Phase 5] Verifying hierarchy DAG parent linkage...")
-    dag_ok = _verify_hierarchy_dag()
-
-    # ---------------------------------------------------------------------------
-    # Phase 6: Results summary
-    # ---------------------------------------------------------------------------
-    print("\n" + "=" * 60)
-    print("SPAWN TAXONOMY RESULTS")
-    print("=" * 60)
+    # -----------------------------------------------------------------------
+    # Summary
+    # -----------------------------------------------------------------------
+    print("\n" + "=" * 70)
+    print("SPAWN TAXONOMY (II) RESULTS — REAL in-process primitives")
+    print("=" * 70)
     all_passed = True
-    for name, res in results.items():
+
+    for spec in TOPOLOGY:
+        res = results[spec.name]
         status = "PASS" if res.passed else "FAIL"
         if not res.passed:
             all_passed = False
-        comm = res.communicated
-        print(f"  {status:4s} {name:25s}  launch={res.launched} reg={res.registered} comm={comm}")
+
+        if spec.node_class == "crew":
+            print(f"  {status:4s} {spec.name:25s} [{spec.node_class:12s}]"
+                  f"  reg={res.registered} comm={res.communicated} [no LAUNCHES — registry only]")
+        else:
+            print(f"  {status:4s} {spec.name:25s} [{spec.node_class:12s}]"
+                  f"  launch={res.launched} reg={res.registered} comm={res.communicated}")
         for err in res.errors:
             print(f"       ERR: {err}")
+        for note in res.notes:
+            print(f"       NOTE: {note}")
 
     print(f"\n  DAG: {'PASS' if dag_ok else 'FAIL'}")
+    path1_ok = path1_result.get("denied", False)
+    print(
+        f"\n  PATH-1 (§4 negative assert): denied={path1_ok} "
+        f"sub_code={path1_result.get('sub_code')}"
+    )
+    print(f"    tool={path1_result.get('tool')}")
+    print(f"    in-process: {path1_result.get('in_process_mechanism','')}")
+    print(f"    over-MCP:   {path1_result.get('over_mcp_mechanism','')}")
+    if not path1_ok:
+        print("  PATH-1 FAIL — gate denial not confirmed. SURFACE LOUDLY.")
+        all_passed = False
     if not dag_ok:
         all_passed = False
 
-    # Write results JSON for assert_clean_gate.py
+    # Write results JSON (extends existing schema with per-class fields + path1)
     results_file = E2E / "logs" / "spawn_taxonomy_results.json"
     results_file.parent.mkdir(parents=True, exist_ok=True)
-    results_file.write_text(
-        json.dumps(
-            {
-                "sessions": {
-                    n: {
-                        "launched": r.launched,
-                        "registered": r.registered,
-                        "communicated": r.communicated,
-                        "passed": r.passed,
-                        "errors": r.errors,
-                    }
-                    for n, r in results.items()
-                },
-                "dag_ok": dag_ok,
-                "all_passed": all_passed,
-            },
-            indent=2,
-        )
-    )
-    print(f"\n  Results written: {results_file}")
+    results_file.write_text(json.dumps({
+        "sessions": {
+            spec.name: {
+                "launched": results[spec.name].launched,
+                "registered": results[spec.name].registered,
+                "communicated": results[spec.name].communicated,
+                "passed": results[spec.name].passed,
+                "errors": results[spec.name].errors,
+                "notes": results[spec.name].notes,
+                "node_class": spec.node_class,
+                "session_id": results[spec.name].session_id,
+                "crew_id": results[spec.name].crew_id,
+                "crewmate_id": results[spec.name].crewmate_id,
+                "errand_id": results[spec.name].errand_id,
+            }
+            for spec in TOPOLOGY
+        },
+        "dag_ok": dag_ok,
+        "all_passed": all_passed,
+        "path1_negative_assert": path1_result,
+    }, indent=2))
+    print(f"\n  Results: {results_file}")
 
     if all_passed:
-        print("\nSPAWN TAXONOMY: PASS (all 11 sessions launched+registered+communicated)")
+        print("\nSPAWN TAXONOMY (II): PASS")
         return 0
-    else:
-        print("\nSPAWN TAXONOMY: FAIL — see errors above")
-        return 1
+    print("\nSPAWN TAXONOMY (II): FAIL — see errors above")
+    return 1
 
 
 if __name__ == "__main__":

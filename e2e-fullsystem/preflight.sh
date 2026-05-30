@@ -22,7 +22,7 @@ PROBE_FAIL=0   # probe-write failures (only run on safe paths)
 # ---------------------------------------------------------------------------
 # Required env vars — fail loudly if not set at all
 # ---------------------------------------------------------------------------
-for v in E2E E2E_HOME HOME ARTEMIS_PORT ARTEMIS_CONFIG_DIR ARTEMIS_DATA_DIR ARTEMIS_SETTINGS_PATH; do
+for v in E2E E2E_HOME HOME ARTEMIS_PORT ARTEMIS_CONFIG_DIR ARTEMIS_DATA_DIR ARTEMIS_SETTINGS_PATH ARTEMIS_SPAWN_TMUX_SESSION; do
     if [[ -z "${!v:-}" ]]; then
         _fail "env var ${v} is not set — was setup.sh sourced?"
         ASSERT_FAIL=1
@@ -134,6 +134,22 @@ if [[ "${E2E_TMUX}" == "claude" ]]; then
     PROBE_FAIL=1
 else
     _pass "E2E_TMUX_SESSION=${E2E_TMUX} (not live 'claude')"
+fi
+
+# ---------------------------------------------------------------------------
+# ARTEMIS_SPAWN_TMUX_SESSION: load-bearing ABORT guard (§A safety condition)
+# Must be set to the E2E-isolated session. Default "claude" = LIVE session breach.
+# Unset/empty → would fall through to prod default "claude" → INVIOLABLE ABORT.
+# ---------------------------------------------------------------------------
+_SPAWN_TMUX="${ARTEMIS_SPAWN_TMUX_SESSION:-}"
+if [[ -z "${_SPAWN_TMUX}" ]]; then
+    _fail "ARTEMIS_SPAWN_TMUX_SESSION is unset/empty — would default to 'claude' (LIVE session). Set ARTEMIS_SPAWN_TMUX_SESSION=artemis-e2e."
+    PROBE_FAIL=1
+elif [[ "${_SPAWN_TMUX}" == "claude" ]]; then
+    _fail "ARTEMIS_SPAWN_TMUX_SESSION='claude' IS the live session — ISOLATION BROKEN. Set to 'artemis-e2e'."
+    PROBE_FAIL=1
+else
+    _pass "ARTEMIS_SPAWN_TMUX_SESSION=${_SPAWN_TMUX} (not live 'claude'; plain-spawn target isolated)"
 fi
 
 # ---------------------------------------------------------------------------

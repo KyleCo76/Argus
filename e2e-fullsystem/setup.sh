@@ -26,6 +26,9 @@ export ARTEMIS_SETTINGS_PATH="${E2E_HOME}/.claude/settings.json"
 export ARTEMIS_PLUGINS_DIR="${REPO_ROOT}/plugins"
 export ARTEMIS_PROJECT_DIR="${REPO_ROOT}"
 export E2E_TMUX_SESSION="artemis-e2e"
+# §A α env-lever: isolated tmux session for plain-spawn (tool_shim.issue_launch).
+# preflight.sh ABORTs if this is unset/empty/"claude". NEVER set to "claude".
+export ARTEMIS_SPAWN_TMUX_SESSION="artemis-e2e"
 # Hermes seam — PM-Hermes supplies the driver + isolated server
 export E2E_HERMES_URL="http://127.0.0.1:9888"
 export E2E_HERMES_DRIVER=""  # set by PM-Hermes before stressors run
@@ -83,6 +86,7 @@ export ARTEMIS_SETTINGS_PATH="${ARTEMIS_SETTINGS_PATH}"
 export ARTEMIS_PLUGINS_DIR="${ARTEMIS_PLUGINS_DIR}"
 export ARTEMIS_PROJECT_DIR="${ARTEMIS_PROJECT_DIR}"
 export E2E_TMUX_SESSION="${E2E_TMUX_SESSION}"
+export ARTEMIS_SPAWN_TMUX_SESSION="${ARTEMIS_SPAWN_TMUX_SESSION}"
 export E2E_HERMES_URL="${E2E_HERMES_URL}"
 ENVFILE
 chmod 644 "${E2E}/env.sh"

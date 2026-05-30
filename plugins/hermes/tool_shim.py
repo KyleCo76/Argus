@@ -402,7 +402,12 @@ class _LiveSpawnSetup:
 
         session_id = str(uuid.uuid4())
         workdir = _SPAWN_REPO_ROOT / str(agent_id)
-        pane = f"claude:{agent_id}"
+        # §A α env-lever (spawn-taxonomy-ii-w1): ARTEMIS_SPAWN_TMUX_SESSION overrides the
+        # tmux session target. Default "claude" preserves prod behavior exactly; the E2E
+        # harness sets it to "artemis-e2e". preflight.sh ABORTs if unset/empty/"claude".
+        # NOT the security/HMAC gate (≠ fork (I) mcp_server.py:585) — isolation seam only.
+        _tmux_sess = os.environ.get("ARTEMIS_SPAWN_TMUX_SESSION", "claude")
+        pane = f"{_tmux_sess}:{agent_id}"
         hermes_id: AgentId = str(agent_id)  # V3: hermes_id IS agent_id (both UUIDs)
 
         if workdir.exists():
@@ -467,7 +472,7 @@ class _LiveSpawnSetup:
                 "new-window",
                 "-d",
                 "-t",
-                "claude:",
+                f"{_tmux_sess}:",
                 "-n",
                 str(agent_id),
                 "-c",
