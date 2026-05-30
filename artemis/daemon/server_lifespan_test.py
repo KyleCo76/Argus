@@ -320,13 +320,13 @@ async def _cell11_coro() -> None:
 asyncio.run(_cell11_coro())
 
 # ── Cell 12: variable naming disambiguation introspection ─────────────────────
-print("\nCell 12: server.py disambiguation — both symbols present")
+print("\nCell 12: server.py disambiguation — II.8 wiring removed, Phase B HOOKS intact")
 import inspect  # noqa: E402
 
 _src12 = inspect.getsource(_server_mod._async_main)  # type: ignore[attr-defined]
 _check(
-    "_function_surface_drift_detector in server._async_main (II.8 W3 wiring present)",
-    "_function_surface_drift_detector" in _src12,
+    "_function_surface_drift_detector NOT in server._async_main (II.8 wiring removed)",
+    "_function_surface_drift_detector" not in _src12,
 )
 _check(
     "_drift_detector in server._async_main (Phase B HOOKS wiring not regressed)",

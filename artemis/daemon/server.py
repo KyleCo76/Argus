@@ -107,18 +107,12 @@ async def _async_main() -> None:
         _audit_writer = None
         _parent_lookup_conn: sqlite3.Connection | None = None
         _stalled_detector = None
-        _admin_socket_client = None
-        _event_rebroadcaster = None
-        _reconciliation_task = None
         _sweeper_task = None
         _workforce_signals = None
-        _launch_spec_consumer = None
         _budget_monitor_task = None
         _sentinel_task = None
         _bash_prune_task = None
         _send_keys_prune_task = None  # LC-T19: distinct from _bash_prune_task
-        # NOTE: disambiguated from _drift_detector (Phase B HOOKS) at line 189.
-        _function_surface_drift_detector = None
 
         # 1. Open SQLite database — first call applies all pending migrations
         #    from artemis/db/migrations/ (core) and argus/plugin/migrations/ (a2).
@@ -339,79 +333,6 @@ async def _async_main() -> None:
         await _stalled_detector.start()
         _log.info("Phase D StalledDetector started (Noop hook/todo mirrors; real impls v1.6)")
 
-        # === Phase G Hermes-integration composition (CR-G items 1/4/5/6 path-a) ===
-        from artemis.hermes.admin_socket_client import create_admin_socket_client  # noqa: PLC0415
-        from artemis.hermes.event_rebroadcast import create_event_rebroadcaster  # noqa: PLC0415
-        from artemis.hermes.reconciliation import create_reconciliation_task  # noqa: PLC0415
-
-        # (G-a) Admin socket client — ZMQ REQ poller for Hermes audit-query stream.
-        _admin_socket_client = create_admin_socket_client()
-        _log.info("Phase G admin_socket_client created")
-
-        # (G-b) Event rebroadcaster — translates audit events → F.EventBus.broadcast.
-        _event_rebroadcaster = create_event_rebroadcaster(
-            inbox_state=_inbox_state_impl,
-            event_bus=_event_bus,
-        )
-        _admin_socket_client.register_callback(_event_rebroadcaster.on_event)
-        _log.info("Phase G event_rebroadcaster registered with admin_socket_client")
-
-        # (G-c) Reconciliation task — 60s periodic snapshot poll + drift detection.
-        _reconciliation_task = create_reconciliation_task(
-            admin_client=_admin_socket_client,
-            inbox_state=_inbox_state_impl,
-            event_bus=_event_bus,
-        )
-
-        # (G-d) Start admin_socket_client + reconciliation_task.
-        await _admin_socket_client.start()
-        await _reconciliation_task.start()
-        _log.info("Phase G admin_socket_client + reconciliation_task started")
-
-        # === II.8 Hermes function-surface drift integration ===
-        # D2 architectural note: hermes://launch-spec/v1 is served by the Hermes sidecar
-        # FastMCP (NOT plugins/hermes/main.py). aggregator._sessions["hermes"] is the
-        # correct session per _HERMES_PLUGIN_ID constant in launch_spec_consumer.
-        from artemis.daemon.launch_spec_consumer import LaunchSpecConsumer  # noqa: PLC0415
-
-        _launch_spec_consumer = LaunchSpecConsumer(
-            aggregator=aggregator,
-            admin_client=_admin_socket_client,
-        )
-        _app.state.launch_spec_consumer = _launch_spec_consumer
-        _log.info("II.8 launch_spec_consumer wired")
-
-        from artemis.daemon.drift_detector import detect_drift  # noqa: PLC0415
-
-        _drift_interval_s = 60.0
-
-        async def _periodic_drift_check() -> None:
-            while True:
-                try:
-                    await asyncio.sleep(_drift_interval_s)
-                    report = await detect_drift(
-                        aggregator=aggregator,
-                        launch_spec_consumer=_launch_spec_consumer,
-                    )
-                    if report.inconclusive:
-                        _log.debug("W3 drift check INCONCLUSIVE: %s", report.inconclusive_reason)
-                    elif report.missing_reexports or report.stale_reexports:
-                        _log.info(
-                            "W3 drift detected: missing=%d stale=%d (audit row emitted)",
-                            len(report.missing_reexports), len(report.stale_reexports),
-                        )
-                except asyncio.CancelledError:
-                    raise
-                except Exception:
-                    _log.exception("W3 periodic drift check raised; continuing loop")
-
-        _function_surface_drift_detector = asyncio.create_task(
-            _periodic_drift_check(), name="ii8-function-surface-drift"
-        )
-        _log.info(
-            "II.8 function-surface drift detector scheduled (interval=%ss)", _drift_interval_s
-        )
-
         # (D-c) primary_lock heartbeat task lifecycle: no daemon-side task. The daemon
         # is the substrate, not a primary-lock claimant — heartbeat_poke is invoked by
         # agent sessions via artemis-ctl heartbeat (see argus/ctl/heartbeat.py). State-doc
@@ -496,10 +417,8 @@ async def _async_main() -> None:
 
         # === Phase H Workforce plugin composition (W6 path-a wiring) ===
         # Carve-out authorized per precedent: 53e8d19 (Phase F), 3fdb220 (Phase G),
-        # e45e6a4 (Phase D). Ordering: Phase G admin_socket_client BEFORE this block
-        # (Workforce depends on Hermes-consumer-healthy probe per manifest
-        # dependencies.required=["hermes"]). Phase E RouterGate ALREADY wired
-        # generically: PluginAggregatorImpl.dispatch_tool_call calls RouterGate.check()
+        # e45e6a4 (Phase D). Phase E RouterGate is generically wired:
+        # PluginAggregatorImpl.dispatch_tool_call calls RouterGate.check()
         # before every prefixed tool forward (aggregator.py:356); no per-plugin
         # Workforce registration needed (§2.2 discovery: GENERIC). Lifecycle managed
         # by _plugin_supervisor.discover_and_start_all() (§2.1 discovery:
@@ -643,26 +562,12 @@ async def _async_main() -> None:
                     await asyncio.wait_for(_sweeper_task, timeout=5.0)
                 except (asyncio.CancelledError, asyncio.TimeoutError):
                     pass  # expected on shutdown; brief §2.4 sealed cancel pattern
-            _fsd = _function_surface_drift_detector
-            if _fsd is not None and not _fsd.done():
-                _fsd.cancel()
-                try:
-                    await _fsd
-                except asyncio.CancelledError:
-                    pass
-                _log.info("II.8 function-surface drift detector cancelled")
             if _plugin_supervisor is not None:
                 await _plugin_supervisor.shutdown_all()
             if _drift_detector is not None:
                 await _drift_detector.stop()
             if _stalled_detector is not None:
                 await _stalled_detector.stop()
-            if _reconciliation_task is not None:
-                await _reconciliation_task.stop()
-            if _admin_socket_client is not None:
-                await _admin_socket_client.stop()
-            # event_rebroadcaster: no stop() — CEO §13 R5 sealed (v1.6 backlog memo §3 R5);
-            # admin_socket_client.stop() drains in-flight on_event callbacks.
             if _workforce_signals is not None:
                 await _workforce_signals.stop()
             if _state_observer is not None:
