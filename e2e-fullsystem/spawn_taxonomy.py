@@ -582,6 +582,20 @@ async def _drive_taxonomy(results: dict[str, NodeResult]) -> dict[str, Any]:
         hermes_base = os.environ.get("E2E_HERMES_URL", "http://127.0.0.1:9888")
         os.environ["HERMES_SERVER_URL"] = f"{hermes_base}/mcp"
 
+    # Ensure the isolated spawn tmux session exists (re-run#4 Fix A). The α seam points
+    # issue_launch's `tmux new-window -t {TMUX_SESSION}:` at artemis-e2e; new-window REQUIRES
+    # the session to pre-exist — in prod the live 'claude' session always does, so issue_launch
+    # never creates it; the E2E must create the isolated one. (crew/errand self-create via
+    # _ensure_*_session; plain-spawn's issue_launch does not.) Idempotent has-session guard.
+    if subprocess.run(
+        ["tmux", "has-session", "-t", TMUX_SESSION], capture_output=True
+    ).returncode != 0:
+        subprocess.run(
+            ["tmux", "new-session", "-d", "-s", TMUX_SESSION, "-x", "220", "-y", "50"],
+            check=True,
+        )
+        print(f"[setup] created isolated tmux session '{TMUX_SESSION}'")
+
     # -----------------------------------------------------------------------
     # Phase A: Plain-spawn nodes 1–7 (topological order)
     # -----------------------------------------------------------------------

@@ -93,21 +93,29 @@ fi
 _info "Leaving Hermes :9888 untouched (PM-Hermes owns its lifecycle)"
 
 # ---------------------------------------------------------------------------
-# 3. Kill all artemis-e2e tmux children
+# 3. Kill the isolated E2E tmux sessions: artemis-e2e (plain-spawn) + every e2e-*
+#    session. re-run#4 Fix B (LC-T34 teardown-parity gap): the crew/errand panes live
+#    in <parent>-crews / <parent>-errands sessions where parent is e2e-* (e.g.
+#    e2e-pm-a-crews, e2e-tl-a-errands, e2e-wk-b-errands). The prior teardown killed ONLY
+#    artemis-e2e and LEFT those holding $E2E open. Match artemis-e2e + e2e-* ONLY —
+#    NEVER 'claude' (live fleet) or any kyle-work / non-E2E session.
 # ---------------------------------------------------------------------------
-_info "Killing all artemis-e2e tmux windows..."
-if tmux has-session -t "${TMUX_SESSION}" 2>/dev/null; then
-    # List and kill all windows
-    tmux list-windows -t "${TMUX_SESSION}" -F "#{window_name}" 2>/dev/null | while IFS= read -r win; do
-        # Send graceful exit first
-        tmux send-keys -t "${TMUX_SESSION}:${win}" "/exit" Enter 2>/dev/null || true
-    done
-    sleep 1
-    # Kill the session outright
-    tmux kill-session -t "${TMUX_SESSION}" 2>/dev/null && _ok "tmux session ${TMUX_SESSION} killed" || \
-        _warn "could not kill tmux session ${TMUX_SESSION}"
+_info "Killing isolated E2E tmux sessions (artemis-e2e + e2e-*)..."
+_e2e_sessions="$(tmux list-sessions -F "#{session_name}" 2>/dev/null | grep -E '^artemis-e2e$|^e2e-' || true)"
+if [ -z "${_e2e_sessions}" ]; then
+    _ok "no E2E tmux sessions found (already gone)"
 else
-    _ok "tmux session ${TMUX_SESSION} not found (already gone)"
+    # while-read (NOT `for in $var`): robust per-line iteration in bash AND zsh — zsh
+    # does NOT word-split unquoted $var, which would treat the whole list as one name.
+    # grep already restricted to artemis-e2e|e2e-* — claude/kyle-work cannot match.
+    printf '%s\n' "${_e2e_sessions}" | while IFS= read -r sess; do
+        [ -z "${sess}" ] && continue
+        tmux list-windows -t "${sess}" -F "#{window_name}" 2>/dev/null | while IFS= read -r win; do
+            tmux send-keys -t "${sess}:${win}" "/exit" Enter 2>/dev/null || true  # graceful first
+        done
+        tmux kill-session -t "${sess}" 2>/dev/null && _ok "killed tmux session ${sess}" || \
+            _warn "could not kill tmux session ${sess}"
+    done
 fi
 
 # ---------------------------------------------------------------------------
