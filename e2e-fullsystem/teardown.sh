@@ -169,27 +169,26 @@ _info "Running live-system diff-check..."
 _capture_fingerprint "${AFTER_FILE}"
 
 LIVE_WRITE_DETECTED=0
-DIFF_OUTPUT=""
 
 if [[ -f "${BEFORE_FILE}" ]] && [[ -f "${AFTER_FILE}" ]]; then
-    DIFF_OUTPUT=$(diff "${BEFORE_FILE}" "${AFTER_FILE}" 2>/dev/null || echo "DIFF_FAILED")
-    if [[ -n "${DIFF_OUTPUT}" ]] && [[ "${DIFF_OUTPUT}" != *"fingerprint at"* ]]; then
-        # Filter out timestamp-only changes
-        MEANINGFUL_DIFF=$(echo "${DIFF_OUTPUT}" | grep -v "^[<>] # fingerprint" || true)
-        if [[ -n "${MEANINGFUL_DIFF}" ]]; then
-            LIVE_WRITE_DETECTED=1
-            echo "LIVE_WRITE_DETECTED" > "${DIFF_FILE}"
-            echo "${MEANINGFUL_DIFF}" >> "${DIFF_FILE}"
-            _warn "LIVE WRITE DETECTED — diff-check FAILED:"
-            echo "${MEANINGFUL_DIFF}" | head -20
-        else
-            echo "DIFF_CLEAN" > "${DIFF_FILE}"
-        fi
+    # Strip ALL comment/header lines from both files before diffing.
+    # The broken pattern was: checking for "fingerprint at" in the diff output, which is
+    # ALWAYS present (the AFTER header always contains it) → short-circuit to DIFF_CLEAN
+    # even when real live writes occurred. Fix: strip ^# from both sides, diff the remainder.
+    MEANINGFUL_DIFF=$(diff <(grep -v '^#' "${BEFORE_FILE}") <(grep -v '^#' "${AFTER_FILE}") 2>/dev/null || true)
+    if [[ -n "${MEANINGFUL_DIFF}" ]]; then
+        LIVE_WRITE_DETECTED=1
+        echo "LIVE_WRITE_DETECTED" > "${DIFF_FILE}"
+        echo "${MEANINGFUL_DIFF}" >> "${DIFF_FILE}"
+        _warn "LIVE WRITE DETECTED — diff-check FAILED:"
+        echo "${MEANINGFUL_DIFF}" | head -20
     else
         echo "DIFF_CLEAN" > "${DIFF_FILE}"
+        _ok "diff-check: DIFF_CLEAN (zero live-system writes)"
     fi
 else
     echo "DIFF_UNAVAILABLE (baseline fingerprint missing)" > "${DIFF_FILE}"
+    _warn "diff-check: DIFF_UNAVAILABLE — baseline fingerprint missing (setup may not have run)"
 fi
 
 # Also verify live ports are not in use by E2E processes

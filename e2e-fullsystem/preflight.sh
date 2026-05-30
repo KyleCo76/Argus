@@ -22,7 +22,7 @@ PROBE_FAIL=0   # probe-write failures (only run on safe paths)
 # ---------------------------------------------------------------------------
 # Required env vars — fail loudly if not set at all
 # ---------------------------------------------------------------------------
-for v in E2E E2E_HOME HOME ARTEMIS_CONFIG_DIR ARTEMIS_DATA_DIR ARTEMIS_SETTINGS_PATH; do
+for v in E2E E2E_HOME HOME ARTEMIS_PORT ARTEMIS_CONFIG_DIR ARTEMIS_DATA_DIR ARTEMIS_SETTINGS_PATH; do
     if [[ -z "${!v:-}" ]]; then
         _fail "env var ${v} is not set — was setup.sh sourced?"
         ASSERT_FAIL=1
