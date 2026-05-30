@@ -15,6 +15,7 @@ PYTHON="${VENV}/bin/python"
 LITMUS_LOG="${E2E}/logs/install_litmus.log"
 DAEMON_LOG="${E2E}/logs/daemon_boot.log"
 DAEMON_PID_FILE="${E2E}/run/daemon.pid"
+SETTINGS_JSON="${ARTEMIS_SETTINGS_PATH}"
 
 RED='\033[0;31m'
 GREEN='\033[0;32m'
@@ -45,54 +46,43 @@ _info "Creating fresh venv at ${VENV}..."
 "${REPO_ROOT}/.venv/bin/python" -m venv "${VENV}"
 _info "Installing artemis from pyproject.toml..."
 "${VENV}/bin/pip" install --quiet uv
-"${VENV}/bin/uv" pip install --quiet -e "${REPO_ROOT}"
-_pass "Fresh install: artemis installed into ${VENV}"
+# F1-followon (run#1 path-a): MUST pin the target env. A bare `uv pip install`
+# with no VIRTUAL_ENV/--python silently installs into the WRONG env (the repo
+# .venv found via cwd) → the fresh venv got NO deps/scripts/.pth, yet the step
+# "passed" vacuously (run#1 'No module artemis.__main__' was the downstream symptom).
+"${VENV}/bin/uv" pip install --quiet --python "${VENV}/bin/python" -e "${REPO_ROOT}"
+# Non-vacuous install assertion: the fresh venv must actually import artemis + a core dep.
+if ! "${VENV}/bin/python" -c "import artemis, aiosqlite, pydantic" 2>/dev/null; then
+    _fail "Fresh install FAILED — venv missing artemis or its declared deps"
+    exit 1
+fi
+_pass "Fresh install: artemis + deps installed into ${VENV} (import-verified)"
 
 # ---------------------------------------------------------------------------
 # 2. artemis init (injects hooks + statusline wrapper into isolated settings.json)
 # ---------------------------------------------------------------------------
 _info "Running artemis init under isolated env..."
+# F1 (run#1 path-a): the `artemis` package has no __main__; the real entry point is the
+# `artemis-ctl` console script (pyproject [project.scripts]: artemis-ctl = "artemis.ctl:main").
+# Use the installed console script (the faithful fresh-install path), NOT `-m artemis`.
+# (Comment kept OUTSIDE the \-continued env block — a comment mid-continuation breaks it.)
+ARTEMIS_CTL="$(dirname "${PYTHON}")/artemis-ctl"
 HOME="${E2E_HOME}" \
 ARTEMIS_CONFIG_DIR="${ARTEMIS_CONFIG_DIR}" \
 ARTEMIS_DATA_DIR="${ARTEMIS_DATA_DIR}" \
 ARTEMIS_SETTINGS_PATH="${ARTEMIS_SETTINGS_PATH}" \
 ARTEMIS_PLUGINS_DIR="${ARTEMIS_PLUGINS_DIR}" \
 ARTEMIS_PROJECT_DIR="${ARTEMIS_PROJECT_DIR}" \
-"${PYTHON}" -m artemis init 2>&1 | tee -a "${LITMUS_LOG}"
+"${ARTEMIS_CTL}" init 2>&1 | tee -a "${LITMUS_LOG}"
 
-_pass "artemis init completed"
+_pass "artemis init completed (via artemis-ctl console script)"
 
 # ---------------------------------------------------------------------------
-# LITMUS A: settings.json /doctor-clean
-# No top-level "TodoWrite" hook key; TodoWrite registered under PostToolUse+matcher
+# LITMUS A is asserted POST-DAEMON-BOOT (pm option-a, run#1). V3 ships
+# "daemon injects hooks @boot" by design: `artemis init` does config/db/statusline
+# ONLY; the daemon's drift-detector injects the hook matcher-groups at boot. So
+# /doctor-cleanliness is asserted AFTER the LITMUS B daemon boot (see below).
 # ---------------------------------------------------------------------------
-_info "=== LITMUS A: settings.json /doctor-clean ==="
-SETTINGS_JSON="${ARTEMIS_SETTINGS_PATH}"
-
-if [[ ! -f "${SETTINGS_JSON}" ]]; then
-    _fail "[Bug A] settings.json not found at ${SETTINGS_JSON}"
-else
-    # Must NOT have a top-level "TodoWrite" hook key (the Bug A symptom)
-    if "${PYTHON}" -c "
-import json, sys
-s = json.load(open('${SETTINGS_JSON}'))
-hooks = s.get('hooks', {})
-if 'TodoWrite' in hooks:
-    print('FAIL: top-level hooks[TodoWrite] key found (Bug A not fixed)')
-    sys.exit(1)
-# Must have PostToolUse with a matcher for TodoWrite
-ptu_list = hooks.get('PostToolUse', [])
-matchers = [e.get('matcher', '') for e in ptu_list if isinstance(e, dict)]
-if not any('TodoWrite' in m for m in matchers):
-    print('FAIL: no PostToolUse+matcher:TodoWrite found (not /doctor-clean)')
-    sys.exit(1)
-print('PASS: no top-level TodoWrite; PostToolUse+matcher:TodoWrite present')
-" 2>&1 | tee -a "${LITMUS_LOG}"; then
-        _pass "[Bug A] settings.json /doctor-clean: no top-level TodoWrite; PostToolUse+matcher:TodoWrite present"
-    else
-        _fail "[Bug A] settings.json NOT /doctor-clean — hooks block has top-level TodoWrite or missing PostToolUse+matcher"
-    fi
-fi
 
 # ---------------------------------------------------------------------------
 # LITMUS C: statusline wrapper sh+bash compat + seeded original preserved
@@ -147,6 +137,10 @@ fi
 # Boot, capture log for 10s, stop.
 # ---------------------------------------------------------------------------
 _info "=== LITMUS B: daemon boot on 8799 (no admin.ipc reconnect loop) ==="
+# LITMUS-B boot-env (run#1 path-a): a non-root daemon needs the Track-D boot-blocker
+# overrides or it crashes at plugin-socket makedirs('/run/artemis') + HMAC-key write
+# to /etc/artemis. Point both at writable $E2E paths (mirrors run-track-d-e2e.sh).
+mkdir -p "${E2E}/run/sock" "${E2E}/.artemis"
 # Boot daemon in background, capture stdout+stderr
 HOME="${E2E_HOME}" \
 ARTEMIS_PORT="${ARTEMIS_PORT}" \
@@ -155,6 +149,8 @@ ARTEMIS_CONFIG_DIR="${ARTEMIS_CONFIG_DIR}" \
 ARTEMIS_SETTINGS_PATH="${ARTEMIS_SETTINGS_PATH}" \
 ARTEMIS_PLUGINS_DIR="${ARTEMIS_PLUGINS_DIR}" \
 ARTEMIS_PROJECT_DIR="${ARTEMIS_PROJECT_DIR}" \
+ARTEMIS_CONTROL_SOCK_PATH_TEMPLATE="${E2E}/run/sock/{plugin_name}/control.sock" \
+ARTEMIS_HMAC_KEY_PATH="${E2E}/.artemis/hmac.key" \
 "${PYTHON}" -m artemis.daemon.server > "${DAEMON_LOG}" 2>&1 &
 DAEMON_PID=$!
 echo "${DAEMON_PID}" > "${DAEMON_PID_FILE}"
@@ -179,6 +175,33 @@ if [[ "${BOOT_OK}" -eq 0 ]]; then
     kill "${DAEMON_PID}" 2>/dev/null || true
 else
     _pass "[Bug B] Daemon booted (PID=${DAEMON_PID})"
+
+    # === LITMUS A (POST-BOOT, pm option-a): the daemon's drift-detector injects the
+    # hook matcher-groups at boot. Poll settings.json until they appear, then assert
+    # /doctor-cleanliness. Non-vacuous: this FAILED in run#1 when hooks were absent. ===
+    _info "=== LITMUS A: settings.json /doctor-clean (post-daemon-boot) ==="
+    for _i in $(seq 1 20); do
+        grep -q '"matcher": "TodoWrite"' "${SETTINGS_JSON}" 2>/dev/null && break
+        sleep 0.5
+    done
+    if "${PYTHON}" -c "
+import json, sys
+s = json.load(open('${SETTINGS_JSON}'))
+hooks = s.get('hooks', {})
+if 'TodoWrite' in hooks:
+    print('FAIL: top-level hooks TodoWrite key present (Bug A not fixed)'); sys.exit(1)
+ptu = hooks.get('PostToolUse', [])
+matchers = [e.get('matcher', '') for e in ptu if isinstance(e, dict)]
+if not any(m == 'TodoWrite' for m in matchers):
+    print('FAIL: no PostToolUse matcher TodoWrite (not doctor-clean)'); sys.exit(1)
+if not any(m == '' for m in matchers):
+    print('FAIL: no PostToolUse catch-all matcher (empty string)'); sys.exit(1)
+print('PASS: no top-level TodoWrite; PostToolUse has matcher TodoWrite + catch-all')
+" 2>&1 | tee -a "${LITMUS_LOG}"; then
+        _pass "[Bug A] /doctor-clean post-boot: PostToolUse+matcher:TodoWrite present, no top-level TodoWrite key"
+    else
+        _fail "[Bug A] settings.json NOT /doctor-clean post-boot"
+    fi
 
     # Must NOT have admin.ipc reconnect attempts
     if grep -q "ipc:///run/orchestrator/admin.ipc\|admin.ipc.*connect\|Reconnect.*admin\|admin.*reconnect" \

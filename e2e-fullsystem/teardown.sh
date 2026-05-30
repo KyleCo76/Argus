@@ -53,24 +53,14 @@ _info "teardown starting at $(date -u +%Y-%m-%dT%H:%M:%SZ)"
 _info "E2E=${E2E}  E2E_HOME=${E2E_HOME}"
 
 # ---------------------------------------------------------------------------
-# 0. Capture BEFORE fingerprint (for diff-check comparison)
+# 0. (F2, run#1 path-a) Live-write check = E2E-ATTRIBUTABLE MARKERS, NOT a full
+#    ls-la diff of ~/.claude. The live fleet churns that dir every second
+#    (session-env/shell-snapshots/projects/sessions/...), which FALSE-POSITIVED
+#    run#1. We instead assert NO E2E-specific markers (.preflight_probe* / e2e-*)
+#    leaked into live ~/.claude or ~/.local/bin. The TRUE isolation guarantee is
+#    preflight's HOME-swap verification (asserts + probe-writes all under $E2E).
 # ---------------------------------------------------------------------------
-BEFORE_FILE="${E2E}/baseline_fingerprint.txt"
-# AFTER_FILE must be outside E2E tree (E2E gets rm -rf'd before diff-check)
-AFTER_FILE="/tmp/e2e_teardown_after_$$_fingerprint.txt"
 DIFF_FILE="/tmp/e2e_teardown_diff_$$_results.txt"
-
-_capture_fingerprint() {
-    local outfile="$1"
-    {
-        echo "# fingerprint at $(date -u +%Y-%m-%dT%H:%M:%SZ)"
-        ls -la "${REAL_HOME}/.claude/" 2>/dev/null | sort || echo "(no .claude)"
-        ls -la "${REAL_HOME}/.artemis/" 2>/dev/null | sort || echo "(no .artemis)"
-        ls -la "${REAL_HOME}/.local/bin/" 2>/dev/null | sort || echo "(no .local/bin)"
-    } > "${outfile}" 2>/dev/null
-}
-
-_capture_fingerprint "${AFTER_FILE}"
 
 # ---------------------------------------------------------------------------
 # 1. Kill test daemon (if running)
@@ -93,24 +83,14 @@ if command -v lsof >/dev/null 2>&1; then
 fi
 
 # ---------------------------------------------------------------------------
-# 2. Kill test Hermes (if running, PM-Hermes managed)
+# 2. Hermes server (:9888) — DO NOT TOUCH. [F3, run#1 path-a / pm lifecycle call]
+# PM-Hermes OWNS the Hermes server lifecycle: it starts :9888, runs the concurrent
+# H-row stress, and tears it down itself. LC-T34 parity = THIS harness tears down
+# ONLY what IT created (the 8799 daemon, $E2E tree, artemis-e2e tmux) — NEVER :9888.
+# Killing it here would disrupt PM-Hermes's concurrent stress AND force a manual
+# :9888 restart before every re-run (the run#1 incident).
 # ---------------------------------------------------------------------------
-_info "Stopping test Hermes..."
-if [[ -f "${HERMES_PID_FILE}" ]]; then
-    HERMES_PID=$(cat "${HERMES_PID_FILE}" 2>/dev/null || echo "")
-    if [[ -n "${HERMES_PID}" ]]; then
-        kill "${HERMES_PID}" 2>/dev/null && _ok "Hermes PID=${HERMES_PID} killed" || \
-            _warn "Hermes PID=${HERMES_PID} not found"
-    fi
-    rm -f "${HERMES_PID_FILE}"
-fi
-# Kill any process on port 9888 (isolated Hermes port)
-if command -v lsof >/dev/null 2>&1; then
-    HERMES_BOUND=$(lsof -ti tcp:9888 2>/dev/null | head -1)
-    if [[ -n "${HERMES_BOUND}" ]]; then
-        kill "${HERMES_BOUND}" 2>/dev/null && _ok "killed process on port 9888" || true
-    fi
-fi
+_info "Leaving Hermes :9888 untouched (PM-Hermes owns its lifecycle)"
 
 # ---------------------------------------------------------------------------
 # 3. Kill all artemis-e2e tmux children
@@ -149,12 +129,6 @@ find "${E2E_HOME}" -name "*.json" -path "*/.claude/*" -exec rm -f {} \; 2>/dev/n
 # 5. Remove $E2E and $E2E_HOME
 # ---------------------------------------------------------------------------
 _info "Removing E2E tree: ${E2E}..."
-# Copy baseline fingerprint to /tmp BEFORE rm-ing the tree
-BEFORE_TMP="/tmp/e2e_teardown_before_$$_fingerprint.txt"
-if [[ -f "${BEFORE_FILE}" ]]; then
-    cp "${BEFORE_FILE}" "${BEFORE_TMP}" 2>/dev/null || true
-    BEFORE_FILE="${BEFORE_TMP}"
-fi
 # Safety: must be under the expected prefix
 if [[ "${E2E}" == "${EXPECTED_E2E}"* ]] && [[ -d "${E2E}" ]]; then
     rm -rf "${E2E}" && _ok "E2E=${E2E} removed" || _warn "could not fully remove ${E2E}"
@@ -163,32 +137,27 @@ else
 fi
 
 # ---------------------------------------------------------------------------
-# 6. diff-check ZERO writes to live system
+# 6. (F2) Live-write check by E2E-ATTRIBUTABLE MARKERS (fleet-tolerant)
 # ---------------------------------------------------------------------------
-_info "Running live-system diff-check..."
-_capture_fingerprint "${AFTER_FILE}"
+_info "Running live-system marker check (E2E-attributable artifacts only)..."
 
 LIVE_WRITE_DETECTED=0
 
-if [[ -f "${BEFORE_FILE}" ]] && [[ -f "${AFTER_FILE}" ]]; then
-    # Strip ALL comment/header lines from both files before diffing.
-    # The broken pattern was: checking for "fingerprint at" in the diff output, which is
-    # ALWAYS present (the AFTER header always contains it) → short-circuit to DIFF_CLEAN
-    # even when real live writes occurred. Fix: strip ^# from both sides, diff the remainder.
-    MEANINGFUL_DIFF=$(diff <(grep -v '^#' "${BEFORE_FILE}") <(grep -v '^#' "${AFTER_FILE}") 2>/dev/null || true)
-    if [[ -n "${MEANINGFUL_DIFF}" ]]; then
-        LIVE_WRITE_DETECTED=1
-        echo "LIVE_WRITE_DETECTED" > "${DIFF_FILE}"
-        echo "${MEANINGFUL_DIFF}" >> "${DIFF_FILE}"
-        _warn "LIVE WRITE DETECTED — diff-check FAILED:"
-        echo "${MEANINGFUL_DIFF}" | head -20
-    else
-        echo "DIFF_CLEAN" > "${DIFF_FILE}"
-        _ok "diff-check: DIFF_CLEAN (zero live-system writes)"
-    fi
+# ANY of these names in a live path = an E2E artifact that escaped isolation.
+# The live fleet never writes .preflight_probe* or e2e-* names, so its constant
+# churn (session-env/shell-snapshots/projects/...) does NOT trip this check.
+LIVE_MARKERS=$(find "${REAL_HOME}/.claude" "${REAL_HOME}/.local/bin" -maxdepth 2 \
+    \( -name '.preflight_probe*' -o -name 'e2e-*' -o -name '*e2e-fullsystem*' \) \
+    2>/dev/null || true)
+if [[ -n "${LIVE_MARKERS}" ]]; then
+    LIVE_WRITE_DETECTED=1
+    echo "LIVE_WRITE_DETECTED" > "${DIFF_FILE}"
+    echo "${LIVE_MARKERS}" >> "${DIFF_FILE}"
+    _warn "LIVE WRITE DETECTED — E2E markers escaped into live paths:"
+    echo "${LIVE_MARKERS}" | head -20
 else
-    echo "DIFF_UNAVAILABLE (baseline fingerprint missing)" > "${DIFF_FILE}"
-    _warn "diff-check: DIFF_UNAVAILABLE — baseline fingerprint missing (setup may not have run)"
+    echo "DIFF_CLEAN" > "${DIFF_FILE}"
+    _ok "live-write check: zero E2E-attributable markers in live ~/.claude or ~/.local/bin"
 fi
 
 # Also verify live ports are not in use by E2E processes
