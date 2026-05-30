@@ -4,7 +4,7 @@ CEO ruling (II): drive REAL primitive functions IN-PROCESS.
 NOT mocks / NOT CC Agent tool / NOT claude --print / NOT an MCP client (gated).
 NOT synthetic registry inserts — every row from a REAL primitive launch.
 
-12 nodes: 7 plain-spawn (issue_launch — path-2) + 1 crew (create_crew) +
+12 nodes: 7 plain-spawn (V3 fleet-faithful launch — CEO Option-1) + 1 crew (create_crew) +
 2 crewmate (spawn_crewmate) + 2 errand (dispatch_errand).
 
 §4 PERMANENT negative assert: governed-MCP spawn is DENIED (HMAC_VERIFY_FAILED).
@@ -28,7 +28,8 @@ Verifier table per class (non-vacuous — breaks if primitive didn't execute):
 BUILD ONLY — run via run_e2e.sh (setup.sh sourced, preflight.sh passed, daemon up).
 
 Primitive sources (grep-verified 2026-05-30 + confirmed by worker):
-  plain-spawn: plugins/hermes/tool_shim.py:393 _LiveSpawnSetup.issue_launch (path-2)
+  plain-spawn: _fleet_plain_launch (this module) — V3 fleet launch, CEO Option-1 (ceo-rerun8-steer);
+               mirrors tool_shim.py issue_launch SAFE mechanics minus the V1 dev-channels flag
   crew:        plugins/workforce/crews_tools.py:135 def create_crew(resolved, name, kind)
   crewmate:    plugins/workforce/crews_tools.py:176 spawn_crewmate(resolved, crew_name, ...)
   errand:      plugins/workforce/dispatch.py:250 def dispatch_errand(resolved, prompt, extra_args)
@@ -39,11 +40,13 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import secrets
 import sqlite3
 import subprocess
 import sys
 import time
 import urllib.request
+import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -167,8 +170,14 @@ def _tmux(args: list[str], check: bool = True) -> subprocess.CompletedProcess[st
 
 
 def _tmux_pane_alive(session: str, window: str) -> bool:
-    r = _tmux(["list-panes", "-t", f"{session}:{window}"], check=False)
-    return r.returncode == 0
+    """Window exists AND its pane has not exited. With `remain-on-exit on` (set on the E2E
+    sessions for death-capture, rerun8) an EXITED child leaves a dead-but-present pane, so a
+    bare list-panes success no longer proves alive — gate on pane_dead==0 too.
+    """
+    r = _tmux(["list-panes", "-t", f"{session}:{window}", "-F", "#{pane_dead}"], check=False)
+    if r.returncode != 0:
+        return False
+    return "1" not in r.stdout.split()
 
 
 def _db_query(db_path: Path, sql: str, params: tuple = ()) -> list[dict[str, Any]]:
@@ -237,6 +246,125 @@ def _ensure_isolated_session(name: str) -> None:
     subprocess.run(
         ["tmux", "set-environment", "-t", name, "HOME", str(E2E_HOME)], check=True
     )
+    # rerun8: remain-on-exit so a child that EXITS during boot leaves a CAPTURABLE dead pane
+    # (re-run#8 children vanished → only `launch=False`, no kill-screen to root-cause from).
+    # `_tmux_pane_alive` now gates on pane_dead, so this does NOT mask a dead pane as alive.
+    subprocess.run(
+        ["tmux", "set-option", "-t", name, "remain-on-exit", "on"], check=True
+    )
+
+
+# ---------------------------------------------------------------------------
+# V3 fleet-faithful plain-spawn launch (CEO Option-1, rerun8) + robust dialog dismissal
+# ---------------------------------------------------------------------------
+def _capture_pane(pane: str, lines: int = 30) -> str:
+    """Snapshot a pane's visible buffer (trailing `lines`, blank-trimmed). '' if pane gone."""
+    r = _tmux(["capture-pane", "-t", pane, "-p"], check=False)
+    if r.returncode != 0:
+        return ""
+    rows = [ln.rstrip() for ln in r.stdout.splitlines() if ln.strip()]
+    return "\n".join(rows[-lines:])
+
+
+# Known claude v2.1.158 launch dialogs (rerun8 remain-on-exit diagnostic) — Enter-SAFE defaults.
+_DIALOG_TRUST = "Yes, I trust this folder"  # folder-trust; ❯ default = trust (Enter-safe)
+_DIALOG_DEVCHAN = "I am using this for local development"  # dev-channels warn (flag-only path)
+_PROMPT_MARKER = "bypass permissions on"  # statusline present == at the working prompt
+
+
+def _dismiss_launch_dialogs(pane: str, timeout_s: float = 45.0) -> str:
+    """Dialog-AWARE dismissal: poll capture-pane; press Enter ONLY on the known Enter-safe
+    dialogs (folder-trust, dev-channels-warning); STOP at the working prompt. Bounded.
+
+    Supersedes the blind fixed-time double/triple-Enter. The rerun8 remain-on-exit diagnostic
+    REFUTED "the --dangerously-load-development-channels flag kills the child" (4-arm matrix
+    all-alive) and re-implicated blind Enters racing dialog render (+ re-run#7's bypass-warning
+    "No, exit" kill-default). So NEVER blind-Enter an UNKNOWN screen (that was the re-run#7
+    mistake) — surface it instead (caller capture-pane). Returns: READY | TIMEOUT | PANE-GONE.
+    """
+    deadline = time.monotonic() + timeout_s
+    while time.monotonic() < deadline:
+        r = _tmux(["capture-pane", "-t", pane, "-p"], check=False)
+        if r.returncode != 0:
+            return "PANE-GONE"  # window closed (child exited; only if remain-on-exit were off)
+        screen = r.stdout
+        at_dialog = _DIALOG_TRUST in screen or _DIALOG_DEVCHAN in screen
+        if _PROMPT_MARKER in screen and not at_dialog:
+            return "READY"
+        if at_dialog:
+            _tmux(["send-keys", "-t", pane, "Enter"], check=False)
+        time.sleep(2.0)
+    return "TIMEOUT"
+
+
+async def _fleet_plain_launch(agent_id: str) -> _tool_shim.LaunchSpec:
+    """CEO Option-1 (ceo-rerun8-steer): drive plain-spawn the way the V3 FLEET launches —
+    tmux new-window + plain `claude` + the V3 `.mcp.json` :9888 http connect + seeded settings,
+    NO `--dangerously-load-development-channels` (the V1 flag the fleet DROPPED; see
+    launch-tl-argus.sh).
+    Implemented IN THE HARNESS, NOT via tool_shim.issue_launch (the stale, zero-fleet-consumer,
+    path-1-adjacent primitive — V3-prod, left UNTOUCHED per CEO; its staleness folds into #51).
+
+    Mirrors issue_launch's SAFE mechanics: single-token T (= correlation_token AND .mcp.json ?ht=T);
+    workdir/.claude config; brick-wall CLAUDE.md before launch (CEO 2026-05-28 H6); broker.register
+    BEFORE spawn (server _async_bind on the ?ht=T connect needs T in the registry — D1 race). Minus
+    the dev-flag and minus issue_launch's own blind double-Enter (Phase A1.5 dismisses dialogs).
+    """
+    T = secrets.token_hex(16)  # noqa: N806 — single-token invariant (issue_launch AGREED ask-3)
+    session_id = str(uuid.uuid4())
+    workdir = _tool_shim._SPAWN_REPO_ROOT / str(agent_id)
+    pane = f"{TMUX_SESSION}:{agent_id}"
+    hermes_id = str(agent_id)  # V3: hermes_id IS agent_id
+
+    if workdir.exists():
+        raise RuntimeError(
+            f"workdir {workdir} already exists (LC-T34 teardown parity — clean .run/workdirs)"
+        )
+
+    (workdir / ".claude").mkdir(parents=True)
+    # bypassPermissions pre-trusts the folder; the HOME skip-keys (setup.sh fbbe284) suppress the
+    # bypass-permissions warning whose default is "No, exit".
+    (workdir / ".claude" / "settings.json").write_text(
+        json.dumps({"permissions": {"defaultMode": "bypassPermissions"}}), encoding="utf-8"
+    )
+    (workdir / ".claude" / "settings.local.json").write_text(
+        json.dumps({"claudeMdExcludes": _tool_shim._CLAUDEMD_EXCLUDES}), encoding="utf-8"
+    )
+    # V3 :9888 connect = `.mcp.json` hermes http server with ?ht=T (single-token). 0o600: the token
+    # is a per-session credential. HERMES_SERVER_URL is set to {E2E_HERMES_URL}/mcp upstream
+    # (by _drive_taxonomy).
+    server_url = os.environ.get("HERMES_SERVER_URL", "http://127.0.0.1:9888/mcp")
+    mcp_path = workdir / ".mcp.json"
+    mcp_path.write_text(
+        json.dumps({"mcpServers": {"hermes": {"type": "http", "url": f"{server_url}?ht={T}"}}}),
+        encoding="utf-8",
+    )
+    os.chmod(mcp_path, 0o600)
+    # Brick-wall CLAUDE.md BEFORE launch — same safety guard as issue_launch; without it a spawned
+    # CC inherits ancestor CLAUDE.md (CEO instructions) and could claim live CEO Aletheia (H6).
+    claude_md = workdir / "CLAUDE.md"
+    claude_md.write_text(
+        _tool_shim._BRICK_WALL_CLAUDE_MD_TEMPLATE.format(workdir=workdir, agent_id=agent_id),
+        encoding="utf-8",
+    )
+    _tool_shim._verify_brick_wall_or_raise(claude_md, agent_id)
+    await _tool_shim.get_broker().register(session_id, hermes_id, T)
+    # The FLEET-CURRENT launch command: plain `claude` — NO dev-channels flag.
+    subprocess.run(
+        [
+            "tmux", "new-window", "-d", "-t", f"{TMUX_SESSION}:",
+            "-n", str(agent_id), "-c", str(workdir),
+            f"claude --model sonnet --session-id {session_id}",
+        ],
+        check=True,
+    )
+    return _tool_shim.LaunchSpec(
+        session_id=session_id,
+        pane=pane,
+        workdir=workdir,
+        hermes_id=hermes_id,
+        correlation_token=T,
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -251,8 +379,11 @@ def _v_plain_launches(spec: NodeSpec, res: NodeResult) -> None:
         res.launched = True
         print(f"    [LAUNCHES] ✓ {TMUX_SESSION}:{spec.name} pane alive")
     else:
-        res.errors.append(f"LAUNCHES: pane {TMUX_SESSION}:{spec.name} not found")
-        print(f"    [LAUNCHES] ✗ {TMUX_SESSION}:{spec.name} pane not found")
+        snap = _capture_pane(f"{TMUX_SESSION}:{spec.name}")
+        res.errors.append(
+            f"LAUNCHES: pane {TMUX_SESSION}:{spec.name} not alive (dead/missing); screen:\n{snap}"
+        )
+        print(f"    [LAUNCHES] ✗ {TMUX_SESSION}:{spec.name} pane not alive (dead/missing)")
 
 
 def _hermes_session_status(hermes_id: str) -> dict[str, Any] | None:
@@ -328,8 +459,14 @@ def _v_plain_poll_all(
         if res.communicated:
             print(f"    [COMMUNICATES] ✓ {spec.name}: :9888 connection_active")
         else:
-            res.errors.append(f"COMMUNICATES: {spec.name} :9888 connection not active (last={st})")
+            snap = _capture_pane(f"{TMUX_SESSION}:{spec.name}")
+            res.errors.append(
+                f"COMMUNICATES: {spec.name} :9888 connection not active (last={st}); "
+                f"pane screen:\n{snap}"
+            )
             print(f"    [COMMUNICATES] ✗ {spec.name}: connection not active (last={st})")
+            if snap:
+                print(f"      └─ pane state:\n{snap}")
 
 
 def _v_crew_registers(spec: NodeSpec, res: NodeResult, crew_id: str) -> None:
@@ -647,50 +784,56 @@ async def _drive_taxonomy(results: dict[str, NodeResult]) -> dict[str, Any]:
         _ensure_isolated_session(_sess)
 
     # -----------------------------------------------------------------------
-    # Phase A: Plain-spawn nodes 1–7 — drive the REAL issue_launch (path-2; Fix C decision)
+    # Phase A: Plain-spawn nodes 1–7 — V3 FLEET-FAITHFUL launch (CEO Option-1, ceo-rerun8-steer)
     # -----------------------------------------------------------------------
-    # Fix C (pm 2026-05-30): the fleet spawns via issue_launch's steps (broker.register :9888
-    # + tmux + channel-connected `claude`), NOT tool_shim.spawn's verify_launch (path-1, whose
-    # REGISTERED registry_provider is UNWIRED in V3 — §12.4-class finding). Drive issue_launch
-    # directly + harness-verify (symmetric with crew/errand): pane alive + :9888 register/connect.
-    # The α tmux target + Fix-D HOME=$E2E_HOME are already set on the session; auth (.credentials
-    # .json + ~/.claude.json) is seeded by setup.sh (re-run#6 Fix A).
-    # Structure (re-run#6 Fix B): launch ALL 7 → triple-Enter dialog dismissal → poll ALL.
-    print("\n[Phase A] Plain-spawn 1–7 — REAL issue_launch (path-2; launch → dismiss → poll)")
-    _spawn_setup = _tool_shim.get_spawn_setup()  # production _LiveSpawnSetup (real launch)
+    # CEO ruling (2026-05-30, rerun8): the fleet does NOT spawn via issue_launch — that's a stale,
+    # zero-fleet-consumer, path-1-adjacent primitive carrying V1 launch mechanics the fleet dropped
+    # (the --dangerously-load-development-channels flag + double-Enter; staleness folds into #51).
+    # The fleet launches via the bash launch-scripts (launch-tl-argus.sh): tmux new-window + plain
+    # `claude` + the V3 `.mcp.json` :9888 connect + seeded settings, NO V1 flags. So plain-spawn
+    # drives THAT (via _fleet_plain_launch, in the harness) — symmetric with crew/errand driving
+    # their V3-current primitives, faithful to the path PRODUCTION uses; V3-prod issue_launch is
+    # left UNTOUCHED. The rerun8 remain-on-exit diagnostic REFUTED "the dev-flag kills the child"
+    # (4-arm matrix all-alive). The α tmux target + Fix-D HOME=$E2E_HOME + remain-on-exit are set
+    # on the session; auth is seeded by setup.sh. Structure: launch ALL 7 → dialog-aware dismissal
+    # → poll ALL on :9888.
+    print("\n[Phase A] Plain-spawn 1–7 — V3 fleet-faithful launch (CEO Option-1)")
     _plain = [s for s in TOPOLOGY if s.node_class == "plain-spawn"]
     _hermes_ids: dict[str, str] = {}
     for spec in _plain:
         res = results[spec.name]
         print(f"\n  [{spec.name}] role={spec.role} parent={spec.parent}")
         try:
-            launch_spec = await _spawn_setup.issue_launch(spec.name, spec.role, spec.parent)
+            launch_spec = await _fleet_plain_launch(spec.name)
             res.session_id = launch_spec.session_id
             _hermes_ids[spec.name] = str(launch_spec.hermes_id)
             print(
-                f"    issue_launch() → session_id={res.session_id[:8]}... "
-                f"hermes_id={launch_spec.hermes_id}"
+                f"    _fleet_plain_launch() → session_id={res.session_id[:8]}... "
+                f"hermes_id={launch_spec.hermes_id} (plain claude, NO dev-flag)"
             )
         except Exception as exc:
-            res.errors.append(f"issue_launch() raised: {exc}")
-            print(f"    issue_launch() raised: {exc}")
+            res.errors.append(f"_fleet_plain_launch() raised: {exc}")
+            print(f"    _fleet_plain_launch() raised: {exc}")
         _v_plain_launches(spec, res)
 
-    # Phase A1.5: dialog dismissal (re-run#6 Fix B + re-run#7 refinement). issue_launch sends only
-    # DOUBLE-Enter (tool_shim.py:493-495 — latent V4 prod-staleness); the post-auth dialogs need
-    # more. re-run#7 root cause: the bypass-permissions warning DEFAULTS to "1. No, exit", so a bare
-    # Enter KILLED the children — that dialog is now CONFIG-SUPPRESSED by setup.sh's skip-keys
-    # (skipDangerousModePermissionPrompt + skipAutoPermissionPrompt). The ONLY remaining dialogs
-    # (folder-trust, MCP-approval) DEFAULT to safe ("Yes"/"Use") → these bare Enters are now SAFE.
-    # 3 Enters to EACH launched child, 5s spacing. E2E-side, NOT prod. (Auth seeded by setup.sh.)
+    # Phase A1.5: dialog-AWARE dismissal (rerun8). Replaces the blind fixed-time triple-Enter: the
+    # rerun8 remain-on-exit diagnostic refuted "the dev-flag kills the child" (4-arm all-alive)
+    # and re-implicated blind Enters racing dialog render (+ re-run#7's bypass-warning "No, exit"
+    # kill-default). _dismiss_launch_dialogs polls each pane and Enters ONLY the known Enter-safe
+    # dialogs (folder-trust; dev-channels-warning is moot now the flag is dropped), stopping at the
+    # prompt — never blind-Enters an unknown screen. A not-READY pane is capture-pane'd (remain-on-
+    # exit preserved it) into errors so re-run#9 surfaces the real state. E2E-side, NOT prod.
     _launched = [s for s in _plain if s.name in _hermes_ids]
-    print(f"\n[Phase A1.5] Triple-Enter dismissal → {len(_launched)} panes (5s spacing)")
-    for _ in range(3):
-        for spec in _launched:
-            subprocess.run(
-                ["tmux", "send-keys", "-t", f"{TMUX_SESSION}:{spec.name}", "Enter"], check=False
+    print(f"\n[Phase A1.5] Dialog-aware dismissal → {len(_launched)} panes")
+    for spec in _launched:
+        pane = f"{TMUX_SESSION}:{spec.name}"
+        state = _dismiss_launch_dialogs(pane)
+        print(f"    [{spec.name}] dismissal → {state}")
+        if state != "READY":
+            snap = _capture_pane(pane)
+            results[spec.name].errors.append(
+                f"dismissal {state} (pane not at prompt); screen:\n{snap}"
             )
-        time.sleep(5.0)
 
     # Phase A2: poll ALL launched nodes collectively for :9888 register + connection_active (~90s).
     _v_plain_poll_all(_launched, results, _hermes_ids, timeout_s=90.0)
