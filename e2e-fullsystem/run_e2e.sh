@@ -75,6 +75,11 @@ fi
 # ---------------------------------------------------------------------------
 _step "Phase 3: daemon-up on port 8799"
 _info "Starting V3 daemon on port ${ARTEMIS_PORT:-8799}..."
+# Boot-blocker env (run#2 path-a, same class as litmus-B): a non-root daemon needs the
+# control-socket template + HMAC-key redirected to writable $E2E paths, else it crashes at
+# plugin-socket makedirs('/run/artemis'). run#1 fixed install_litmus's litmus-B boot; THIS is
+# the SEPARATE Phase-3 governing-daemon boot — same fix needed (2nd of 2 daemon-boot sites).
+mkdir -p "${E2E}/run/sock" "${E2E}/.artemis"
 HOME="${E2E_HOME}" \
 ARTEMIS_PORT="${ARTEMIS_PORT:-8799}" \
 ARTEMIS_DATA_DIR="${ARTEMIS_DATA_DIR}" \
@@ -82,6 +87,8 @@ ARTEMIS_CONFIG_DIR="${ARTEMIS_CONFIG_DIR}" \
 ARTEMIS_SETTINGS_PATH="${ARTEMIS_SETTINGS_PATH}" \
 ARTEMIS_PLUGINS_DIR="${ARTEMIS_PLUGINS_DIR}" \
 ARTEMIS_PROJECT_DIR="${ARTEMIS_PROJECT_DIR}" \
+ARTEMIS_CONTROL_SOCK_PATH_TEMPLATE="${E2E}/run/sock/{plugin_name}/control.sock" \
+ARTEMIS_HMAC_KEY_PATH="${E2E}/.artemis/hmac.key" \
 "${VENV_PYTHON}" -m artemis.daemon.server \
     > "${E2E}/logs/daemon_run.log" 2>&1 &
 DAEMON_PID=$!
