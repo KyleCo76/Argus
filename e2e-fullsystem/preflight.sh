@@ -153,6 +153,21 @@ else
 fi
 
 # ---------------------------------------------------------------------------
+# HERMES_BROKER_SECRET: load-bearing FAIL-CLOSED guard (re-run#11 root-cause).
+# plain-spawn broker.register(:9888) needs PM-Hermes's broker-secret in the harness env;
+# get_broker() reads it ENV-ONLY (the harness does NOT provision it). Unset/empty →
+# RejectError(hermes_broker_secret_unset) whose str() is EMPTY → all 7 plain-spawn fail
+# SILENTLY before reaching :9888 (re-run#11 had 0 registers). Fail LOUD here so a missing
+# secret aborts pre-launch with the real cause, not an opaque all-7 empty-exception fail.
+# ---------------------------------------------------------------------------
+if [[ -z "${HERMES_BROKER_SECRET:-}" ]]; then
+    _fail "HERMES_BROKER_SECRET is unset/empty — plain-spawn broker.register(:9888) WILL fail (re-run#11 root-cause). Provision PM-Hermes's :9888 broker-secret into the harness env (setup.sh source or run-env export)."
+    PROBE_FAIL=1
+else
+    _pass "HERMES_BROKER_SECRET set (plain-spawn broker.register to :9888 can authenticate)"
+fi
+
+# ---------------------------------------------------------------------------
 # Final verdict
 # ---------------------------------------------------------------------------
 echo ""

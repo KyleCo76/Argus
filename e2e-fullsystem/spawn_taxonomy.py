@@ -45,6 +45,7 @@ import sqlite3
 import subprocess
 import sys
 import time
+import traceback
 import urllib.request
 import uuid
 from dataclasses import dataclass, field
@@ -813,8 +814,11 @@ async def _drive_taxonomy(results: dict[str, NodeResult]) -> dict[str, Any]:
                 f"hermes_id={launch_spec.hermes_id} (plain claude, NO dev-flag)"
             )
         except Exception as exc:
-            res.errors.append(f"_fleet_plain_launch() raised: {exc}")
-            print(f"    _fleet_plain_launch() raised: {exc}")
+            # rerun#11 root-cause: RejectError.__str__ is EMPTY, so bare `{exc}` masked the real
+            # reason (hermes_broker_secret_unset). repr + traceback so the cause is ALWAYS visible.
+            _tb = traceback.format_exc()
+            res.errors.append(f"_fleet_plain_launch() raised: {exc!r}\n{_tb}")
+            print(f"    _fleet_plain_launch() raised: {exc!r}\n{_tb}")
         _v_plain_launches(spec, res)
 
     # Phase A1.5: dialog-AWARE dismissal (rerun8). Replaces the blind fixed-time triple-Enter: the
