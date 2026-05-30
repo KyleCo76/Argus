@@ -48,6 +48,12 @@ if [[ "${E2E}" != "${EXPECTED_E2E}"* ]]; then
     exit 2
 fi
 
+# Stable machine-readable parity result (criterion ⑬, run_e2e.sh Phase-7 re-check).
+# Removed at the top of teardown so a stale prior-run file cannot false-pass.
+# Written in step-6 after the live-write marker check. Survives the .run rm -rf.
+TEARDOWN_PARITY_RESULT="/tmp/e2e_teardown_parity_result.txt"
+rm -f "${TEARDOWN_PARITY_RESULT}"
+
 mkdir -p "${LOGS_DIR}" 2>/dev/null || true
 _info "teardown starting at $(date -u +%Y-%m-%dT%H:%M:%SZ)"
 _info "E2E=${E2E}  E2E_HOME=${E2E_HOME}"
@@ -186,9 +192,15 @@ if [[ -n "${LIVE_MARKERS}" ]]; then
     echo "${LIVE_MARKERS}" >> "${DIFF_FILE}"
     _warn "LIVE WRITE DETECTED — E2E markers escaped into live paths:"
     echo "${LIVE_MARKERS}" | head -20
+    # Emit stable parity result for criterion ⑬ (run_e2e.sh Phase-7 re-check).
+    # DIRTY branch: record the leaked markers so assert_clean_gate.py can report them.
+    printf 'DIRTY: %s\n' "${LIVE_MARKERS}" > "${TEARDOWN_PARITY_RESULT}"
 else
     echo "DIFF_CLEAN" > "${DIFF_FILE}"
     _ok "live-write check: zero E2E-attributable markers in live ~/.claude or ~/.local/bin"
+    # Emit stable parity result for criterion ⑬ (run_e2e.sh Phase-7 re-check).
+    # CLEAN branch: teardown left zero E2E-attributable markers in live paths.
+    printf 'CLEAN\n' > "${TEARDOWN_PARITY_RESULT}"
 fi
 
 # Also verify live ports are not in use by E2E processes

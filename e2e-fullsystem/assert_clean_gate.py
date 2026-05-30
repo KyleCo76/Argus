@@ -36,6 +36,16 @@ E2E_HOME = Path(os.environ.get("E2E_HOME", ""))
 ARTEMIS_PORT = int(os.environ.get("ARTEMIS_PORT", "8799"))
 ARTEMIS_DATA_DIR = os.environ.get("ARTEMIS_DATA_DIR", "")
 ARTEMIS_SETTINGS_PATH = os.environ.get("ARTEMIS_SETTINGS_PATH", "")
+# Canonical Argus hook event keys (artemis/hooks/injector.py:32 ARTEMIS_HOOK_EVENT_KEYS).
+# Exactly 5 — SubagentStop is NOT an Argus hook (no artemis-subagent-stop.sh). Hardcoded to keep
+# the harness decoupled from V3 internals; ④ asserts against this documented contract.
+_ARTEMIS_HOOK_EVENT_KEYS = ("PreToolUse", "PostToolUse", "Stop", "UserPromptSubmit", "Notification")
+ARTEMIS_PROJECT_DIR = os.environ.get("ARTEMIS_PROJECT_DIR", "")
+# An Argus matcher group is identified by a hook command starting with this prefix
+# (mirror artemis/hooks/injector._is_artemis_command + A-S3's _group_is_argus).
+_ARTEMIS_CMD_PREFIX = (
+    str(Path(ARTEMIS_PROJECT_DIR) / "hooks" / "artemis-") if ARTEMIS_PROJECT_DIR else ""
+)
 DB_PATH = Path(ARTEMIS_DATA_DIR) / "artemis.db" if ARTEMIS_DATA_DIR else E2E / "data" / "artemis.db"
 LOGS_DIR = E2E / "logs"
 DAEMON_LOG = LOGS_DIR / "daemon_boot.log"
@@ -80,11 +90,23 @@ def _load_spawn_results() -> dict[str, Any]:
     return {}
 
 
+def _group_is_argus(group: dict[str, Any]) -> bool:
+    """True iff a matcher group contains an Argus-owned hook command (prefix match).
+    Mirrors injector._group_has_artemis_command + A-S3's _group_is_argus."""
+    hooks = group.get("hooks", [])
+    if not isinstance(hooks, list) or not _ARTEMIS_CMD_PREFIX:
+        return False
+    return any(
+        isinstance(h, dict) and str(h.get("command", "")).startswith(_ARTEMIS_CMD_PREFIX)
+        for h in hooks
+    )
+
+
 # ---------------------------------------------------------------------------
 # Per-criterion checks
 # ---------------------------------------------------------------------------
 
-CriterionResult = tuple[bool, str]  # (passed, detail)
+CriterionResult = tuple[bool | None, str]  # passed: True=green, None=YELLOW labeled-gap, False=red
 
 
 def _load_hermes_artifact() -> dict[str, Any]:
@@ -180,35 +202,129 @@ def check_criterion_3() -> CriterionResult:
 
 
 def check_criterion_4() -> CriterionResult:
-    """④ every hook fires end-to-end."""
-    expected = {
-        "PreToolUse", "PostToolUse", "Stop",
-        "SubagentStop", "UserPromptSubmit", "Notification",
+    """④ every hook fires end-to-end — YELLOW labeled-gap (4-ii); breadth-wired, depth-blocked.
+
+    META-GUARD (CEO requirement):
+    (1) ORIGINAL INTENT: every hook fires end-to-end in spawned children, OBSERVED.
+    (2) WHY THE ORIGINAL ENCODING IS WRONG FOR V3: (i) the observer persists only anomalies for
+        CLAIMED sessions by design (empty sink ≠ no-fire); (ii) deeper — the fleet is
+        Hermes-registered, NOT daemon-session-registered; daemon hook-ingestion needs a session
+        token no production path mints for the fleet → fleet hooks 401 at ingress; that entire
+        path is the #51/path-a deferred surface. The fleet's VALIDATED monitoring is the
+        DriftDetector config-scan (A-S3 PASSED) + Hermes + ps-scan, which does NOT route through it.
+    (3) HOW THE LABELED-GAP HONORS THE INTENT (does NOT weaken): affirms breadth (children ARE
+        wired to fire — the 5 Argus groups) + names the EXACT blocking mechanism (register_session
+        zero-caller → 401 at ingress), NOT "by design"; leaves ④ YELLOW with disposition OPEN;
+        truthfully reports end-to-end firing-to-daemon is NOT achieved for the fleet, and WHY.
+        ④ is YELLOW, never green.
+    """
+    expected: set[str] = set(_ARTEMIS_HOOK_EVENT_KEYS)
+    settings = _read_settings()
+    hooks_section = settings.get("hooks", {})
+    if not isinstance(hooks_section, dict):
+        return False, "④ settings.json has no 'hooks' object — Argus hook groups not wired"
+    wired = {
+        key for key in expected
+        if isinstance(hooks_section.get(key), list)
+        and any(_group_is_argus(g) for g in hooks_section[key] if isinstance(g, dict))
     }
-    rows = _db_query("SELECT DISTINCT event_type FROM audit_log WHERE event_type LIKE 'hook.%'")
-    fired = {r["event_type"].replace("hook.", "") for r in rows}
-    missing = expected - fired
+    missing = expected - wired
     if missing:
-        return False, f"hook types not fired: {sorted(missing)}"
-    return True, f"all {len(expected)} hook types fired"
+        return False, (
+            f"④ Argus hook groups NOT wired in settings.json for {sorted(missing)} — breadth FAIL"
+        )
+    return None, (
+        "④ YELLOW labeled-gap: daemon hook-ingestion endpoint is wired (register_hook_endpoint,"
+        " server.py:98) BUT its complementary session-token registration (register_session,"
+        " token_issuer.py:110 — the only writer of sessions.token_hash) has ZERO production callers"
+        " [grep-verified; all token_hash inserts are in test files]. So a real fleet child's hook"
+        " POST is 401-rejected at XArtemisTokenAuthMiddleware (mcp_server.py:145-160) before"
+        " reaching any handler/queue/observer → daemon hook-ingestion is non-functional for the"
+        " Hermes-registered fleet. 5-key Argus wiring (breadth) PRESENT; runtime firing-to-daemon"
+        " (depth) NOT achieved. Classified defect-CANDIDATE pending Kyle #51-disposition; coheres"
+        " with the #51-deferred governed daemon-session surface (⑤ claimed_sessions / ④ observer"
+        " is_claimed / ⑯ governed-MCP gated-closed)."
+    )
 
 
 def check_criterion_5() -> CriterionResult:
-    """⑤ all spawned children governed (claimed + hierarchy + role)."""
-    rows = _db_query("SELECT COUNT(*) as cnt FROM claimed_sessions WHERE status = 'active'")
-    active = rows[0]["cnt"] if rows else 0
-    if active < 1:
-        return False, "no active claimed_sessions — nothing spawned"
-    # Check parent linkage populated
-    orphans = _db_query(
-        "SELECT COUNT(*) as cnt FROM claimed_sessions "
-        "WHERE status = 'active' AND parent_agent_id IS NULL "
-        "AND tmux_session_name != 'e2e-primary'"
+    """⑤ all spawned children governed — re-scoped: Hermes-registration + ACL-enforcement.
+
+    META-GUARD (CEO requirement):
+    (1) ORIGINAL INTENT: all spawned children are GOVERNED — under a session-management layer
+        that records their identity, hierarchy, and role, and enforces access control on their
+        behalf. The criterion name "claimed + hierarchy + role" was the original encoding.
+    (2) WHY THE ORIGINAL ENCODING IS WRONG FOR V3: The original check queried `claimed_sessions`
+        (populated only by `artemis-ctl claim-session` in `claim/manager.py`), which is the
+        #51-deferred daemon manual-claim surface. The V3 E2E fleet children use node_class
+        'plain-spawn' and register with the Hermes broker (:9888) — they NEVER call
+        claim-session. So `claimed_sessions` is empty BY DESIGN (not a product gap). This is
+        the same class of harness mismatch as criterion A-S12 (wrong-surface re-scope).
+    (3) HOW THE RE-SCOPE STILL TESTS THE ORIGINAL INTENT: governance in V3 is enforced via
+        TWO mechanisms that ARE exercised by the fleet: (a) Hermes-registration — every spawned
+        child registers under the broker (registered=True + communicated=True + hierarchy DAG
+        verified), which IS the session-management + hierarchy layer; (b) ACL-enforcement —
+        the gate ACTUALLY DENIED the governed-MCP spawn (the recorded §4 negative-assert,
+        path1_negative_assert.denied=True, sub_code=HMAC_VERIFY_FAILED) with zero slips.
+        Together these prove children are governed: the broker tracks them and the ACL gate
+        enforces on them. The #51 daemon-claim surface is DEFERRED (not eliminated) — this
+        re-scope is defer-consistent, not a weakening of the intent.
+
+    Enforcement signal: the recorded §4 governed-MCP negative-assert
+    (`path1_negative_assert.denied`) from spawn_taxonomy_results.json — the SAME deterministic
+    ACL/privilege denial that check_criterion_16 relies on (hermes_hermes_spawn → DENIED,
+    sub_code=HMAC_VERIFY_FAILED, from the in-process HMAC verify). It is DETERMINISTIC and
+    recorded on every run. The audit_log `'%denied%'` signal was REJECTED here as unreliable:
+    re-run#15's own criterion_8 detail reported 0 Artemis denial rows — A-S4's denials are NOT
+    persisted to the gate's audit_log, so a `denial_count >= 1` check would false-FAIL ⑤.
+    The slip check (slips==0) is retained as the zero-bypass half of the enforcement bar.
+    """
+    # --- Part 1: Hermes-registration governance (mirrors ⑭) ---
+    spawn_data = _load_spawn_results()
+    if not spawn_data:
+        return False, "spawn_taxonomy_results.json absent — ⑤ governance not verifiable"
+    sessions = spawn_data.get("sessions", {})
+    if not sessions:
+        return False, "spawn_data.sessions empty — no Hermes-registered children found"
+    unregistered = [
+        name for name, r in sessions.items()
+        if not (r.get("registered") and r.get("communicated"))
+    ]
+    if unregistered:
+        return False, (
+            f"⑤ governance FAIL: {len(unregistered)} session(s) not fully registered+communicated "
+            f"under Hermes broker: {unregistered[:5]}"
+        )
+    dag_ok = spawn_data.get("dag_ok", False)
+    if not dag_ok:
+        return False, "⑤ governance FAIL: hierarchy DAG parent-linkage check failed"
+
+    # --- Part 2: ACL-enforcement (CEO non-vacuity bar — ACL DENIED, not just presence) ---
+    # Slip check (reuse ⑧'s query): any gate slip = FAIL.
+    slips = _db_query(
+        "SELECT COUNT(*) as cnt FROM audit_log "
+        "WHERE event_type = 'security.gate_slip' OR event_type LIKE '%unauthorized_success%'"
     )
-    orphan_count = orphans[0]["cnt"] if orphans else 0
-    if orphan_count > 0:
-        return False, f"{orphan_count} non-primary session(s) with NULL parent_agent_id"
-    return True, f"{active} sessions active; parent linkage populated"
+    slip_count = slips[0]["cnt"] if slips else 0
+    if slip_count > 0:
+        return False, f"⑤ SECURITY: {slip_count} ACL gate slip(s) — unauthorized op succeeded"
+
+    # Enforcement DENIAL signal: the recorded §4 governed-MCP negative-assert
+    # (path1_negative_assert.denied) — the SAME deterministic ACL/privilege denial criterion_16
+    # relies on (hermes_hermes_spawn → DENIED, sub_code=HMAC_VERIFY_FAILED).
+    # NOTE: audit_log '%denied%' rows are NOT reliable here — re-run#15 had 0 (A-S4's denials are
+    # not persisted to the gate's audit_log); path1_negative_assert IS deterministic + recorded.
+    p1 = spawn_data.get("path1_negative_assert")
+    if not isinstance(p1, dict) or p1.get("denied") is not True:
+        return False, (
+            f"⑤ ACL non-vacuity FAIL: governed-MCP spawn not denied "
+            f"(path1_negative_assert={p1}) — ACL enforcement not confirmed"
+        )
+    return True, (
+        f"⑤ re-scoped (daemon-session-claim [#51-deferred] → Hermes-registration + "
+        f"ACL-enforcement): {len(sessions)} registered+communicated, DAG OK; "
+        f"governed-MCP DENIED ({p1.get('tool')}, sub_code={p1.get('sub_code')}); 0 slips"
+    )
 
 
 def check_criterion_6() -> CriterionResult:
@@ -326,17 +442,46 @@ def check_criterion_12() -> CriterionResult:
 
 
 def check_criterion_13() -> CriterionResult:
-    """⑬ teardown parity verified — zero live-system writes incl. auth-cred scrub (LC-T34)."""
-    if TEARDOWN_DIFF_FILE.exists():
-        diff_text = TEARDOWN_DIFF_FILE.read_text()
-        if "LIVE_WRITE_DETECTED" in diff_text or "DIFF_FAIL" in diff_text:
-            return False, f"teardown diff detected live-system writes: {diff_text[:200]}"
-        return True, "teardown zero-live-write diff: clean"
-    # If teardown hasn't run yet, check that credentials would be scrubbed
-    cred_file = E2E_HOME / ".claude" / ".credentials.json"
-    if cred_file.exists():
-        return False, f"auth credentials still present at {cred_file} — teardown not complete"
-    return True, "teardown parity: diff file pending (run teardown first)"
+    """⑬ teardown parity — zero live-system writes incl. auth-cred scrub (LC-T34).
+
+    META-GUARD (CEO requirement):
+    (1) ORIGINAL INTENT: after teardown the E2E harness leaves NO trace on the live system —
+        no auth credentials, no E2E-attributable markers in ~/.claude or ~/.local/bin. This
+        is LC-T34 teardown-parity: the harness must clean up everything it touched.
+    (2) WHY THE ORIGINAL ENCODING IS WRONG FOR V3: The Phase-6 gate runs BEFORE Phase-7
+        teardown. At gate-time the credentials are still seeded (not yet scrubbed) and the
+        .run tree still exists. The prior check falls to a FAIL branch not because teardown
+        is broken but because it hasn't run yet — a pure gate-ordering artifact. The actual
+        Phase-7 teardown IS clean. Reading the old TEARDOWN_DIFF_FILE (which lives inside
+        .run) is also impossible post-teardown because .run is removed.
+    (3) HOW THE RE-SCOPE STILL TESTS THE ORIGINAL INTENT: check_criterion_13 is called TWICE:
+        - At Phase-6: the /tmp parity-result file doesn't exist yet → returns DEFERRED (True)
+          so the Phase-6 gate can run and report on the other 15 criteria.
+        - At Phase-7 (post-teardown): run_e2e.sh runs teardown.sh EXPLICITLY, which writes
+          the parity result to /tmp/e2e_teardown_parity_result.txt (a stable path that
+          survives .run removal), then re-calls check_criterion_13 to consume the REAL result
+          and folds it into the final verdict.
+        The DEFERRED-True is ONLY safe because run_e2e.sh performs the post-teardown re-check;
+        the deferred path CANNOT silently pass — the re-check enforces the real verdict.
+        This consumes teardown's OWN live-write-marker check (not "teardown ran → pass").
+    """
+    # Stable parity result file written by teardown.sh step-6 (survives .run removal).
+    # run_e2e.sh re-evaluates this criterion post-teardown and folds in the REAL result.
+    # Do NOT read .run paths here — .run is removed by teardown, so it can't exist post-check.
+    result_file = Path("/tmp/e2e_teardown_parity_result.txt")
+    if not result_file.exists():
+        # Teardown has not run yet (Phase-6 gate call). DEFERRED — returns True so the
+        # Phase-6 gate can proceed for the other 15 criteria. run_e2e.sh MUST re-check
+        # post-teardown (see Phase-7 block in run_e2e.sh); this is NOT a silent pass.
+        return True, (
+            "⑬ DEFERRED to post-teardown (Phase-6 pre-teardown call; re-evaluated after Phase-7)"
+        )
+    content = result_file.read_text(encoding="utf-8").strip()
+    if content.startswith("CLEAN"):
+        return True, (
+            "teardown parity: zero E2E-attributable live-write markers (post-teardown check)"
+        )
+    return False, f"teardown parity FAIL: live-write markers detected — {content}"
 
 
 def check_criterion_14() -> CriterionResult:
@@ -434,35 +579,48 @@ def evaluate_clean_gate() -> dict[str, Any]:
     print("=" * 70)
 
     criterion_results: list[dict[str, Any]] = []
-    all_passed = True
-
+    any_red = False
+    any_yellow = False
     for label, check_fn in CRITERIA:
         passed, detail = check_fn()
-        status = "✓" if passed else "❌"
-        if not passed:
-            all_passed = False
+        if passed is None:
+            status, any_yellow = "⚠ YELLOW", True
+        elif passed:
+            status = "✓"
+        else:
+            status, any_red = "❌", True
         print(f"  {status} {label}")
         print(f"       {detail}")
         criterion_results.append({"label": label, "passed": passed, "detail": detail})
 
     print("=" * 70)
-    gate_status = "CLEAN" if all_passed else "FAIL"
+    if any_red:
+        gate_status = "FAIL"
+    elif any_yellow:
+        gate_status = "YELLOW"
+    else:
+        gate_status = "CLEAN"
     print(f"CLEAN GATE: {gate_status}")
-    if not all_passed:
-        failed_criteria = [r["label"] for r in criterion_results if not r["passed"]]
-        print(f"  Failed criteria ({len(failed_criteria)}):")
-        for c in failed_criteria:
+    if any_red:
+        reds = [r["label"] for r in criterion_results if r["passed"] is False]
+        print(f"  Failed criteria ({len(reds)}):")
+        for c in reds:
             print(f"    ❌ {c}")
         print("\nE2E FAILS = NOT cutover-ready. Fix the above + re-run.")
+    elif any_yellow:
+        yellows = [r["label"] for r in criterion_results if r["passed"] is None]
+        greens = sum(1 for r in criterion_results if r["passed"] is True)
+        print(f"  {greens}/{len(CRITERIA)} green + {len(yellows)} YELLOW labeled-gap:")
+        for c in yellows:
+            print(f"    ⚠ {c}")
+        print("\n  HONEST-YELLOW — NOT 16/16 green, NOT cutover-ready. The ④ labeled-gap")
+        print("  disposition (defect-to-wire vs #51-dormant) is itself a cutover GATE (Kyle).")
     else:
-        print(
-            f"  All {len(CRITERIA)} criteria passed. E2E CLEAN — cutover-ready (pending go)."
-        )
+        print(f"  All {len(CRITERIA)} criteria GREEN. E2E CLEAN — cutover-ready (pending go).")
     print("=" * 70)
-
     return {
         "gate": gate_status,
-        "all_passed": all_passed,
+        "all_passed": gate_status == "CLEAN",
         "criteria": criterion_results,
     }
 
@@ -476,7 +634,8 @@ def main() -> int:
     results_file.write_text(json.dumps(results, indent=2, ensure_ascii=False))
     print(f"\nResults written: {results_file}")
 
-    return 0 if results["all_passed"] else 1
+    gate = results["gate"]
+    return 0 if gate == "CLEAN" else (2 if gate == "YELLOW" else 1)
 
 
 if __name__ == "__main__":

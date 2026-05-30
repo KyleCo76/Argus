@@ -231,18 +231,62 @@ sleep 5
 # Phase 6: assert_clean_gate (16 criteria)
 # ---------------------------------------------------------------------------
 _step "Phase 6: assert_clean_gate"
-if ! HOME="${E2E_HOME}" "${VENV_PYTHON}" "${E2E_DIR}/assert_clean_gate.py"; then
+HOME="${E2E_HOME}" "${VENV_PYTHON}" "${E2E_DIR}/assert_clean_gate.py"
+GATE_RC=$?
+GATE_YELLOW=0
+if [[ "${GATE_RC}" -eq 2 ]]; then
+    _info "Clean gate = YELLOW (labeled-gap, e.g. ④ daemon-hook-ingestion) — not a hard fail, not cutover-ready"
+    GATE_YELLOW=1
+elif [[ "${GATE_RC}" -ne 0 ]]; then
     _fail "Clean gate FAIL — E2E not cutover-ready"
     E2E_FAIL=1
 fi
 
 # ---------------------------------------------------------------------------
-# Phase 7: teardown (handled by EXIT trap)
+# Phase 7: teardown — EXPLICIT call so ⑬ parity result exists for re-check.
+# The EXIT trap is also kept as a safety net (teardown.sh is idempotent).
+# Ordering: Phase-6 gate ran with ⑬ DEFERRED (criterion_13 returned True because
+# /tmp/e2e_teardown_parity_result.txt didn't exist yet). Now we:
+#   1. Run teardown EXPLICITLY → teardown.sh writes the stable parity result to /tmp.
+#   2. Re-check ⑬ by reading that result file.
+#   3. Fold the real ⑬ result into E2E_FAIL before the final verdict.
+# This ensures ⑬ is never silently passed on the deferred-True from Phase-6.
 # ---------------------------------------------------------------------------
-_step "Phase 7: teardown (via EXIT trap)"
+_step "Phase 7: teardown (explicit, so ⑬ parity result is available for re-check)"
+# LOG-PRESERVE before the explicit teardown (teardown rm's .run/logs; the EXIT-trap preserve
+# now runs too late). Preserve always so a Phase-6/⑬ failure stays diagnosable.
+if [[ -n "${E2E:-}" ]] && [[ -d "${E2E}/logs" ]]; then
+    _preserved="/tmp/e2e-run-logs-$(date +%Y%m%d-%H%M%S)-$$"
+    cp -r "${E2E}/logs" "${_preserved}" 2>/dev/null \
+        && _info "Preserved run logs (pre-teardown) -> ${_preserved}" \
+        || _info "Log-preserve attempt failed (non-fatal)"
+fi
+_info "Running teardown explicitly (Phase-7)..."
+bash "${E2E_DIR}/teardown.sh" || true
 
 # ---------------------------------------------------------------------------
-# Final verdict
+# Phase 7 post-teardown: ⑬ teardown-parity re-check (the REAL result).
+# assert_clean_gate.py criterion_13 consumes /tmp/e2e_teardown_parity_result.txt,
+# which teardown.sh writes in step-6 AFTER its live-write-marker check.
+# The gate CANNOT read .run paths (removed by teardown) — reads /tmp only.
+# ---------------------------------------------------------------------------
+_step "Phase 7 post-teardown: ⑬ teardown-parity re-check"
+TEARDOWN_PARITY_RESULT="/tmp/e2e_teardown_parity_result.txt"
+if [[ -f "${TEARDOWN_PARITY_RESULT}" ]]; then
+    _parity_content="$(cat "${TEARDOWN_PARITY_RESULT}" 2>/dev/null || echo "")"
+    if [[ "${_parity_content}" == CLEAN* ]]; then
+        _info "⑬ teardown-parity: clean (post-teardown)"
+    else
+        _fail "⑬ teardown-parity: live-write markers detected post-teardown — ${_parity_content}"
+        E2E_FAIL=1
+    fi
+else
+    _fail "⑬ teardown-parity: parity result file not written by teardown.sh (${TEARDOWN_PARITY_RESULT} absent)"
+    E2E_FAIL=1
+fi
+
+# ---------------------------------------------------------------------------
+# Final verdict (folds in the real ⑬ result from Phase-7 post-teardown re-check)
 # ---------------------------------------------------------------------------
 END_TIME=$(date +%s)
 ELAPSED=$((END_TIME - START_TIME))
@@ -257,7 +301,9 @@ fi
 
 # Report skip-annotated verdict (SKIP ≠ PASS — CEO §13 gate-arithmetic)
 STRESSOR_PASS_COUNT=$(( 7 - STRESSOR_FAIL - STRESSOR_SKIP_COUNT ))
-if [[ "${STRESSOR_SKIP_COUNT}" -gt 0 ]]; then
+# YELLOW if ANY labeled-gap: A-S12 flagged-skip (⑮) OR the clean-gate RC=2 (e.g. ④). The GREEN
+# "cutover-ready" headline requires BOTH STRESSOR_SKIP_COUNT==0 AND GATE_YELLOW==0 (no false-green).
+if [[ "${STRESSOR_SKIP_COUNT}" -gt 0 ]] || [[ "${GATE_YELLOW}" -eq 1 ]]; then
     # SKIP ≠ PASS (CEO §13 gate-arithmetic). A-S12 maps to clean-gate criterion ⑮ (MCP-resources
     # caller-scoping), which passes VACUOUSLY when A-S12 is skipped (no scope-leak events to find) —
     # NOT a genuine pass. This is a PARTIAL gate: the headline MUST NOT read green / "cutover-ready" /
@@ -265,11 +311,18 @@ if [[ "${STRESSOR_SKIP_COUNT}" -gt 0 ]]; then
     GATE_MET=$(( 16 - STRESSOR_SKIP_COUNT ))
     echo -e "${YELLOW}========================================================${NC}"
     echo -e "${YELLOW}  E2E COMPLETED — NOT a full clean-gate (${ELAPSED}s)${NC}"
-    echo -e "${YELLOW}  ${GATE_MET}/16 clean-gate criteria genuinely met + ${STRESSOR_SKIP_COUNT} FLAGGED-SKIP:${STRESSOR_SKIP_NAMES}${NC}"
-    echo -e "${YELLOW}  criterion ⑮ (MCP-resources caller-scoping) = A-S12 SKIP — daemon-resource${NC}"
-    echo -e "${YELLOW}  caller-scoping NOT exercised; deferred scope-question (with Kyle, #51-class).${NC}"
-    echo -e "${YELLOW}  Phase-5 stressors: ${STRESSOR_PASS_COUNT} PASS + ${STRESSOR_SKIP_COUNT} SKIP (flagged).${NC}"
-    echo -e "${YELLOW}  Cutover gate clean MODULO the flagged skip — pending the A-S12 scope-resolution.${NC}"
+    if [[ "${STRESSOR_SKIP_COUNT}" -gt 0 ]]; then
+        echo -e "${YELLOW}  ${GATE_MET}/16 clean-gate criteria genuinely met + ${STRESSOR_SKIP_COUNT} FLAGGED-SKIP:${STRESSOR_SKIP_NAMES}${NC}"
+        echo -e "${YELLOW}  criterion ⑮ (MCP-resources caller-scoping) = A-S12 SKIP — daemon-resource${NC}"
+        echo -e "${YELLOW}  caller-scoping NOT exercised; deferred scope-question (with Kyle, #51-class).${NC}"
+        echo -e "${YELLOW}  Phase-5 stressors: ${STRESSOR_PASS_COUNT} PASS + ${STRESSOR_SKIP_COUNT} SKIP (flagged).${NC}"
+        echo -e "${YELLOW}  Cutover gate clean MODULO the flagged skip — pending the A-S12 scope-resolution.${NC}"
+    fi
+    if [[ "${GATE_YELLOW}" -eq 1 ]]; then
+        echo -e "${YELLOW}  criterion ④ = YELLOW labeled-gap — daemon hook-ingestion non-functional for the${NC}"
+        echo -e "${YELLOW}  Hermes-reg fleet (register_session zero prod callers → 401 at ingress); Kyle #51-disposition GATE.${NC}"
+        echo -e "${YELLOW}  The TWO YELLOW items = ④ labeled-gap + A-S12 flagged-skip (⑮). NOT 16/16 green.${NC}"
+    fi
     echo -e "${YELLOW}========================================================${NC}"
 else
     echo -e "${GREEN}========================================================${NC}"
