@@ -4,7 +4,7 @@ CEO ruling (II): drive REAL primitive functions IN-PROCESS.
 NOT mocks / NOT CC Agent tool / NOT claude --print / NOT an MCP client (gated).
 NOT synthetic registry inserts — every row from a REAL primitive launch.
 
-12 nodes: 7 plain-spawn (tool_shim.spawn) + 1 crew (create_crew) +
+12 nodes: 7 plain-spawn (issue_launch — path-2) + 1 crew (create_crew) +
 2 crewmate (spawn_crewmate) + 2 errand (dispatch_errand).
 
 §4 PERMANENT negative assert: governed-MCP spawn is DENIED (HMAC_VERIFY_FAILED).
@@ -13,8 +13,8 @@ NOT synthetic registry inserts — every row from a REAL primitive launch.
 
 Verifier table per class (non-vacuous — breaks if primitive didn't execute):
   plain-spawn: LAUNCHES={ARTEMIS_SPAWN_TMUX_SESSION}:{agent_id} pane alive
-               REGISTERS=spawn() status=ok (broker.register+verify_launch proof)
-               COMMUNICATES=spawn() status=ok ⇒ verify_launch(connection_active)
+               REGISTERS=:9888 /_e2e/status/{hermes_id} registered==true (broker.register'd)
+               COMMUNICATES=:9888 /_e2e/status/{hermes_id} connection_active==true
   crew:        LAUNCHES=N/A (registry entity, no pane — §1)
                REGISTERS=crews table (crews.db) WHERE crew_id + parent_id
                COMMUNICATES=crew_created event on _CapturingBus
@@ -28,7 +28,7 @@ Verifier table per class (non-vacuous — breaks if primitive didn't execute):
 BUILD ONLY — run via run_e2e.sh (setup.sh sourced, preflight.sh passed, daemon up).
 
 Primitive sources (grep-verified 2026-05-30 + confirmed by worker):
-  plain-spawn: plugins/hermes/tool_shim.py:836 async def spawn(agent_id, role, parent_id)
+  plain-spawn: plugins/hermes/tool_shim.py:393 _LiveSpawnSetup.issue_launch (path-2)
   crew:        plugins/workforce/crews_tools.py:135 def create_crew(resolved, name, kind)
   crewmate:    plugins/workforce/crews_tools.py:176 spawn_crewmate(resolved, crew_name, ...)
   errand:      plugins/workforce/dispatch.py:250 def dispatch_errand(resolved, prompt, extra_args)
@@ -43,6 +43,7 @@ import sqlite3
 import subprocess
 import sys
 import time
+import urllib.request
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -179,15 +180,6 @@ def _db_query(db_path: Path, sql: str, params: tuple = ()) -> list[dict[str, Any
         return [dict(r) for r in rows]
 
 
-def _poll(predicate: Any, timeout_s: float = 30.0, interval_s: float = 1.0) -> bool:
-    deadline = time.monotonic() + timeout_s
-    while time.monotonic() < deadline:
-        if predicate():
-            return True
-        time.sleep(interval_s)
-    return False
-
-
 def _make_resolved(caller_session_id: str, target_plugin_id: str = "crews") -> ResolvedRequest:
     """Build minimal ResolvedRequest for direct in-process primitive calls.
 
@@ -263,50 +255,70 @@ def _v_plain_launches(spec: NodeSpec, res: NodeResult) -> None:
         print(f"    [LAUNCHES] ✗ {TMUX_SESSION}:{spec.name} pane not found")
 
 
-def _v_plain_registers(spec: NodeSpec, res: NodeResult) -> None:
-    """REGISTERS: spawn() status=ok proves broker.register + verify_launch passed.
+def _hermes_session_status(hermes_id: str) -> dict[str, Any] | None:
+    """Query PM-Hermes :9888 for a spawned session's registry status (Fix C, path-2 decision).
 
-    Table: claimed_sessions (artemis.db) — written by CC session on bootstrap.
-    Column: tmux_session_name = agent_id.
-    Source: artemis/claim/manager.py:75 INSERT INTO claimed_sessions.
-    spawn() status=ok is the FLOOR proof (non-vacuous: fail path raises/returns non-ok).
-    Secondary: poll claimed_sessions with 10s timeout.
+    Contract (PM-Hermes 2026-05-30): GET {E2E_HERMES_URL}/_e2e/status/{hermes_id} →
+    {"registered": bool, "connection_active": bool}. This is identity_status = the SAME real
+    broker state as the hermes://registry/{id} resource (NOT a mock). Returns None on query
+    failure → the caller FAILs the node (non-vacuous: a session whose registration can't be
+    confirmed does NOT pass).
     """
-    if res.session_id:
+    base = os.environ.get("E2E_HERMES_URL", "")
+    if not base:
+        return None
+    url = f"{base.rstrip('/')}/_e2e/status/{hermes_id}"
+    try:
+        with urllib.request.urlopen(url, timeout=5) as resp:
+            return dict(json.loads(resp.read().decode()))
+    except Exception:
+        return None
+
+
+def _v_plain_hermes_status(spec: NodeSpec, res: NodeResult, hermes_id: str) -> None:
+    """REGISTERS + COMMUNICATES via the PM-Hermes :9888 status query (Fix C path-2 decision).
+
+    Replaces the dropped tool_shim.spawn/verify_launch path (its REGISTERED registry_provider
+    is UNWIRED in V3 — §12.4-class finding). The fleet spawns via issue_launch (broker.register
+    :9888 + tmux); the harness verifies the REAL :9888 state, symmetric with crew/errand:
+      REGISTERS    = session registered on :9888 (broker.register happened)
+      COMMUNICATES = the child's channel is connection_active on :9888
+    Polls up to 15s (children boot+connect). NON-VACUOUS: query-unavailable, or
+    registered/connected=False → FAIL (never default-pass).
+    """
+    if not os.environ.get("E2E_HERMES_URL"):
+        res.errors.append(
+            "REGISTERS/COMMUNICATES: E2E_HERMES_URL unset — cannot reach PM-Hermes :9888 "
+            "status endpoint (was setup.sh sourced?)"
+        )
+        print("    [REGISTERS/COMMUNICATES] ✗ :9888 status query not configured")
+        return
+
+    # Poll :9888 status until connection_active or 15s (children boot + connect).
+    status: dict[str, Any] | None = None
+    _deadline = time.monotonic() + 15.0
+    while time.monotonic() < _deadline:
+        status = _hermes_session_status(hermes_id)
+        if status and status.get("connection_active"):
+            break
+        time.sleep(1.0)
+
+    if status is None:
+        res.errors.append(f"REGISTERS/COMMUNICATES: :9888 status query failed for {hermes_id}")
+        print(f"    [REGISTERS/COMMUNICATES] ✗ :9888 status query failed ({hermes_id})")
+        return
+    if status.get("registered"):
         res.registered = True
-        print(f"    [REGISTERS] ✓ spawn() status=ok session_id={res.session_id[:8]}... "
-              f"(broker.register+verify_launch passed)")
-
-        def _in_claimed() -> bool:
-            rows = _db_query(DB_PATH,
-                "SELECT tmux_session_name FROM claimed_sessions "
-                "WHERE tmux_session_name = ? AND status = 'active'",
-                (spec.name,))
-            return bool(rows)
-
-        if _poll(_in_claimed, timeout_s=10.0):
-            print(f"    [REGISTERS] ✓ also in claimed_sessions (tmux_session_name={spec.name})")
-        else:
-            res.notes.append(
-                "claimed_sessions row not found in 10s (CC boot may still be starting)"
-            )
+        print(f"    [REGISTERS] ✓ {spec.name}: :9888 registered (hermes_id={hermes_id})")
     else:
-        res.errors.append("REGISTERS: spawn() failed — no session_id (broker.register not proven)")
-        print("    [REGISTERS] ✗ spawn() failed → session_id absent")
-
-
-def _v_plain_communicates(spec: NodeSpec, res: NodeResult) -> None:
-    """COMMUNICATES: spawn() status=ok ⇒ verify_launch(readiness=BOTH) saw connection_active.
-
-    Floor (non-vacuous): child that never connects → spawn() returns failed path → FAIL.
-    Source: tool_shim.py:862 verify_launch(readiness=ReadinessCheck.BOTH, key=connection_active).
-    """
-    if res.session_id:
+        res.errors.append(f"REGISTERS: :9888 not registered: {status}")
+        print(f"    [REGISTERS] ✗ :9888 not registered: {status}")
+    if status.get("connection_active"):
         res.communicated = True
-        print(f"    [COMMUNICATES] ✓ {spec.name}: status=ok → Hermes connection_active verified")
+        print(f"    [COMMUNICATES] ✓ :9888 connection_active (hermes_id={hermes_id})")
     else:
-        res.errors.append("COMMUNICATES: spawn() failed → connection_active not proven")
-        print("    [COMMUNICATES] ✗ spawn() failed → Hermes channel not proven")
+        res.errors.append(f"COMMUNICATES: :9888 connection not active: {status}")
+        print(f"    [COMMUNICATES] ✗ :9888 connection not active: {status}")
 
 
 def _v_crew_registers(spec: NodeSpec, res: NodeResult, crew_id: str) -> None:
@@ -624,27 +636,30 @@ async def _drive_taxonomy(results: dict[str, NodeResult]) -> dict[str, Any]:
         _ensure_isolated_session(_sess)
 
     # -----------------------------------------------------------------------
-    # Phase A: Plain-spawn nodes 1–7 (topological order)
+    # Phase A: Plain-spawn nodes 1–7 — drive the REAL issue_launch (path-2; Fix C decision)
     # -----------------------------------------------------------------------
-    print("\n[Phase A] Plain-spawn nodes 1–7 (tool_shim.spawn — real broker + tmux)")
+    # Fix C (pm 2026-05-30): the fleet spawns via issue_launch's steps (broker.register :9888
+    # + tmux + channel-connected `claude`), NOT tool_shim.spawn's verify_launch (path-1, whose
+    # REGISTERED registry_provider is UNWIRED in V3 — §12.4-class finding). Drive issue_launch
+    # directly + harness-verify (symmetric with crew/errand): pane alive + :9888 register/connect.
+    # The α tmux target + Fix-D HOME=$E2E_HOME are already set on the session.
+    print("\n[Phase A] Plain-spawn nodes 1–7 (REAL issue_launch — path-2; broker.register + tmux)")
+    _spawn_setup = _tool_shim.get_spawn_setup()  # production _LiveSpawnSetup (real launch)
     for spec in [s for s in TOPOLOGY if s.node_class == "plain-spawn"]:
         res = results[spec.name]
         print(f"\n  [{spec.name}] role={spec.role} parent={spec.parent}")
         try:
-            spawn_ret = await _tool_shim.spawn(spec.name, spec.role, parent_id=spec.parent)
-            if spawn_ret.get("status") == "ok":
-                res.session_id = spawn_ret.get("session_id", "")
-                print(f"    spawn() → status=ok session_id={res.session_id[:8]}...")
-            else:
-                res.errors.append(f"spawn() non-ok: {spawn_ret}")
-                print(f"    spawn() → {spawn_ret}")
+            launch_spec = await _spawn_setup.issue_launch(spec.name, spec.role, spec.parent)
+            res.session_id = launch_spec.session_id
+            _hermes_id = str(launch_spec.hermes_id)
+            print(f"    issue_launch() → session_id={res.session_id[:8]}... hermes_id={_hermes_id}")
         except Exception as exc:
-            res.errors.append(f"spawn() raised: {exc}")
-            print(f"    spawn() raised: {exc}")
+            res.errors.append(f"issue_launch() raised: {exc}")
+            print(f"    issue_launch() raised: {exc}")
+            continue
 
         _v_plain_launches(spec, res)
-        _v_plain_registers(spec, res)
-        _v_plain_communicates(spec, res)
+        _v_plain_hermes_status(spec, res, _hermes_id)
 
     # -----------------------------------------------------------------------
     # Phase B: Crew node 8 — create_crew (registry entity, NO pane)
