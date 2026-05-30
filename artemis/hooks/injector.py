@@ -27,7 +27,7 @@ from artemis._interfaces import HookContributionEntry, HookSemantic
 
 _log = logging.getLogger(__name__)
 
-# The 6 CC hook event keys Argus injects matcher groups for.
+# The 5 CC hook event keys Argus injects matcher groups for.
 # Order matches inviolable #4 (hook semantic discriminator).
 ARTEMIS_HOOK_EVENT_KEYS: tuple[str, ...] = (
     "PreToolUse",
@@ -35,19 +35,26 @@ ARTEMIS_HOOK_EVENT_KEYS: tuple[str, ...] = (
     "Stop",
     "UserPromptSubmit",
     "Notification",
-    "TodoWrite",
 )
 
 
-# Map from CC hook event key to the Argus shell script filename (relative).
-_SCRIPT_FILENAME_BY_EVENT_KEY: dict[str, str] = {
-    "PreToolUse": "artemis-pre-tool-use.sh",
-    "PostToolUse": "artemis-post-tool-use.sh",
-    "Stop": "artemis-stop.sh",
-    "UserPromptSubmit": "artemis-user-prompt-submit.sh",
-    "Notification": "artemis-notification.sh",
-    "TodoWrite": "artemis-todo-write.sh",
+# Map from CC hook event key to ordered (matcher, script-filename) tuples.
+# PostToolUse emits TWO groups: the catch-all "" + the TodoWrite-scoped group.
+_ARTEMIS_CANONICAL_GROUPS: dict[str, tuple[tuple[str, str], ...]] = {
+    "PreToolUse": (("", "artemis-pre-tool-use.sh"),),
+    "PostToolUse": (
+        ("", "artemis-post-tool-use.sh"),
+        ("TodoWrite", "artemis-todo-write.sh"),
+    ),
+    "Stop": (("", "artemis-stop.sh"),),
+    "UserPromptSubmit": (("", "artemis-user-prompt-submit.sh"),),
+    "Notification": (("", "artemis-notification.sh"),),
 }
+
+# All 6 canonical Argus script filenames — excludes them from plugin classification.
+_CANONICAL_SCRIPT_FILENAMES: frozenset[str] = frozenset(
+    fname for grps in _ARTEMIS_CANONICAL_GROUPS.values() for _, fname in grps
+)
 
 
 class SettingsCorruptedError(Exception):
@@ -116,10 +123,10 @@ def _is_plugin_command(
     prefix = str(artemis_project_dir / "hooks" / "artemis-")
     if not command.startswith(prefix):
         return False
-    # Subtract canonical Argus scripts (the 6 in ARTEMIS_HOOK_EVENT_KEYS map)
+    # Subtract canonical Argus scripts (the 6 in _CANONICAL_SCRIPT_FILENAMES)
     canonical_paths = {
         str(artemis_project_dir / "hooks" / fname)
-        for fname in _SCRIPT_FILENAME_BY_EVENT_KEY.values()
+        for fname in _CANONICAL_SCRIPT_FILENAMES
     }
     if command in canonical_paths:
         return False
@@ -154,14 +161,16 @@ def _group_has_plugin_command(group: dict[str, Any], artemis_project_dir: Path) 
     )
 
 
-def _artemis_matcher_group_for(event_key: str, artemis_project_dir: Path) -> dict[str, Any]:
-    """Build the canonical Argus matcher-group entry for a given event key.
-    Matcher empty-string = match all tools (CC convention)."""
-    script_path = str(artemis_project_dir / "hooks" / _SCRIPT_FILENAME_BY_EVENT_KEY[event_key])
-    return {
-        "matcher": "",
-        "hooks": [{"type": "command", "command": script_path}],
-    }
+def _artemis_matcher_groups_for(event_key: str, artemis_project_dir: Path) -> list[dict[str, Any]]:
+    """Build canonical Argus matcher-group entries for a given event key.
+    Returns one group per (matcher, script) tuple in _ARTEMIS_CANONICAL_GROUPS."""
+    return [
+        {
+            "matcher": matcher,
+            "hooks": [{"type": "command", "command": str(artemis_project_dir / "hooks" / script)}],
+        }
+        for matcher, script in _ARTEMIS_CANONICAL_GROUPS[event_key]
+    ]
 
 
 def _read_settings_or_empty(settings_path: Path) -> dict[str, Any]:
@@ -276,11 +285,11 @@ def inject_hooks(
                     "hooks": list(entry["hooks"]),  # defensive copy
                 })
 
-        # Final layout per memo §2(c): [user-groups, plugin-groups, canonical-Argus-group]
+        # Final layout per memo §2(c): [user-groups, plugin-groups, canonical-Argus-groups]
         hooks_section[event_key] = (
             user_groups
             + new_plugin_groups
-            + [_artemis_matcher_group_for(event_key, artemis_project_dir)]
+            + _artemis_matcher_groups_for(event_key, artemis_project_dir)
         )
 
         if was_present:

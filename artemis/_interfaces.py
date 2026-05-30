@@ -359,7 +359,6 @@ HookSemantic = Literal[
     "Stop",
     "UserPromptSubmit",
     "Notification",
-    "TodoWrite",
 ]
 """CC hook event keys (semantic state per inviolable #4 hybrid authority)."""
 

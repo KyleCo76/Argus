@@ -19,6 +19,6 @@ curl -fsS \
   -X POST \
   -H "X-Artemis-Token: ${ARTEMIS_SESSION_TOKEN:-}" \
   -H "Content-Type: application/json" \
-  -d "{\"event_type\":\"TodoWrite\",\"pane_tty\":\"${PANE_TTY}\",\"observed_at\":\"${OBSERVED_AT}\",\"payload\":{}}" \
+  -d "{\"event_type\":\"PostToolUse\",\"pane_tty\":\"${PANE_TTY}\",\"observed_at\":\"${OBSERVED_AT}\",\"payload\":{\"tool_name\":\"TodoWrite\"}}" \
   "${ARTEMIS_DAEMON_URL}/hooks/event" \
   > /dev/null 2>&1 || true

@@ -40,7 +40,6 @@ HookEventType = Literal[
     "Stop",
     "UserPromptSubmit",
     "Notification",
-    "TodoWrite",
 ]
 
 
