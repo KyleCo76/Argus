@@ -231,8 +231,12 @@ sleep 5
 # Phase 6: assert_clean_gate (16 criteria)
 # ---------------------------------------------------------------------------
 _step "Phase 6: assert_clean_gate"
-HOME="${E2E_HOME}" "${VENV_PYTHON}" "${E2E_DIR}/assert_clean_gate.py"
-GATE_RC=$?
+# set-e-safety: run_e2e sources setup.sh (set -euo pipefail) → set -e is active here.
+# A bare non-zero exit (the gate returns 2 on YELLOW) would abort before GATE_RC capture,
+# skipping Phase-7 + the ⑬ re-check + verdict. `|| GATE_RC=$?` is a tested command (set-e-safe)
+# and captures the real exit code. (Mirrors the run_stressor hardening.)
+GATE_RC=0
+HOME="${E2E_HOME}" "${VENV_PYTHON}" "${E2E_DIR}/assert_clean_gate.py" || GATE_RC=$?
 GATE_YELLOW=0
 if [[ "${GATE_RC}" -eq 2 ]]; then
     _info "Clean gate = YELLOW (labeled-gap, e.g. ④ daemon-hook-ingestion) — not a hard fail, not cutover-ready"
