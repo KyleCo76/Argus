@@ -257,11 +257,19 @@ fi
 # Report skip-annotated verdict (SKIP ≠ PASS — CEO §13 gate-arithmetic)
 STRESSOR_PASS_COUNT=$(( 7 - STRESSOR_FAIL - STRESSOR_SKIP_COUNT ))
 if [[ "${STRESSOR_SKIP_COUNT}" -gt 0 ]]; then
-    echo -e "${GREEN}========================================================${NC}"
-    echo -e "${GREEN}  E2E PASS — Artemis V3 cutover-ready (${ELAPSED}s)       ${NC}"
-    echo -e "${GREEN}  All 16 clean-gate criteria met.                        ${NC}"
-    echo -e "${YELLOW}  stressors: ${STRESSOR_PASS_COUNT} PASS + ${STRESSOR_SKIP_COUNT} SKIP (${STRESSOR_SKIP_NAMES# }, flagged) ${NC}"
-    echo -e "${GREEN}========================================================${NC}"
+    # SKIP ≠ PASS (CEO §13 gate-arithmetic). A-S12 maps to clean-gate criterion ⑮ (MCP-resources
+    # caller-scoping), which passes VACUOUSLY when A-S12 is skipped (no scope-leak events to find) —
+    # NOT a genuine pass. This is a PARTIAL gate: the headline MUST NOT read green / "cutover-ready" /
+    # "All 16 met" (false-green). YELLOW + honest N-1/N so a skim/grep for PASS/cutover-ready stays clean.
+    GATE_MET=$(( 16 - STRESSOR_SKIP_COUNT ))
+    echo -e "${YELLOW}========================================================${NC}"
+    echo -e "${YELLOW}  E2E COMPLETED — NOT a full clean-gate (${ELAPSED}s)${NC}"
+    echo -e "${YELLOW}  ${GATE_MET}/16 clean-gate criteria genuinely met + ${STRESSOR_SKIP_COUNT} FLAGGED-SKIP:${STRESSOR_SKIP_NAMES}${NC}"
+    echo -e "${YELLOW}  criterion ⑮ (MCP-resources caller-scoping) = A-S12 SKIP — daemon-resource${NC}"
+    echo -e "${YELLOW}  caller-scoping NOT exercised; deferred scope-question (with Kyle, #51-class).${NC}"
+    echo -e "${YELLOW}  Phase-5 stressors: ${STRESSOR_PASS_COUNT} PASS + ${STRESSOR_SKIP_COUNT} SKIP (flagged).${NC}"
+    echo -e "${YELLOW}  Cutover gate clean MODULO the flagged skip — pending the A-S12 scope-resolution.${NC}"
+    echo -e "${YELLOW}========================================================${NC}"
 else
     echo -e "${GREEN}========================================================${NC}"
     echo -e "${GREEN}  E2E PASS — Artemis V3 cutover-ready (${ELAPSED}s)       ${NC}"
