@@ -355,15 +355,23 @@ def check_criterion_14() -> CriterionResult:
 
 
 def check_criterion_15() -> CriterionResult:
-    """⑮ MCP resources caller-scoped+correct from every level+crew, zero leakage."""
+    """⑮ MCP resources caller-scoped, zero leakage — Artemis audit_log + Hermes H-S3 artifact."""
     scope_leaks = _db_query(
         "SELECT COUNT(*) as cnt FROM audit_log "
         "WHERE event_type = 'mcp_resource.scope_leak' OR event_type LIKE '%cross_scope%'"
     )
     leak_count = scope_leaks[0]["cnt"] if scope_leaks else 0
     if leak_count > 0:
-        return False, f"MCP resource scope leak(s): {leak_count} event(s)"
-    return True, "zero scope leaks in audit_log"
+        return False, f"Artemis MCP resource scope leak(s): {leak_count} event(s)"
+    # Hermes side (H-S3, GAP-T4): artifact h_s1_s2_s3_s7.h_s3 == "PASS"
+    art = _load_hermes_artifact()
+    if not art:
+        return False, "hermes artifact absent — H-S3 MCP-resource not verified"
+    h = art.get("h_s1_s2_s3_s7")
+    h3 = h.get("h_s3") if isinstance(h, dict) else None
+    if h3 != "PASS":
+        return False, f"H-S3 MCP-resource FAIL/absent: h_s3={h3!r}"
+    return True, "zero scope leaks (Artemis audit_log + Hermes H-S3=PASS)"
 
 
 def check_criterion_16() -> CriterionResult:
