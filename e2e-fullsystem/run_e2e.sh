@@ -324,7 +324,7 @@ if [[ "${STRESSOR_SKIP_COUNT}" -gt 0 ]] || [[ "${GATE_YELLOW}" -eq 1 ]]; then
     fi
     if [[ "${GATE_YELLOW}" -eq 1 ]]; then
         echo -e "${YELLOW}  criterion ④ = YELLOW labeled-gap — daemon hook-ingestion non-functional for the${NC}"
-        echo -e "${YELLOW}  Hermes-reg fleet (register_session zero prod callers → 401 at ingress); Kyle #51-disposition GATE.${NC}"
+        echo -e "${YELLOW}  Hermes-reg fleet (register_session zero prod callers → 401 at ingress); ACCEPTED #51-dormant (Kyle ruled).${NC}"
         echo -e "${YELLOW}  The TWO YELLOW items = ④ labeled-gap + A-S12 flagged-skip (⑮). NOT 16/16 green.${NC}"
     fi
     echo -e "${YELLOW}========================================================${NC}"

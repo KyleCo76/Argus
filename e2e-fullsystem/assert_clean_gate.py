@@ -214,9 +214,10 @@ def check_criterion_4() -> CriterionResult:
         DriftDetector config-scan (A-S3 PASSED) + Hermes + ps-scan, which does NOT route through it.
     (3) HOW THE LABELED-GAP HONORS THE INTENT (does NOT weaken): affirms breadth (children ARE
         wired to fire — the 5 Argus groups) + names the EXACT blocking mechanism (register_session
-        zero-caller → 401 at ingress), NOT "by design"; leaves ④ YELLOW with disposition OPEN;
-        truthfully reports end-to-end firing-to-daemon is NOT achieved for the fleet, and WHY.
-        ④ is YELLOW, never green.
+        zero-caller → 401 at ingress), NOT "by design"; leaves ④ YELLOW with its disposition now
+        ACCEPTED #51-dormant (Kyle ruled — documented accepted-gap, deferred to #51); truthfully
+        reports end-to-end firing-to-daemon is NOT achieved for the fleet, and WHY. ④ stays
+        YELLOW (accepted-dormant residual), never green.
     """
     expected: set[str] = set(_ARTEMIS_HOOK_EVENT_KEYS)
     settings = _read_settings()
@@ -241,9 +242,9 @@ def check_criterion_4() -> CriterionResult:
         " POST is 401-rejected at XArtemisTokenAuthMiddleware (mcp_server.py:145-160) before"
         " reaching any handler/queue/observer → daemon hook-ingestion is non-functional for the"
         " Hermes-registered fleet. 5-key Argus wiring (breadth) PRESENT; runtime firing-to-daemon"
-        " (depth) NOT achieved. Classified defect-CANDIDATE pending Kyle #51-disposition; coheres"
-        " with the #51-deferred governed daemon-session surface (⑤ claimed_sessions / ④ observer"
-        " is_claimed / ⑯ governed-MCP gated-closed)."
+        " (depth) NOT achieved. Disposition ACCEPTED #51-dormant (Kyle ruled — documented"
+        " accepted-gap, deferred to #51); coheres with the #51-deferred governed daemon-session"
+        " surface (⑤ claimed_sessions / ④ observer is_claimed / ⑯ governed-MCP gated-closed)."
     )
 
 
