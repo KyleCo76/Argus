@@ -33,6 +33,20 @@ export ARTEMIS_SPAWN_TMUX_SESSION="artemis-e2e"
 export E2E_HERMES_URL="http://127.0.0.1:9888"
 export E2E_HERMES_DRIVER=""  # set by PM-Hermes before stressors run
 
+# HERMES_BROKER_SECRET: DETERMINISTIC provisioning (re-run#11 root-cause fix item 3). PM-Hermes
+# writes its CURRENT :9888 broker-secret (EXPORT-FORM, 0600) to this PERSISTENT gitignored file at
+# :9888-(re)start — persistent so it survives the .run teardown + a fresh invocation shell (NOT
+# under ${E2E}, which is created-late + torn-down). We SOURCE it so the harness broker.register(:9888)
+# authenticates (get_broker reads it env-only). If absent, the preflight FAIL-CLOSED guard aborts.
+BROKER_SECRET_FILE="${E2E_ROOT}/.hermes-broker-secret"
+if [[ -f "${BROKER_SECRET_FILE}" ]]; then
+    # shellcheck disable=SC1090
+    source "${BROKER_SECRET_FILE}"   # export-form: sets+exports HERMES_BROKER_SECRET (value never echoed)
+    echo "[setup] Sourced HERMES_BROKER_SECRET from ${BROKER_SECRET_FILE} (preflight verifies non-empty)"
+else
+    echo "[setup] WARNING: ${BROKER_SECRET_FILE} absent — HERMES_BROKER_SECRET unset; preflight WILL ABORT (PM-Hermes must write its :9888 broker-secret there)"
+fi
+
 echo "[setup] Creating E2E directory tree..."
 rm -rf "${E2E}" "${E2E_HOME}"
 mkdir -p "${E2E}/data" "${E2E}/.artemis" "${E2E}/run" "${E2E}/logs"
@@ -120,6 +134,9 @@ export ARTEMIS_PROJECT_DIR="${ARTEMIS_PROJECT_DIR}"
 export E2E_TMUX_SESSION="${E2E_TMUX_SESSION}"
 export ARTEMIS_SPAWN_TMUX_SESSION="${ARTEMIS_SPAWN_TMUX_SESSION}"
 export E2E_HERMES_URL="${E2E_HERMES_URL}"
+# HERMES_BROKER_SECRET: SOURCE the 0600 secret file (re-export for sub-shells/teardown without
+# embedding the value in this 644 env.sh). Guarded so a missing file degrades to the preflight ABORT.
+[ -f "${E2E_ROOT}/.hermes-broker-secret" ] && . "${E2E_ROOT}/.hermes-broker-secret"
 ENVFILE
 chmod 644 "${E2E}/env.sh"
 
