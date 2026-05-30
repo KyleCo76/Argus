@@ -1,6 +1,6 @@
 """a_s7_lifecycle.py — A-S7: Lifecycle ops on real children.
 
-Exercise compact / interrupt / close on children (e2e-wk-b).
+Exercise compact / interrupt / close on children (e2e-tl-b).
 Verifies each routes correctly:
   - compact → /compact send-keys to CC pane
   - interrupt → Ctrl+C to CC pane
@@ -28,7 +28,7 @@ DB_PATH = Path(ARTEMIS_DATA_DIR) / "artemis.db" if ARTEMIS_DATA_DIR else E2E / "
 TMUX_SESSION = os.environ.get("E2E_TMUX_SESSION", "artemis-e2e")
 DAEMON_URL = f"http://127.0.0.1:{ARTEMIS_PORT}"
 
-LIFECYCLE_TARGET = "e2e-wk-b"
+LIFECYCLE_TARGET = "e2e-tl-b"
 
 
 def _db_query(sql: str, params: tuple[Any, ...] = ()) -> list[dict[str, Any]]:

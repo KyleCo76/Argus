@@ -119,7 +119,7 @@ def assert_crash_detect_restart(timeout_s: float = 90.0) -> dict[str, Any]:
     restart_rows = _db_query(
         "SELECT * FROM audit_log "
         "WHERE event_type IN ('supervisor.restart_attempt', 'session.restart') "
-        "ORDER BY created_at ASC LIMIT 1"
+        "ORDER BY ts ASC LIMIT 1"
     )
     if restart_rows:
         restart_delay = time.monotonic() - crash_time

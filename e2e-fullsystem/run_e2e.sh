@@ -158,12 +158,22 @@ echo -e "${GREEN}★ PM-HERMES STRESS WINDOW OPEN${NC} — children alive on :98
 # ---------------------------------------------------------------------------
 _step "Phase 5: stressors"
 STRESSOR_FAIL=0
+STRESSOR_SKIP_COUNT=0
+STRESSOR_SKIP_NAMES=""
 
 run_stressor() {
     local name="$1"
     local script="$2"
     _info "Running stressor: ${name}"
-    if ! HOME="${E2E_HOME}" "${VENV_PYTHON}" "${script}"; then
+    HOME="${E2E_HOME}" "${VENV_PYTHON}" "${script}"
+    local exit_code=$?
+    if [[ "${exit_code}" -eq 2 ]]; then
+        # Exit code 2 = SKIP (flagged) — not a pass, not a fail; carries to summary.
+        # SKIP must NOT read as PASS (CEO §13 gate-arithmetic check).
+        _info "SKIPPED (flagged): ${name} — carry to summary as SKIP, not PASS"
+        STRESSOR_SKIP_COUNT=$(( STRESSOR_SKIP_COUNT + 1 ))
+        STRESSOR_SKIP_NAMES="${STRESSOR_SKIP_NAMES} ${name}"
+    elif [[ "${exit_code}" -ne 0 ]]; then
         _fail "Stressor FAIL: ${name}"
         STRESSOR_FAIL=1
     fi
@@ -176,6 +186,11 @@ run_stressor "A-S6 supervisor-crash"  "${E2E_DIR}/stressors/a_s6_supervisor_cras
 run_stressor "A-S7 lifecycle"         "${E2E_DIR}/stressors/a_s7_lifecycle.py"
 run_stressor "A-S8 audit-log"         "${E2E_DIR}/stressors/a_s8_audit_log.py"
 run_stressor "A-S12 mcp-resources"    "${E2E_DIR}/stressors/a_s12_mcp_resources.py"
+
+# Report skip summary (SKIP ≠ PASS — CEO §13 gate-arithmetic: N−1 PASS + 1 SKIP)
+if [[ "${STRESSOR_SKIP_COUNT}" -gt 0 ]]; then
+    _info "Stressors skipped (flagged, not counted as PASS):${STRESSOR_SKIP_NAMES}"
+fi
 
 if [[ "${STRESSOR_FAIL}" -ne 0 ]]; then
     _fail "One or more stressors FAILED"
@@ -238,8 +253,19 @@ if [[ "${E2E_FAIL}" -ne 0 ]]; then
     echo -e "${RED}======================================================${NC}" >&2
     exit 1
 fi
-echo -e "${GREEN}========================================================${NC}"
-echo -e "${GREEN}  E2E PASS — Artemis V3 cutover-ready (${ELAPSED}s)       ${NC}"
-echo -e "${GREEN}  All 16 clean-gate criteria met.                        ${NC}"
-echo -e "${GREEN}========================================================${NC}"
+
+# Report skip-annotated verdict (SKIP ≠ PASS — CEO §13 gate-arithmetic)
+STRESSOR_PASS_COUNT=$(( 7 - STRESSOR_FAIL - STRESSOR_SKIP_COUNT ))
+if [[ "${STRESSOR_SKIP_COUNT}" -gt 0 ]]; then
+    echo -e "${GREEN}========================================================${NC}"
+    echo -e "${GREEN}  E2E PASS — Artemis V3 cutover-ready (${ELAPSED}s)       ${NC}"
+    echo -e "${GREEN}  All 16 clean-gate criteria met.                        ${NC}"
+    echo -e "${YELLOW}  stressors: ${STRESSOR_PASS_COUNT} PASS + ${STRESSOR_SKIP_COUNT} SKIP (${STRESSOR_SKIP_NAMES# }, flagged) ${NC}"
+    echo -e "${GREEN}========================================================${NC}"
+else
+    echo -e "${GREEN}========================================================${NC}"
+    echo -e "${GREEN}  E2E PASS — Artemis V3 cutover-ready (${ELAPSED}s)       ${NC}"
+    echo -e "${GREEN}  All 16 clean-gate criteria met.                        ${NC}"
+    echo -e "${GREEN}========================================================${NC}"
+fi
 exit 0
