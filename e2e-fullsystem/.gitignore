@@ -1,0 +1,9 @@
+# E2E runtime scratch — never committed
+.run/
+venv/
+*.pyc
+__pycache__/
+*.egg-info/
+.eggs/
+dist/
+build/

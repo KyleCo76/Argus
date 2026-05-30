@@ -1,0 +1,179 @@
+#!/usr/bin/env bash
+# run_e2e.sh — Top-level E2E orchestrator for Artemis V3 full-system test.
+# DO NOT RUN until [KYLE-GO]: A/B/C gate-2-clean + harness gate-2-clean + CEO/Kyle go.
+#
+# Execution phases:
+#   1. setup        → create E2E env + seed auth + export isolation
+#   1.5 preflight   → ABORT on red (live-~ contact) — FAIL-CLOSED gate
+#   2. install_litmus → 3-bug litmus (A/B/C); STOP on failure
+#   3. daemon-up    → start V3 daemon on 8799 (isolated)
+#   4. spawn_taxonomy → launch 11 sessions + verify
+#   5. stressors    → A-S3..S8, S12; Hermes via seam
+#   6. assert       → evaluate 15 criteria
+#   7. teardown     → scrub auth + remove E2E tree + diff-check
+#
+# FAIL-CLOSED: if preflight ABORTS, script exits before any install/write.
+set -uo pipefail
+
+REPO_ROOT="/home/claude/Projects/kyle-projects/argus"
+E2E_DIR="${REPO_ROOT}/e2e-fullsystem"
+E2E="${E2E_DIR}/.run"
+E2E_HOME="${E2E}/home"
+VENV_PYTHON="${E2E}/venv/bin/python"
+
+RED='\033[0;31m'
+GREEN='\033[0;32m'
+YELLOW='\033[1;33m'
+NC='\033[0m'
+
+_step()  { echo -e "\n${GREEN}=== $* ===${NC}"; }
+_info()  { echo -e "${YELLOW}[run_e2e]${NC} $*"; }
+_fail()  { echo -e "${RED}[run_e2e FAIL]${NC} $*" >&2; }
+
+E2E_FAIL=0
+START_TIME=$(date +%s)
+
+trap_teardown() {
+    local exit_code=$?
+    if [[ "${exit_code}" -ne 0 ]]; then
+        _fail "E2E failed with exit code ${exit_code} — running teardown"
+    fi
+    # Always run teardown to avoid leftover state
+    if [[ -f "${E2E_DIR}/teardown.sh" ]]; then
+        bash "${E2E_DIR}/teardown.sh" || true
+    fi
+}
+trap trap_teardown EXIT
+
+# ---------------------------------------------------------------------------
+# Phase 1: setup
+# ---------------------------------------------------------------------------
+_step "Phase 1: setup"
+source "${E2E_DIR}/setup.sh"
+
+# ---------------------------------------------------------------------------
+# Phase 1.5: preflight — ABORT on red (FAIL-CLOSED)
+# ---------------------------------------------------------------------------
+_step "Phase 1.5: preflight (FAIL-CLOSED isolation guard)"
+if ! bash "${E2E_DIR}/preflight.sh"; then
+    _fail "PREFLIGHT ABORT — isolation not verified. Halting before any install/write."
+    exit 1
+fi
+_info "Preflight PASS — proceeding."
+
+# ---------------------------------------------------------------------------
+# Phase 2: install + litmus (3-bug check A/B/C)
+# ---------------------------------------------------------------------------
+_step "Phase 2: install_litmus (A/B/C)"
+if ! bash "${E2E_DIR}/install_litmus.sh"; then
+    _fail "Litmus FAIL — A/B/C not all clean. Fix patches before proceeding."
+    exit 1
+fi
+
+# ---------------------------------------------------------------------------
+# Phase 3: daemon-up on 8799
+# ---------------------------------------------------------------------------
+_step "Phase 3: daemon-up on port 8799"
+_info "Starting V3 daemon on port ${ARTEMIS_PORT:-8799}..."
+HOME="${E2E_HOME}" \
+ARTEMIS_PORT="${ARTEMIS_PORT:-8799}" \
+ARTEMIS_DATA_DIR="${ARTEMIS_DATA_DIR}" \
+ARTEMIS_CONFIG_DIR="${ARTEMIS_CONFIG_DIR}" \
+ARTEMIS_SETTINGS_PATH="${ARTEMIS_SETTINGS_PATH}" \
+ARTEMIS_PLUGINS_DIR="${ARTEMIS_PLUGINS_DIR}" \
+ARTEMIS_PROJECT_DIR="${ARTEMIS_PROJECT_DIR}" \
+"${VENV_PYTHON}" -m artemis.daemon.server \
+    > "${E2E}/logs/daemon_run.log" 2>&1 &
+DAEMON_PID=$!
+echo "${DAEMON_PID}" > "${E2E}/run/daemon.pid"
+
+# Wait for daemon ready (up to 15s)
+DAEMON_READY=0
+for i in $(seq 1 30); do
+    sleep 0.5
+    if grep -q "READY=1\|Uvicorn running\|Application startup complete" \
+        "${E2E}/logs/daemon_run.log" 2>/dev/null; then
+        DAEMON_READY=1
+        break
+    fi
+    if ! kill -0 "${DAEMON_PID}" 2>/dev/null; then
+        break
+    fi
+done
+
+if [[ "${DAEMON_READY}" -eq 0 ]]; then
+    _fail "Daemon failed to boot on port ${ARTEMIS_PORT:-8799}"
+    exit 1
+fi
+_info "Daemon running (PID=${DAEMON_PID})"
+
+# ---------------------------------------------------------------------------
+# Phase 4: spawn_taxonomy (requires KYLE-GO — 11 CC sessions)
+# ---------------------------------------------------------------------------
+_step "Phase 4: spawn_taxonomy (~11 sessions)"
+if ! HOME="${E2E_HOME}" "${VENV_PYTHON}" "${E2E_DIR}/spawn_taxonomy.py"; then
+    _fail "spawn_taxonomy FAIL"
+    E2E_FAIL=1
+fi
+
+# ---------------------------------------------------------------------------
+# Phase 5: stressors
+# ---------------------------------------------------------------------------
+_step "Phase 5: stressors"
+STRESSOR_FAIL=0
+
+run_stressor() {
+    local name="$1"
+    local script="$2"
+    _info "Running stressor: ${name}"
+    if ! HOME="${E2E_HOME}" "${VENV_PYTHON}" "${script}"; then
+        _fail "Stressor FAIL: ${name}"
+        STRESSOR_FAIL=1
+    fi
+}
+
+run_stressor "A-S3 hooks-fire-E2E"    "${E2E_DIR}/stressors/a_s3_hooks_fire_e2e.py"
+run_stressor "A-S4 RouterGate-ACL"    "${E2E_DIR}/stressors/a_s4_routergate_acl.py"
+run_stressor "A-S5 budget-ladder"     "${E2E_DIR}/stressors/a_s5_budget_ladder.py"
+run_stressor "A-S6 supervisor-crash"  "${E2E_DIR}/stressors/a_s6_supervisor_crash.py"
+run_stressor "A-S7 lifecycle"         "${E2E_DIR}/stressors/a_s7_lifecycle.py"
+run_stressor "A-S8 audit-log"         "${E2E_DIR}/stressors/a_s8_audit_log.py"
+run_stressor "A-S12 mcp-resources"    "${E2E_DIR}/stressors/a_s12_mcp_resources.py"
+
+if [[ "${STRESSOR_FAIL}" -ne 0 ]]; then
+    _fail "One or more stressors FAILED"
+    E2E_FAIL=1
+fi
+
+# ---------------------------------------------------------------------------
+# Phase 6: assert_clean_gate (15 criteria)
+# ---------------------------------------------------------------------------
+_step "Phase 6: assert_clean_gate"
+if ! HOME="${E2E_HOME}" "${VENV_PYTHON}" "${E2E_DIR}/assert_clean_gate.py"; then
+    _fail "Clean gate FAIL — E2E not cutover-ready"
+    E2E_FAIL=1
+fi
+
+# ---------------------------------------------------------------------------
+# Phase 7: teardown (handled by EXIT trap)
+# ---------------------------------------------------------------------------
+_step "Phase 7: teardown (via EXIT trap)"
+
+# ---------------------------------------------------------------------------
+# Final verdict
+# ---------------------------------------------------------------------------
+END_TIME=$(date +%s)
+ELAPSED=$((END_TIME - START_TIME))
+echo ""
+if [[ "${E2E_FAIL}" -ne 0 ]]; then
+    echo -e "${RED}======================================================${NC}" >&2
+    echo -e "${RED}  E2E FAIL — not cutover-ready (elapsed: ${ELAPSED}s)  ${NC}" >&2
+    echo -e "${RED}  Fix failures + re-run.                               ${NC}" >&2
+    echo -e "${RED}======================================================${NC}" >&2
+    exit 1
+fi
+echo -e "${GREEN}========================================================${NC}"
+echo -e "${GREEN}  E2E PASS — Artemis V3 cutover-ready (${ELAPSED}s)       ${NC}"
+echo -e "${GREEN}  All 15 clean-gate criteria met.                        ${NC}"
+echo -e "${GREEN}========================================================${NC}"
+exit 0
