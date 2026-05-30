@@ -9,7 +9,7 @@
 #   3. daemon-up    → start V3 daemon on 8799 (isolated)
 #   4. spawn_taxonomy → launch 11 sessions + verify
 #   5. stressors    → A-S3..S8, S12; Hermes via seam
-#   6. assert       → evaluate 15 criteria
+#   6. assert       → evaluate 16 criteria (incl. ⑯ path-1 negative-assert)
 #   7. teardown     → scrub auth + remove E2E tree + diff-check
 #
 # FAIL-CLOSED: if preflight ABORTS, script exits before any install/write.
@@ -141,6 +141,19 @@ if [[ "${E2E_FAIL}" -ne 0 ]]; then
 fi
 
 # ---------------------------------------------------------------------------
+# Phase 4.5: PM-Hermes stress WINDOW-OPEN signal (children alive on :9888)
+# ---------------------------------------------------------------------------
+# Phase-4 succeeded → the spawned hierarchy is live (children on :9888, daemon
+# :8799 up, e2e-wk-a = the H-S5/S6 disconnect/reconnect target). Clear any stale
+# sentinel from a prior aborted run (else the Phase-5.5 barrier would false-release),
+# then emit a distinct marker so the run-coord (pm-artemis) signals PM-Hermes GO to
+# run the H-stressors CONCURRENTLY with the A-row stressors below. The Phase-5.5
+# barrier waits for PM-Hermes's done-sentinel before the Phase-6 gate.
+HERMES_SENTINEL="${E2E}/.hermes_stress_done"
+rm -f "${HERMES_SENTINEL}"
+echo -e "${GREEN}★ PM-HERMES STRESS WINDOW OPEN${NC} — children alive on :9888; daemon :8799 up; e2e-wk-a = H-S5/S6 target"
+
+# ---------------------------------------------------------------------------
 # Phase 5: stressors
 # ---------------------------------------------------------------------------
 _step "Phase 5: stressors"
@@ -176,7 +189,30 @@ if [[ "${E2E_FAIL}" -ne 0 ]]; then
 fi
 
 # ---------------------------------------------------------------------------
-# Phase 6: assert_clean_gate (15 criteria)
+# Phase 5.5: PM-Hermes H-stress BARRIER (FAIL-FAST, non-vacuous, bounded)
+# ---------------------------------------------------------------------------
+# Criteria ⑥⑦⑨ read audit_log rows that PM-Hermes's H-stressors populate (after
+# the WINDOW-OPEN above, before Phase-7 teardown kills the children). Wait for
+# PM-Hermes's done-sentinel before the Phase-6 gate — else ⑥⑦⑨ false-FAIL on a
+# straight-through run. Bounded poll (no infinite wait — banked until-loop-stall
+# doctrine); timeout → FAIL (NON-VACUOUS: a missing sentinel fails the run, never
+# default-passes). PM-Hermes touches ${HERMES_SENTINEL} on H-stress completion.
+_step "Phase 5.5: PM-Hermes H-stress barrier"
+HERMES_BARRIER_TIMEOUT="${HERMES_BARRIER_TIMEOUT:-600}"
+_info "Waiting up to ${HERMES_BARRIER_TIMEOUT}s for PM-Hermes sentinel: ${HERMES_SENTINEL}"
+_barrier_deadline=$(( $(date +%s) + HERMES_BARRIER_TIMEOUT ))
+while [[ ! -f "${HERMES_SENTINEL}" ]]; do
+    if [[ "$(date +%s)" -ge "${_barrier_deadline}" ]]; then
+        _fail "PM-Hermes H-stress sentinel not received in ${HERMES_BARRIER_TIMEOUT}s (${HERMES_SENTINEL}) — criteria 6/7/9 would false-fail; aborting (FAIL-FAST)."
+        exit 1
+    fi
+    sleep 5
+done
+_info "PM-Hermes sentinel received — settling 5s for async audit-write flush, then Phase-6."
+sleep 5
+
+# ---------------------------------------------------------------------------
+# Phase 6: assert_clean_gate (16 criteria)
 # ---------------------------------------------------------------------------
 _step "Phase 6: assert_clean_gate"
 if ! HOME="${E2E_HOME}" "${VENV_PYTHON}" "${E2E_DIR}/assert_clean_gate.py"; then
@@ -204,6 +240,6 @@ if [[ "${E2E_FAIL}" -ne 0 ]]; then
 fi
 echo -e "${GREEN}========================================================${NC}"
 echo -e "${GREEN}  E2E PASS — Artemis V3 cutover-ready (${ELAPSED}s)       ${NC}"
-echo -e "${GREEN}  All 15 clean-gate criteria met.                        ${NC}"
+echo -e "${GREEN}  All 16 clean-gate criteria met.                        ${NC}"
 echo -e "${GREEN}========================================================${NC}"
 exit 0
