@@ -180,7 +180,7 @@ run_stressor() {
     fi
 }
 
-run_stressor "A-S3 hooks-fire-E2E"    "${E2E_DIR}/stressors/a_s3_hooks_fire_e2e.py"
+run_stressor "A-S3 drift-detection-observability" "${E2E_DIR}/stressors/a_s3_hooks_fire_e2e.py"
 run_stressor "A-S4 RouterGate-ACL"    "${E2E_DIR}/stressors/a_s4_routergate_acl.py"
 run_stressor "A-S5 budget-ladder"     "${E2E_DIR}/stressors/a_s5_budget_ladder.py"
 run_stressor "A-S6 supervisor-restart-backoff" "${E2E_DIR}/stressors/a_s6_supervisor_crash.py"
