@@ -1,34 +1,37 @@
-"""a_s6_supervisor_crash.py — A-S6: Supervisor crash-detect + restart-backoff.
+"""a_s6_supervisor_crash.py — A-S6: Supervisor failure-detect + restart-backoff.
 
-Kill a child process (e2e-wk-b) → supervisor on_exit → restart policy (backoff)
-→ re-spawn. Verifies crash detected + restart fires w/ backoff curve + max-5/60s
-gate honored + audit rows.
+Assertion sink: ``audit_log`` ``event_type='state_transition'`` (plugin supervisor).
+
+Asserts the spawn-FAILURE restart-backoff path (the E2E's plugins fail their
+external-daemon dep). The on_exit-HEALTHY-crash trigger is a labeled gap
+(F-a6, deferred). NOT a phantom — reads the real ``state_transition`` sink.
 
 Pass criterion (A-S6):
-  - crash detected (supervisor on_exit fires)
-  - restart fired w/ backoff curve
-  - max-5/60s gate honored
-  - audit rows written
+  - supervisor detected spawn-failure (spawning→failed_backoff)
+  - restart-backoff curve asserted SPECIFICALLY: delays ≈ 1,2,4,8,16s (±1s)
+  - ≥3 restart cycles (non-vacuous curve verification)
+  - max-5/60s gate honored (no rolling 60s window exceeds 5 restarts)
+  - ≥6 state_transition audit rows for the target plugin
 """
 from __future__ import annotations
 
+import json
 import os
-import signal
 import sqlite3
-import subprocess
 import sys
-import time
 from pathlib import Path
 from typing import Any
 
 E2E = Path(os.environ.get("E2E", ""))
 ARTEMIS_DATA_DIR = os.environ.get("ARTEMIS_DATA_DIR", "")
 DB_PATH = Path(ARTEMIS_DATA_DIR) / "artemis.db" if ARTEMIS_DATA_DIR else E2E / "data" / "artemis.db"
-TMUX_SESSION = os.environ.get("E2E_TMUX_SESSION", "artemis-e2e")
 
-CRASH_TARGET_SESSION = "e2e-wk-b"
-MAX_RESTARTS = 5
-WINDOW_SECS = 60
+# Documented supervisor contract (artemis/plugin/state_machine.py:26-29) — assert AGAINST it.
+_BACKOFF_CURVE_PREFIX = (1, 2, 4, 8, 16)   # _BACKOFF_CURVE[0:5]
+_MAX_RESTARTS_PER_WINDOW = 5
+_RESTART_WINDOW_SECONDS = 60.0
+_MIN_RESTART_CYCLES = 3                     # need >=3 cycles to prove the increasing curve
+_TS_TOL = 1                                 # integer-second ts rounding tolerance
 
 
 def _db_query(sql: str, params: tuple[Any, ...] = ()) -> list[dict[str, Any]]:
@@ -40,134 +43,212 @@ def _db_query(sql: str, params: tuple[Any, ...] = ()) -> list[dict[str, Any]]:
         return [dict(r) for r in rows]
 
 
-def _poll(predicate: Any, timeout_s: float, interval_s: float = 1.0) -> bool:
-    deadline = time.monotonic() + timeout_s
-    while time.monotonic() < deadline:
-        if predicate():
-            return True
-        time.sleep(interval_s)
-    return False
+def assert_supervisor_restart_backoff() -> dict[str, Any]:
+    """Assert the V3 plugin-supervisor restart-backoff curve at the state_transition audit sink.
 
-
-def _kill_session_processes(session_name: str) -> bool:
-    """Kill all processes in the named tmux window (simulates crash)."""
-    r = subprocess.run(
-        ["tmux", "list-panes", "-t", f"{TMUX_SESSION}:{session_name}",
-         "-F", "#{pane_pid}"],
-        capture_output=True, text=True, check=False,
-    )
-    if r.returncode != 0 or not r.stdout.strip():
-        return False
-    for pid_str in r.stdout.strip().splitlines():
-        try:
-            pid = int(pid_str.strip())
-            # Kill the pane's process group to simulate a crash
-            os.killpg(os.getpgid(pid), signal.SIGKILL)
-        except (ProcessLookupError, PermissionError, ValueError):
-            # Best-effort; process may already be gone
-            pass
-    return True
-
-
-def assert_crash_detect_restart(timeout_s: float = 90.0) -> dict[str, Any]:
-    """Kill e2e-wk-b and verify supervisor detects + attempts restart."""
+    Reads state_transition rows (the REAL sink), groups by plugin_id,
+    extracts restart cycles and ts-delta-derived backoff delays, and
+    asserts the SPECIFIC exponential curve (1,2,4,8,16s ±1s tolerance),
+    non-vacuous cycle count, and max-restart gate.
+    """
     results: dict[str, Any] = {
         "pass": False,
-        "crash_detected": False,
-        "restart_fired": False,
-        "backoff_honored": False,
+        "failure_detected": False,
+        "restart_backoff_curve_ok": False,
         "max_restart_gate_honored": True,
+        "target_plugin": None,
+        "restart_cycle_count": 0,
+        "backoff_delays": [],
         "audit_rows": 0,
         "errors": [],
     }
 
-    # Record crash timestamp for audit-row timing verification
-    crash_time = time.monotonic()
-
-    # Kill the target session processes
-    killed = _kill_session_processes(CRASH_TARGET_SESSION)
-    if not killed:
-        results["errors"].append(
-            f"Could not kill {CRASH_TARGET_SESSION} — pane not found or permission denied"
-        )
-
-    # Wait for supervisor crash detection in audit log
-    def crash_detected() -> bool:
-        rows = _db_query(
-            "SELECT COUNT(*) as cnt FROM audit_log "
-            "WHERE event_type = 'supervisor.crash_detected' OR event_type = 'session.crash'"
-        )
-        return rows[0]["cnt"] > 0 if rows else False
-
-    results["crash_detected"] = _poll(crash_detected, timeout_s=30.0)
-    if not results["crash_detected"]:
-        results["errors"].append("supervisor crash detection not reflected in audit_log within 30s")
-
-    # Wait for restart attempt
-    def restart_fired() -> bool:
-        rows = _db_query(
-            "SELECT COUNT(*) as cnt FROM audit_log "
-            "WHERE event_type = 'supervisor.restart_attempt' OR event_type = 'session.restart'"
-        )
-        return rows[0]["cnt"] > 0 if rows else False
-
-    results["restart_fired"] = _poll(restart_fired, timeout_s=timeout_s)
-    if not results["restart_fired"]:
-        results["errors"].append("no restart attempt in audit_log within timeout")
-
-    # Verify restart timing is reasonable (backoff > 0, not instant)
-    restart_rows = _db_query(
-        "SELECT * FROM audit_log "
-        "WHERE event_type IN ('supervisor.restart_attempt', 'session.restart') "
-        "ORDER BY ts ASC LIMIT 1"
+    # Query all state_transition rows from the REAL sink (not phantom event_types)
+    raw_rows = _db_query(
+        "SELECT ts, plugin_id, details FROM audit_log "
+        "WHERE source='plugin' AND event_type='state_transition' "
+        "ORDER BY ts ASC"
     )
-    if restart_rows:
-        restart_delay = time.monotonic() - crash_time
-        # Backoff should be at least 0.5s (not instant)
-        results["backoff_honored"] = restart_delay >= 0.5
-        if not results["backoff_honored"]:
-            results["errors"].append(
-                f"restart happened too quickly ({restart_delay:.2f}s < 0.5s) — backoff not applied"
-            )
+
+    if not raw_rows:
+        results["errors"].append(
+            "no state_transition rows in audit_log — "
+            "daemon may not have booted or plugins never attempted spawning"
+        )
+        return results
+
+    # Parse details JSON → (ts, plugin_id, frm, to, reason)
+    parsed: list[dict[str, Any]] = []
+    for row in raw_rows:
+        try:
+            details = json.loads(row["details"])
+            parsed.append({
+                "ts": row["ts"],
+                "plugin_id": row["plugin_id"],
+                "frm": details.get("from", ""),
+                "to": details.get("to", ""),
+                "reason": details.get("reason"),
+            })
+        except (json.JSONDecodeError, KeyError):
+            # Skip malformed rows; don't fail hard
+            pass
+
+    # Group by plugin_id and collect restart cycle data
+    from collections import defaultdict
+    plugin_rows: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    for p in parsed:
+        plugin_rows[p["plugin_id"]].append(p)
+
+    # Per plugin: walk rows in ts order, collect detections/restarts/disables
+    best_plugin: str | None = None
+    best_restart_count = 0
+
+    plugin_cycles: dict[str, dict[str, Any]] = {}
+    for plugin_id, rows in plugin_rows.items():
+        detections: list[dict[str, Any]] = []
+        restarts: list[dict[str, Any]] = []
+        disables: list[dict[str, Any]] = []
+        for r in rows:
+            if r["frm"] == "spawning" and r["to"] == "failed_backoff":
+                detections.append(r)
+            elif (
+                r["frm"] == "failed_backoff"
+                and r["to"] == "spawning"
+                and r["reason"] == "restart-after-backoff"
+            ):
+                restarts.append(r)
+            elif r["to"] == "disabled":
+                disables.append(r)
+        plugin_cycles[plugin_id] = {
+            "detections": detections,
+            "restarts": restarts,
+            "disables": disables,
+            "total_rows": len(rows),
+        }
+        if len(restarts) > best_restart_count:
+            best_restart_count = len(restarts)
+            best_plugin = plugin_id
+
+    # Pick target plugin — must have >= _MIN_RESTART_CYCLES
+    if best_plugin is None or best_restart_count < _MIN_RESTART_CYCLES:
+        results["errors"].append(
+            "no plugin exhibited the restart-backoff cycle — "
+            "F-c6 assumes E2E plugins fail to spawn; if they spawned HEALTHY, "
+            "A-S6 needs re-scoping (flag TL)"
+        )
+        return results
+
+    target = plugin_cycles[best_plugin]
+    detections = target["detections"]
+    restarts = target["restarts"]
+
+    results["target_plugin"] = best_plugin
+    results["restart_cycle_count"] = len(restarts)
+    results["audit_rows"] = target["total_rows"]
+
+    # --- assertion 1: failure_detected ---
+    results["failure_detected"] = len(detections) >= 1
+    if not results["failure_detected"]:
+        results["errors"].append(
+            f"plugin {best_plugin}: no spawning→failed_backoff transition detected"
+        )
+
+    # --- assertion 2: restart_backoff_curve_ok ---
+    # Derive backoff delays from ts-deltas:
+    # delay_i = ts(restart_i) − ts(preceding failed_backoff_i)
+    # We pair each restart with the detection that immediately preceded it.
+    backoff_delays: list[int] = []
+    for restart_row in restarts:
+        # Find the last detection BEFORE this restart
+        preceding_det: dict[str, Any] | None = None
+        for d in detections:
+            if d["ts"] <= restart_row["ts"]:
+                preceding_det = d
+            else:
+                break
+        if preceding_det is not None:
+            delay = restart_row["ts"] - preceding_det["ts"]
+            backoff_delays.append(delay)
+
+    results["backoff_delays"] = backoff_delays
+
+    n_check = min(len(backoff_delays), len(_BACKOFF_CURVE_PREFIX))
+    curve_ok = True
+    curve_errors: list[str] = []
+
+    if len(restarts) < _MIN_RESTART_CYCLES:
+        curve_ok = False
+        curve_errors.append(
+            f"only {len(restarts)} restart cycles; need >= {_MIN_RESTART_CYCLES}"
+        )
     else:
-        results["backoff_honored"] = False
+        # Verify delays are non-decreasing
+        for i in range(1, len(backoff_delays)):
+            if backoff_delays[i] < backoff_delays[i - 1]:
+                curve_ok = False
+                curve_errors.append(
+                    f"delays not non-decreasing at index {i}: "
+                    f"{backoff_delays[i]} < {backoff_delays[i - 1]}"
+                )
+                break
 
-    # Count restart attempts — should not exceed MAX_RESTARTS/WINDOW_SECS
-    restart_count_rows = _db_query(
-        "SELECT COUNT(*) as cnt FROM audit_log "
-        "WHERE event_type IN ('supervisor.restart_attempt', 'session.restart')"
-    )
-    restart_count = restart_count_rows[0]["cnt"] if restart_count_rows else 0
-    if restart_count > MAX_RESTARTS:
-        results["max_restart_gate_honored"] = False
+        # Verify each delay matches the expected curve within tolerance
+        for i in range(n_check):
+            expected = _BACKOFF_CURVE_PREFIX[i]
+            observed = backoff_delays[i]
+            if abs(observed - expected) > _TS_TOL:
+                curve_ok = False
+                curve_errors.append(
+                    f"backoff_delays[{i}]={observed}s, expected ≈{expected}s "
+                    f"(±{_TS_TOL}s tolerance); curve mismatch"
+                )
+
+    results["restart_backoff_curve_ok"] = curve_ok
+    if not curve_ok:
+        results["errors"].extend(curve_errors)
+
+    # --- assertion 3: max_restart_gate_honored ---
+    # Check no rolling 60s window contains > _MAX_RESTARTS_PER_WINDOW restart events
+    restart_ts_list = [r["ts"] for r in restarts]
+    gate_ok = True
+    for i, ts_i in enumerate(restart_ts_list):
+        window_count = sum(
+            1 for ts_j in restart_ts_list if ts_i <= ts_j < ts_i + _RESTART_WINDOW_SECONDS
+        )
+        if window_count > _MAX_RESTARTS_PER_WINDOW:
+            gate_ok = False
+            results["errors"].append(
+                f"rolling 60s window starting at ts={ts_i} contains "
+                f"{window_count} restarts > max {_MAX_RESTARTS_PER_WINDOW}"
+            )
+            break
+    results["max_restart_gate_honored"] = gate_ok
+
+    # --- assertion 4: audit_rows >= 6 ---
+    if results["audit_rows"] < 6:
         results["errors"].append(
-            f"restart count {restart_count} exceeds max {MAX_RESTARTS}/{WINDOW_SECS}s gate"
+            f"only {results['audit_rows']} state_transition rows for {best_plugin}; need >= 6"
         )
 
-    # Count relevant audit rows
-    audit_rows = _db_query(
-        "SELECT COUNT(*) as cnt FROM audit_log "
-        "WHERE event_type LIKE 'supervisor.%' OR event_type LIKE 'session.crash%' "
-        "OR event_type LIKE 'session.restart%'"
-    )
-    results["audit_rows"] = audit_rows[0]["cnt"] if audit_rows else 0
-
+    # PASS = all core assertions hold + no errors
     results["pass"] = (
-        results["crash_detected"]
-        and results["restart_fired"]
-        and results["backoff_honored"]
+        results["failure_detected"]
+        and results["restart_backoff_curve_ok"]
         and results["max_restart_gate_honored"]
+        and results["audit_rows"] >= 6
         and not results["errors"]
     )
     return results
 
 
 def main() -> int:
-    print(f"=== A-S6: Supervisor crash-detect + restart-backoff (target={CRASH_TARGET_SESSION})")
-    results = assert_crash_detect_restart()
-    print(f"  crash_detected: {results['crash_detected']}")
-    print(f"  restart_fired: {results['restart_fired']}")
-    print(f"  backoff_honored: {results['backoff_honored']}")
+    print("=== A-S6: Supervisor failure-detect + restart-backoff (plugin state_transition sink)")
+    results = assert_supervisor_restart_backoff()
+    print(f"  target_plugin: {results['target_plugin']}")
+    print(f"  failure_detected: {results['failure_detected']}")
+    print(f"  restart_cycle_count: {results['restart_cycle_count']}")
+    print(f"  backoff_delays: {results['backoff_delays']}")
+    print(f"  restart_backoff_curve_ok: {results['restart_backoff_curve_ok']}")
     print(f"  max_restart_gate_honored: {results['max_restart_gate_honored']}")
     print(f"  audit_rows: {results['audit_rows']}")
     for err in results["errors"]:

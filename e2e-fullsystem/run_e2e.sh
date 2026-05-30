@@ -183,7 +183,7 @@ run_stressor() {
 run_stressor "A-S3 hooks-fire-E2E"    "${E2E_DIR}/stressors/a_s3_hooks_fire_e2e.py"
 run_stressor "A-S4 RouterGate-ACL"    "${E2E_DIR}/stressors/a_s4_routergate_acl.py"
 run_stressor "A-S5 budget-ladder"     "${E2E_DIR}/stressors/a_s5_budget_ladder.py"
-run_stressor "A-S6 supervisor-crash"  "${E2E_DIR}/stressors/a_s6_supervisor_crash.py"
+run_stressor "A-S6 supervisor-restart-backoff" "${E2E_DIR}/stressors/a_s6_supervisor_crash.py"
 run_stressor "A-S7 lifecycle"         "${E2E_DIR}/stressors/a_s7_lifecycle.py"
 run_stressor "A-S8 audit-log"         "${E2E_DIR}/stressors/a_s8_audit_log.py"
 run_stressor "A-S12 mcp-resources"    "${E2E_DIR}/stressors/a_s12_mcp_resources.py"
