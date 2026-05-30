@@ -676,11 +676,13 @@ async def _drive_taxonomy(results: dict[str, NodeResult]) -> dict[str, Any]:
             print(f"    issue_launch() raised: {exc}")
         _v_plain_launches(spec, res)
 
-    # Phase A1.5: TRIPLE-ENTER dialog dismissal (re-run#6 Fix B). issue_launch sends only DOUBLE-
-    # Enter (tool_shim.py:493-495 — latent V4 prod-staleness); current `claude` needs 3+ to clear
-    # the post-auth dialogs (folder-trust + MCP-server-approval + bypass-permissions warning). Send
-    # 3 Enters to EACH launched child with 5s spacing (banked 2026-05-20 triple-Enter doctrine).
-    # E2E-side, NOT prod. (Auth is seeded by setup.sh — else children stay login/oauth-stuck.)
+    # Phase A1.5: dialog dismissal (re-run#6 Fix B + re-run#7 refinement). issue_launch sends only
+    # DOUBLE-Enter (tool_shim.py:493-495 — latent V4 prod-staleness); the post-auth dialogs need
+    # more. re-run#7 root cause: the bypass-permissions warning DEFAULTS to "1. No, exit", so a bare
+    # Enter KILLED the children — that dialog is now CONFIG-SUPPRESSED by setup.sh's skip-keys
+    # (skipDangerousModePermissionPrompt + skipAutoPermissionPrompt). The ONLY remaining dialogs
+    # (folder-trust, MCP-approval) DEFAULT to safe ("Yes"/"Use") → these bare Enters are now SAFE.
+    # 3 Enters to EACH launched child, 5s spacing. E2E-side, NOT prod. (Auth seeded by setup.sh.)
     _launched = [s for s in _plain if s.name in _hermes_ids]
     print(f"\n[Phase A1.5] Triple-Enter dismissal → {len(_launched)} panes (5s spacing)")
     for _ in range(3):

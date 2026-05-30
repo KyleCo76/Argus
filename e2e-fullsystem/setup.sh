@@ -76,14 +76,22 @@ echo "E2E-SEEDED-STATUSLINE-OK"
 SCRIPT
 chmod +x "${SEEDED_STATUSLINE_CMD}"
 
+# skip-keys (re-run#7 Fix): suppress the bypass-permissions warning dialog whose DEFAULT is
+# "1. No, exit" — a bare Enter (issue_launch's double-Enter + the harness dismissal) selects
+# EXIT and KILLS the child (re-run#7 panes died). The live ~/.claude/settings.json carries these
+# (which is why fleet workers boot fine); the E2E must seed them too. With them set, the only
+# remaining dialogs (folder-trust, MCP-approval) DEFAULT to safe ("Yes"/"Use") → bare Enter is safe.
 cat > "${ARTEMIS_SETTINGS_PATH}" << SETTINGS
 {
   "statusLine": {
     "command": "${SEEDED_STATUSLINE_CMD}"
-  }
+  },
+  "permissions": { "defaultMode": "bypassPermissions" },
+  "skipDangerousModePermissionPrompt": true,
+  "skipAutoPermissionPrompt": true
 }
 SETTINGS
-echo "[setup] Wrote base settings.json with seeded statusLine.command → ${ARTEMIS_SETTINGS_PATH}"
+echo "[setup] Wrote base settings.json (statusLine + bypass skip-keys) → ${ARTEMIS_SETTINGS_PATH}"
 
 # ---------------------------------------------------------------------------
 # Write E2E env file (for re-sourcing in sub-shells / teardown)
