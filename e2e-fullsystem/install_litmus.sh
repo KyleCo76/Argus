@@ -51,12 +51,28 @@ _info "Installing artemis from pyproject.toml..."
 # .venv found via cwd) → the fresh venv got NO deps/scripts/.pth, yet the step
 # "passed" vacuously (run#1 'No module artemis.__main__' was the downstream symptom).
 "${VENV}/bin/uv" pip install --quiet --python "${VENV}/bin/python" -e "${REPO_ROOT}"
-# Non-vacuous install assertion: the fresh venv must actually import artemis + a core dep.
+# #55 re-run#18 VENV-ORDERING fold: co-install CURRENT hermes (editable) into the SAME venv so
+# the `hermes` CLI carries the #55 subcommands (hermes.secret / ensure-broker-secret), the E2E
+# server, and the driver. The pre-existing E2E venv hermes was STALE (no #55 subcmds). Dep-check
+# confirmed artemis+hermes co-install is SAFE (no conflicting pins).
+_info "Co-installing hermes (editable) into ${VENV} for #55 broker-secret CLI + E2E server..."
+"${VENV}/bin/uv" pip install --quiet --python "${VENV}/bin/python" -e /home/claude/Projects/claude-projects/hermes
+# Non-vacuous install assertion: the fresh venv must import artemis + a core dep.
 if ! "${VENV}/bin/python" -c "import artemis, aiosqlite, pydantic" 2>/dev/null; then
     _fail "Fresh install FAILED — venv missing artemis or its declared deps"
     exit 1
 fi
-_pass "Fresh install: artemis + deps installed into ${VENV} (import-verified)"
+# Co-install dep-guard: the venv must ALSO import the #55 hermes secret + CLI modules,
+# AND artemis+deps must STILL import (co-install must not have broken either side).
+if ! "${VENV}/bin/python" -c "import hermes.secret, hermes.cli" 2>/dev/null; then
+    _fail "Hermes co-install FAILED — venv missing hermes.secret / hermes.cli (#55 CLI absent)"
+    exit 1
+fi
+if ! "${VENV}/bin/python" -c "import artemis, aiosqlite, pydantic" 2>/dev/null; then
+    _fail "Co-install dep CONFLICT — artemis/deps no longer import after hermes co-install"
+    exit 1
+fi
+_pass "Fresh install: artemis + hermes (editable) + deps into ${VENV} (dual import-verified)"
 
 # ---------------------------------------------------------------------------
 # 2. artemis init (injects hooks + statusline wrapper into isolated settings.json)

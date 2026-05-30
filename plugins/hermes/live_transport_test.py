@@ -8,7 +8,10 @@ and fails when the code under test is reverted to stub/wrong behavior.
 """
 from __future__ import annotations
 
+import hashlib
 import json
+import logging
+import os
 import stat
 import urllib.parse
 from pathlib import Path
@@ -215,18 +218,31 @@ def test_live_transport_broker_secret_blank_rejects_at_construction() -> None:
 
 
 # ---------------------------------------------------------------------------
-# Test 6: get_broker() raises RejectError when HERMES_BROKER_SECRET is absent
+# Test 6: get_broker() / _load_broker_secret() raises RejectError when file absent
+# (updated for #55: unset case is now "file absent", not "env unset")
 # ---------------------------------------------------------------------------
 
 
-def test_get_broker_missing_secret_raises_RejectError(monkeypatch: pytest.MonkeyPatch) -> None:
-    """get_broker() raises RejectError(reason='hermes_broker_secret_unset') with no secret.
+def test_get_broker_missing_secret_raises_RejectError(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """get_broker() raises RejectError(reason='hermes_broker_secret_unset') when file absent.
 
-    Revert-prove: if get_broker() silently defaulted to '' for the secret, no
-    RejectError is raised and pytest.raises fails.
+    #55: the unset case is "file absent" (ARTEMIS_BROKER_SECRET_PATH points to
+    non-existent file), not "env unset". The loader reads a file, not ambient env.
+
+    Revert-prove: if _load_broker_secret() reads HERMES_BROKER_SECRET env (reverted to
+    ambient), delenv(HERMES_BROKER_SECRET) + pointing ARTEMIS_BROKER_SECRET_PATH at a
+    non-existent file causes a different error path — the new test's OSError branch fires
+    correctly with the file loader, but if the code reverts to os.environ.get and there
+    is no env var, it raises on the None branch (passes the test structurally for now).
+    See test_broker_secret_reads_file_not_env for the critical revert-prove that the
+    ambient env is IGNORED even when set.
     """
+    nonexistent = tmp_path / "no-such-broker-secret"
+    monkeypatch.setenv("ARTEMIS_BROKER_SECRET_PATH", str(nonexistent))
     monkeypatch.delenv("HERMES_BROKER_SECRET", raising=False)
-    # Reset override to exercise the production path
+
     original = shim._broker_override
     shim._broker_override = None
     try:
@@ -235,6 +251,293 @@ def test_get_broker_missing_secret_raises_RejectError(monkeypatch: pytest.Monkey
         assert exc_info.value.reason == "hermes_broker_secret_unset"
     finally:
         shim._broker_override = original
+
+
+# ---------------------------------------------------------------------------
+# Tests 6b-6h: broker-secret FILE LOADER (#55 Deliverable A)
+# Security-weighted, revert-proven per LC-T32/T28.
+# ---------------------------------------------------------------------------
+
+
+def _reset_broker_override(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Helper: ensure _broker_override is None so production path is exercised."""
+    monkeypatch.setattr(shim, "_broker_override", None)
+
+
+def test_broker_secret_reads_file_not_env(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """_load_broker_secret() reads from ARTEMIS_BROKER_SECRET_PATH file, ignores ambient env.
+
+    This is the LOAD-BEARING revert-prove for the dropped ambient-env path.
+    Setup: ARTEMIS_BROKER_SECRET_PATH points to a temp file; HERMES_BROKER_SECRET env is
+    set to a DIFFERENT value. Assert that get_broker() uses the FILE value, not the env value.
+
+    Revert-prove: if _load_broker_secret() reverts to os.environ.get("HERMES_BROKER_SECRET"),
+    it reads the env value ("wrong-ambient-secret"). The test's assertion that the transport
+    is constructed with the file value ("file-secret-value") fails because the revert reads
+    the env value — proving the ambient env path was removed.
+    """
+    file_secret = "file-secret-value-aabbccdd"
+    secret_file = tmp_path / "broker-secret"
+    secret_file.write_text(file_secret + "\n")  # trailing newline (must strip)
+
+    # Set ambient env to a DIFFERENT value — the file loader must ignore it
+    monkeypatch.setenv("HERMES_BROKER_SECRET", "wrong-ambient-secret")
+    monkeypatch.setenv("ARTEMIS_BROKER_SECRET_PATH", str(secret_file))
+    _reset_broker_override(monkeypatch)
+
+    with patch("plugins.hermes.tool_shim.LiveHermesTransport") as mock_transport, \
+         patch("plugins.hermes.tool_shim.HermesBrokerClient") as mock_broker_cls:
+        mock_transport.return_value = MagicMock()
+        mock_broker_cls.return_value = MagicMock()
+        shim.get_broker()
+
+    # Assert transport was called with the FILE value (stripped), not the env value
+    mock_transport.assert_called_once()
+    actual_secret = mock_transport.call_args.kwargs["broker_secret"]
+    assert actual_secret == file_secret, (
+        f"expected FILE value {file_secret!r}, got {actual_secret!r} "
+        "(revert-prove: if code reads ambient env, it would get 'wrong-ambient-secret')"
+    )
+
+
+def test_broker_secret_fail_loud_empty_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """_load_broker_secret() raises RejectError on empty-after-strip file.
+
+    Revert-prove: if empty-file is silently accepted (no strip check), no exception
+    is raised and pytest.raises fails.
+    """
+    empty_file = tmp_path / "empty-broker-secret"
+    empty_file.write_text("   \n")  # whitespace-only after strip
+    monkeypatch.setenv("ARTEMIS_BROKER_SECRET_PATH", str(empty_file))
+    monkeypatch.delenv("HERMES_BROKER_SECRET", raising=False)
+    _reset_broker_override(monkeypatch)
+
+    with pytest.raises(RejectError) as exc_info:
+        shim.get_broker()
+    assert exc_info.value.reason == "hermes_broker_secret_unset"
+
+
+def test_broker_secret_fail_loud_unreadable(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """_load_broker_secret() raises RejectError on unreadable (mode 000) file.
+
+    Revert-prove: if the OSError is silently swallowed, no exception is raised.
+    """
+    unreadable = tmp_path / "unreadable-broker-secret"
+    unreadable.write_text("some-secret")
+    os.chmod(unreadable, 0o000)
+    monkeypatch.setenv("ARTEMIS_BROKER_SECRET_PATH", str(unreadable))
+    monkeypatch.delenv("HERMES_BROKER_SECRET", raising=False)
+    _reset_broker_override(monkeypatch)
+
+    try:
+        with pytest.raises(RejectError) as exc_info:
+            shim.get_broker()
+        assert exc_info.value.reason == "hermes_broker_secret_unset"
+    finally:
+        os.chmod(unreadable, 0o600)  # restore for cleanup
+
+
+def test_broker_secret_artemis_path_override(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """ARTEMIS_BROKER_SECRET_PATH override is honored over canonical default.
+
+    Revert-prove: if ARTEMIS_BROKER_SECRET_PATH override is not respected (code uses
+    the canonical default instead), the temp file is never read and the test fails
+    with RejectError(absent canonical path) rather than returning successfully.
+    """
+    override_secret = "override-secret-11223344"
+    override_file = tmp_path / "override-broker-secret"
+    override_file.write_text(override_secret)
+    monkeypatch.setenv("ARTEMIS_BROKER_SECRET_PATH", str(override_file))
+    monkeypatch.delenv("HERMES_BROKER_SECRET", raising=False)
+    # Point HERMES_CONFIG_DIR somewhere nonexistent so canonical path fails if used
+    monkeypatch.setenv("HERMES_CONFIG_DIR", str(tmp_path / "nonexistent-hermes-dir"))
+    _reset_broker_override(monkeypatch)
+
+    with patch("plugins.hermes.tool_shim.LiveHermesTransport") as mock_transport, \
+         patch("plugins.hermes.tool_shim.HermesBrokerClient"):
+        mock_transport.return_value = MagicMock()
+        shim.get_broker()
+
+    actual_secret = mock_transport.call_args.kwargs["broker_secret"]
+    assert actual_secret == override_secret
+
+
+def test_broker_secret_canonical_path_hermes_config_dir(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Default canonical path = ${HERMES_CONFIG_DIR}/broker-secret (HERMES_CONFIG_DIR-aware).
+
+    Revert-prove: if the HERMES_CONFIG_DIR var is not consulted (hardcoded ~/.hermes only),
+    placing the secret under tmp_path still reads it correctly when HERMES_CONFIG_DIR is set.
+    """
+    hermes_dir = tmp_path / ".hermes"
+    hermes_dir.mkdir()
+    secret_val = "canonical-secret-99aabbcc"
+    (hermes_dir / "broker-secret").write_text(secret_val)
+
+    monkeypatch.delenv("ARTEMIS_BROKER_SECRET_PATH", raising=False)
+    monkeypatch.delenv("HERMES_BROKER_SECRET", raising=False)
+    monkeypatch.setenv("HERMES_CONFIG_DIR", str(hermes_dir))
+    _reset_broker_override(monkeypatch)
+
+    with patch("plugins.hermes.tool_shim.LiveHermesTransport") as mock_transport, \
+         patch("plugins.hermes.tool_shim.HermesBrokerClient"):
+        mock_transport.return_value = MagicMock()
+        shim.get_broker()
+
+    actual_secret = mock_transport.call_args.kwargs["broker_secret"]
+    assert actual_secret == secret_val
+
+
+def test_broker_secret_raw_value_strip(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """File value is stripped of trailing whitespace/newline; internal chars preserved.
+
+    Revert-prove: if .strip() is removed, the actual_secret includes the trailing newline
+    and the assertion against the bare value (no trailing newline) fails.
+    """
+    secret_val = "secret-with-internal-chars!@#$%^"
+    secret_file = tmp_path / "broker-secret"
+    secret_file.write_text(secret_val + "\n")  # trailing newline must be stripped
+
+    monkeypatch.setenv("ARTEMIS_BROKER_SECRET_PATH", str(secret_file))
+    monkeypatch.delenv("HERMES_BROKER_SECRET", raising=False)
+    _reset_broker_override(monkeypatch)
+
+    with patch("plugins.hermes.tool_shim.LiveHermesTransport") as mock_transport, \
+         patch("plugins.hermes.tool_shim.HermesBrokerClient"):
+        mock_transport.return_value = MagicMock()
+        shim.get_broker()
+
+    actual_secret = mock_transport.call_args.kwargs["broker_secret"]
+    assert actual_secret == secret_val  # no trailing newline
+
+
+def test_broker_secret_no_value_in_logs_or_exception(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Secret VALUE never appears in logs, exception text, or repr.
+
+    Only a ≤8-hex sha256 hash-prefix appears in logs. The RejectError on absent
+    file must not contain any recognizable test secret value.
+
+    Revert-prove: if logging includes the raw value, the assert fails.
+    """
+    secret_val = "RECOGNIZABLE-SECRET-deadbeef1234"
+    secret_file = tmp_path / "broker-secret"
+    secret_file.write_text(secret_val)
+
+    monkeypatch.setenv("ARTEMIS_BROKER_SECRET_PATH", str(secret_file))
+    monkeypatch.delenv("HERMES_BROKER_SECRET", raising=False)
+    _reset_broker_override(monkeypatch)
+
+    with caplog.at_level(logging.INFO, logger="plugins.hermes.tool_shim"), \
+         patch("plugins.hermes.tool_shim.LiveHermesTransport") as mock_transport, \
+         patch("plugins.hermes.tool_shim.HermesBrokerClient"):
+        mock_transport.return_value = MagicMock()
+        shim.get_broker()
+
+    log_text = caplog.text
+    assert secret_val not in log_text, (
+        f"SECRET VALUE found in logs! '{secret_val}' must never appear in logs."
+    )
+
+    # Verify hash-prefix IS present (the allowed log form)
+    expected_prefix = hashlib.sha256(secret_val.encode()).hexdigest()[:8]
+    assert expected_prefix in log_text, (
+        f"Expected sha256 hash-prefix '{expected_prefix}' in logs (the allowed log form)."
+    )
+
+
+def test_broker_secret_no_value_in_absent_exception(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """RejectError on absent file contains no secret value in human_message/correction_hint.
+
+    On the absent-file path, the error message describes the file path mechanism but
+    must not contain any secret value.
+    """
+    nonexistent = tmp_path / "absent-broker-secret"
+    monkeypatch.setenv("ARTEMIS_BROKER_SECRET_PATH", str(nonexistent))
+    monkeypatch.delenv("HERMES_BROKER_SECRET", raising=False)
+    _reset_broker_override(monkeypatch)
+
+    with pytest.raises(RejectError) as exc_info:
+        shim.get_broker()
+
+    err = exc_info.value
+    assert err.reason == "hermes_broker_secret_unset"
+    # The error text must mention the file path, not any secret value
+    assert str(nonexistent) in (err.human_message or "")
+    # No raw secret value in any field (none was read from a missing file)
+    # Check that the error mentions the file mechanism
+    combined = (err.human_message or "") + (err.correction_hint or "")
+    assert "ARTEMIS_BROKER_SECRET_PATH" in combined or "hermes ensure-broker-secret" in combined
+
+
+# ---------------------------------------------------------------------------
+# Test 6i: preflight isolation assert (synthetic — no live ~/.hermes contact)
+# ---------------------------------------------------------------------------
+
+
+def test_preflight_broker_secret_isolation_logic(tmp_path: Path) -> None:
+    """Preflight isolation assert logic: live-resolving path → abort signal.
+
+    Verifies the LOGIC of the isolation check (not the shell script). A path under
+    the live home must be rejected; a path under E2E must be accepted.
+
+    This test is SYNTHETIC — it does NOT touch live ~/.hermes. It validates the
+    same comparison logic as the preflight.sh Phase-1.5 guard.
+    """
+    real_home = Path.home()
+    e2e_root = tmp_path / "e2e"
+    e2e_root.mkdir()
+
+    # Simulate the isolation check: E2E path → should pass
+    e2e_secret = e2e_root / ".hermes" / "broker-secret"
+    e2e_secret.parent.mkdir(parents=True)
+    e2e_secret.write_text("e2e-secret-value")
+
+    def _isolation_check(path: Path, e2e: Path, real_home: Path) -> bool:
+        """Return True (safe) if path is under e2e, False (ABORT) if under real_home."""
+        resolved = path.resolve()
+        # ANCHORED (mirror preflight.sh ${E2E%/}/): trailing-slash prefixes so a sibling
+        # like "<e2e>-evil/..." cannot substring-bypass the under-$E2E check.
+        under_real_home = str(resolved).startswith(str(real_home).rstrip("/") + "/")
+        under_e2e = str(resolved).startswith(str(e2e).rstrip("/") + "/")
+        if under_real_home and not under_e2e:
+            return False  # live path — ABORT
+        if not under_e2e:
+            return False  # not under E2E — ABORT
+        return True  # safe
+
+    assert _isolation_check(e2e_secret, e2e_root, real_home) is True, (
+        "E2E path should pass isolation check"
+    )
+
+    # Synthetic live path: a path structurally under real_home but NOT under e2e
+    # (we do NOT create/access this file — purely a path object check)
+    live_path = real_home / ".hermes" / "broker-secret"
+    assert _isolation_check(live_path, e2e_root, real_home) is False, (
+        "Live ~/.hermes path must fail isolation check (trigger ABORT)"
+    )
+
+    # Sibling-bypass (#55 anchoring meta-guard): a path under "<e2e>-evil" is NOT under
+    # "<e2e>/". The ANCHORED check must REJECT it; an UNANCHORED startswith would wrongly
+    # accept it (substring bypass) — this assertion fails if the anchoring regresses.
+    sibling_path = e2e_root.parent / (e2e_root.name + "-evil") / ".hermes" / "broker-secret"
+    assert _isolation_check(sibling_path, e2e_root, real_home) is False, (
+        "sibling-bypass path (<e2e>-evil) must FAIL isolation check (anchored, not substring)"
+    )
 
 
 # ---------------------------------------------------------------------------

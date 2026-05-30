@@ -2,7 +2,7 @@
 
 The Artemis-side harness invokes Hermes stressors (H-S1..H-S8) via this seam.
 PM-Hermes supplies:
-  - E2E_HERMES_URL: isolated Hermes server at port 9888 (NOT live 9876/8765)
+  - E2E_HERMES_URL: isolated Hermes server at port 9898 (NOT live 9876/8765; #55 re-run#18)
   - E2E_HERMES_DRIVER: path to PM-Hermes's broker-side driver script
 
 This module defines the contract and provides a stub that raises NotImplementedError
@@ -10,7 +10,7 @@ until PM-Hermes wires the driver. Artemis-side stressors (A-S rows) import from
 this module to coordinate timing with Hermes-side operations.
 
 CONTRACT (PM-Hermes must implement):
-  - E2E_HERMES_URL env var: HTTP base URL of isolated Hermes server (e.g. http://127.0.0.1:9888)
+  - E2E_HERMES_URL env var: HTTP base URL of isolated Hermes server (e.g. http://127.0.0.1:9898)
   - E2E_HERMES_DRIVER env var: path to PM-Hermes broker driver script/module
   - H-S6 evict: server-side SSE eviction of e2e-wk-a's connection. The harness
     calls hermes_seam.evict_session("e2e-wk-a") to trigger it. PM-Hermes driver
@@ -32,7 +32,7 @@ import subprocess
 import time
 from pathlib import Path
 
-_HERMES_URL = os.environ.get("E2E_HERMES_URL", "http://127.0.0.1:9888")
+_HERMES_URL = os.environ.get("E2E_HERMES_URL", "http://127.0.0.1:9898")
 _HERMES_DRIVER = os.environ.get("E2E_HERMES_DRIVER", "")
 
 

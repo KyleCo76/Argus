@@ -7,6 +7,7 @@ established here — leave their stubs intact.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import logging
 import os
@@ -70,6 +71,80 @@ _STUB: dict[str, str] = {
 # Broker acquisition seam (P-W2 owns; P-W4/P-W5 consume)
 # ---------------------------------------------------------------------------
 
+# Env var names for the broker-secret file loader (Deliverable A, #55).
+_ENV_BROKER_SECRET_PATH: str = "ARTEMIS_BROKER_SECRET_PATH"
+"""Override the broker-secret file path (test isolation / ops override)."""
+
+
+def _load_broker_secret() -> str:
+    """Load the Hermes broker secret from a file; fail LOUD on any error.
+
+    Resolution order (mirrors load_hmac_key pattern):
+      1. ARTEMIS_BROKER_SECRET_PATH env var (test isolation / ops override).
+      2. Canonical default: ${HERMES_CONFIG_DIR:-~/.hermes}/broker-secret
+         (matches Hermes's mint location — honors HERMES_CONFIG_DIR).
+
+    Returns:
+      The raw secret string (trailing whitespace/newline stripped).
+
+    Raises:
+      RejectError(reason="hermes_broker_secret_unset"): file absent, empty
+        after strip, or unreadable. Correction hint names the FILE mechanism.
+
+    Security: logs only the path and a short hash-prefix of the value —
+      NEVER the value itself. No ambient HERMES_BROKER_SECRET env fallback
+      (that path is removed; #55 root-cause fix).
+
+    No module-level cache: get_broker() is not a hot-loop; skipping cache
+      keeps ARTEMIS_BROKER_SECRET_PATH overrides in tests trivially correct.
+    """
+    env_path = os.environ.get(_ENV_BROKER_SECRET_PATH)
+    if env_path:
+        path = Path(env_path)
+    else:
+        hermes_config_dir = os.environ.get("HERMES_CONFIG_DIR", str(Path.home() / ".hermes"))
+        path = Path(hermes_config_dir) / "broker-secret"
+
+    try:
+        raw = path.read_text(encoding="utf-8")
+    except OSError as exc:
+        raise RejectError(
+            reason="hermes_broker_secret_unset",
+            human_message=(
+                f"Hermes broker-secret file not found or unreadable at {path}. "
+                "Run 'hermes ensure-broker-secret' to provision it, or set "
+                "ARTEMIS_BROKER_SECRET_PATH to the correct file path."
+            ),
+            correction_hint=(
+                "The Hermes broker secret is sourced from a file, not ambient env. "
+                "Set ARTEMIS_BROKER_SECRET_PATH or ensure "
+                "${HERMES_CONFIG_DIR:-~/.hermes}/broker-secret exists (0600). "
+                "The daemon SOURCES the canonical broker-secret file; it does not "
+                "read HERMES_BROKER_SECRET from ambient env."
+            ),
+        ) from exc
+
+    secret = raw.strip()
+    if not secret:
+        raise RejectError(
+            reason="hermes_broker_secret_unset",
+            human_message=(
+                f"Hermes broker-secret file at {path} is empty or contains only whitespace. "
+                "Run 'hermes ensure-broker-secret' to provision it."
+            ),
+            correction_hint=(
+                "The broker-secret file must contain a non-empty raw value. "
+                "Set ARTEMIS_BROKER_SECRET_PATH or re-provision via "
+                "'hermes ensure-broker-secret'."
+            ),
+        )
+
+    # Log path + short hash-prefix only — NEVER the value itself (security constraint).
+    _hash_prefix = hashlib.sha256(secret.encode()).hexdigest()[:8]
+    _log.info("broker-secret loaded from %s (sha256-prefix=%s)", path, _hash_prefix)
+    return secret
+
+
 # Test injection point: replace with HermesBrokerClient(FakeHermesTransport()) in tests.
 _broker_override: HermesBrokerClient | None = None
 
@@ -77,25 +152,14 @@ _broker_override: HermesBrokerClient | None = None
 def get_broker() -> HermesBrokerClient:
     """Return the process broker client.
 
-    Production: LiveHermesTransport wired via HERMES_SERVER_URL + HERMES_BROKER_SECRET env.
+    Production: LiveHermesTransport wired via HERMES_SERVER_URL + file-sourced
+      broker secret (ARTEMIS_BROKER_SECRET_PATH or canonical ~/.hermes/broker-secret).
     Tests: inject via _broker_override before calling send_message/read_message.
     """
     if _broker_override is not None:
         return _broker_override
     url = os.environ.get("HERMES_SERVER_URL", "http://127.0.0.1:9876/mcp")
-    secret = os.environ.get("HERMES_BROKER_SECRET")
-    if not secret or not secret.strip():
-        raise RejectError(
-            reason="hermes_broker_secret_unset",
-            human_message=(
-                "HERMES_BROKER_SECRET env var must be set to the same secret "
-                "passed to 'hermes serve --broker-secret'."
-            ),
-            correction_hint=(
-                "The launcher must inject the IDENTICAL secret into both "
-                "'hermes serve' and the plugin process."
-            ),
-        )
+    secret = _load_broker_secret()  # raises RejectError on absent/empty/unreadable
     return HermesBrokerClient(LiveHermesTransport(base_url=url, broker_secret=secret))
 
 

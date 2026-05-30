@@ -258,7 +258,7 @@ def check_criterion_5() -> CriterionResult:
     (2) WHY THE ORIGINAL ENCODING IS WRONG FOR V3: The original check queried `claimed_sessions`
         (populated only by `artemis-ctl claim-session` in `claim/manager.py`), which is the
         #51-deferred daemon manual-claim surface. The V3 E2E fleet children use node_class
-        'plain-spawn' and register with the Hermes broker (:9888) — they NEVER call
+        'plain-spawn' and register with the Hermes broker (:9898) — they NEVER call
         claim-session. So `claimed_sessions` is empty BY DESIGN (not a product gap). This is
         the same class of harness mismatch as criterion A-S12 (wrong-surface re-scope).
     (3) HOW THE RE-SCOPE STILL TESTS THE ORIGINAL INTENT: governance in V3 is enforced via

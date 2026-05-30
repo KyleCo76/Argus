@@ -89,14 +89,26 @@ if command -v lsof >/dev/null 2>&1; then
 fi
 
 # ---------------------------------------------------------------------------
-# 2. Hermes server (:9888) — DO NOT TOUCH. [F3, run#1 path-a / pm lifecycle call]
-# PM-Hermes OWNS the Hermes server lifecycle: it starts :9888, runs the concurrent
-# H-row stress, and tears it down itself. LC-T34 parity = THIS harness tears down
-# ONLY what IT created (the 8799 daemon, $E2E tree, artemis-e2e tmux) — NEVER :9888.
-# Killing it here would disrupt PM-Hermes's concurrent stress AND force a manual
-# :9888 restart before every re-run (the run#1 incident).
+# 2. Hermes server (:9898) — STOP IT. [#55 re-run#18 FLIP; harness now OWNS :9898]
+# The harness OWNS the isolated :9898 server it started at run_e2e Phase 3.5 → LC-T34 parity
+# requires it to stop what it created. Stop via the driver (pidfile-scoped from
+# E2E_HERMES_DATA_DIR; idempotent — already-down = success). MUST run BEFORE the `rm -rf $E2E`
+# at step-7 (which removes the venv + data-dir + pidfile, making a later stop impossible).
+# ★ The FOREIGN :9888 (PM-Hermes parked / hermes-e2e-stress) and live :9876 are NEVER touched —
+# we only stop OUR :9898 instance, addressed solely by its own pidfile under E2E_HERMES_DATA_DIR.
 # ---------------------------------------------------------------------------
-_info "Leaving Hermes :9888 untouched (PM-Hermes owns its lifecycle)"
+_VENV_PY="${E2E}/venv/bin/python"
+if [[ -n "${E2E_HERMES_DRIVER:-}" ]] && [[ -x "${_VENV_PY}" ]] && [[ -n "${E2E_HERMES_DATA_DIR:-}" ]]; then
+    _info "Stopping harness-owned Hermes :9898 server (pidfile-scoped from E2E_HERMES_DATA_DIR)..."
+    if E2E_HERMES_DATA_DIR="${E2E_HERMES_DATA_DIR}" "${_VENV_PY}" "${E2E_HERMES_DRIVER}" stop 2>/dev/null; then
+        _ok "isolated Hermes :9898 stopped (or already down — idempotent)"
+    else
+        _warn "driver 'stop' returned non-zero (server may already be down) — rm -rf will clean the data-dir"
+    fi
+else
+    _info "Skipping :9898 stop (driver/venv/data-dir not present — nothing the harness started to stop)"
+fi
+_info "FOREIGN :9888 (PM-Hermes parked) + live :9876 NEVER touched — only OUR :9898 pidfile is acted on"
 
 # ---------------------------------------------------------------------------
 # 3. Kill the isolated E2E tmux sessions: artemis-e2e (plain-spawn) + every e2e-*

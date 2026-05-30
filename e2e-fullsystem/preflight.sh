@@ -45,14 +45,18 @@ _assert_under_e2e() {
     local path="$2"
     local real_path
     real_path="$(realpath -m "${path}" 2>/dev/null || echo "${path}")"
-    if [[ "${real_path}" == "${REAL_HOME}"* ]] && \
-       [[ "${real_path}" != "${E2E}"* ]] && \
-       [[ "${real_path}" != "${E2E_HOME}"* ]]; then
+    # ANCHORED prefixes (#55 decision-1 fold — SAME security class as the broker-secret assert):
+    # trailing-slash prefixes so a sibling like "${E2E}-evil/..." cannot substring-bypass the
+    # under-$E2E check. Genuine children "${E2E}/..." still match "${E2E%/}/"* (they ARE under it).
+    local _e2e_pfx="${E2E%/}/" _ehome_pfx="${E2E_HOME%/}/" _home_pfx="${REAL_HOME%/}/"
+    if [[ "${real_path}" == "${_home_pfx}"* ]] && \
+       [[ "${real_path}" != "${_e2e_pfx}"* ]] && \
+       [[ "${real_path}" != "${_ehome_pfx}"* ]]; then
         _fail "${label}=${path} resolves to LIVE ~ path (${real_path}) — ISOLATION BROKEN"
         ASSERT_FAIL=1
         return
     fi
-    if [[ "${real_path}" != "${E2E}"* ]] && [[ "${real_path}" != "${E2E_HOME}"* ]]; then
+    if [[ "${real_path}" != "${_e2e_pfx}"* ]] && [[ "${real_path}" != "${_ehome_pfx}"* ]]; then
         _fail "${label}=${path} resolves to ${real_path} — NOT under \$E2E or \$E2E_HOME"
         ASSERT_FAIL=1
         return
@@ -153,18 +157,30 @@ else
 fi
 
 # ---------------------------------------------------------------------------
-# HERMES_BROKER_SECRET: load-bearing FAIL-CLOSED guard (re-run#11 root-cause).
-# plain-spawn broker.register(:9888) needs PM-Hermes's broker-secret in the harness env;
-# get_broker() reads it ENV-ONLY (the harness does NOT provision it). Unset/empty →
-# RejectError(hermes_broker_secret_unset) whose str() is EMPTY → all 7 plain-spawn fail
-# SILENTLY before reaching :9888 (re-run#11 had 0 registers). Fail LOUD here so a missing
-# secret aborts pre-launch with the real cause, not an opaque all-7 empty-exception fail.
+# Phase-1.5: Hermes broker PORT isolation guard (#55 re-run#18 fold; FAIL-CLOSED).
+# The harness now OWNS an ISOLATED :9898 Hermes server (single knob E2E_HERMES_URL). Assert the
+# broker port is neither FOREIGN nor already-bound BEFORE the harness starts its own server (P3.5):
+#   (a) port ∉ {9888, 9876} — 9888 = PM-Hermes parked E2E server; 9876 = live Hermes broker.
+#       BOTH exclusions load-bearing: starting on either would collide with a foreign server.
+#   (b) port not already bound — read-only bind-test; we NEVER connect/contact any server.
+# NOTE: the broker-secret path / 0600 asserts MOVED to run_e2e Phase 2.5 (the secret isn't minted
+# until after the venv+hermes-CLI exist at Phase 2; preflight runs at Phase 1.5, before that).
 # ---------------------------------------------------------------------------
-if [[ -z "${HERMES_BROKER_SECRET:-}" ]]; then
-    _fail "HERMES_BROKER_SECRET is unset/empty — plain-spawn broker.register(:9888) WILL fail (re-run#11 root-cause). Provision PM-Hermes's :9888 broker-secret into the harness env (setup.sh source or run-env export)."
+_BROKER_PORT="${E2E_HERMES_URL##*:}"   # http://127.0.0.1:9898 → 9898 (strip to last colon field)
+if [[ -z "${E2E_HERMES_URL:-}" ]] || [[ -z "${_BROKER_PORT}" ]] || ! [[ "${_BROKER_PORT}" =~ ^[0-9]+$ ]]; then
+    _fail "E2E_HERMES_URL unset or yields non-numeric broker port (E2E_HERMES_URL='${E2E_HERMES_URL:-}', port='${_BROKER_PORT}')."
+    PROBE_FAIL=1
+elif [[ "${_BROKER_PORT}" == "9888" ]] || [[ "${_BROKER_PORT}" == "9876" ]]; then
+    _fail "broker port ${_BROKER_PORT} is FOREIGN (9888=PM-Hermes parked E2E server; 9876=live Hermes broker) — harness must NOT start its server there. Set E2E_HERMES_URL to an isolated port (:9898)."
     PROBE_FAIL=1
 else
-    _pass "HERMES_BROKER_SECRET set (plain-spawn broker.register to :9888 can authenticate)"
+    # Read-only occupancy check (NO connect/contact): bind-test the port; success = free.
+    if python3 -c "import socket; s=socket.socket(); s.bind(('127.0.0.1', ${_BROKER_PORT})); s.close()" 2>/dev/null; then
+        _pass "Hermes broker port ${_BROKER_PORT} (∉ {9888,9876}, currently free — harness can start its isolated :${_BROKER_PORT} server)"
+    else
+        _fail "Hermes broker port ${_BROKER_PORT} is already BOUND (foreign occupant) — cannot start the isolated harness server there. Free the port or pick another."
+        PROBE_FAIL=1
+    fi
 fi
 
 # ---------------------------------------------------------------------------

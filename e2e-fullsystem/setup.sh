@@ -34,28 +34,29 @@ export E2E_TMUX_SESSION="artemis-e2e"
 # §A α env-lever: isolated tmux session for plain-spawn (tool_shim.issue_launch).
 # preflight.sh ABORTs if this is unset/empty/"claude". NEVER set to "claude".
 export ARTEMIS_SPAWN_TMUX_SESSION="artemis-e2e"
-# Hermes seam — PM-Hermes supplies the driver + isolated server
-export E2E_HERMES_URL="http://127.0.0.1:9888"
-export E2E_HERMES_DRIVER=""  # set by PM-Hermes before stressors run
+# Hermes seam — ISOLATED :9898 server OWNED by this harness (#55 re-run#18 fold).
+# E2E_HERMES_URL is the SINGLE routing knob: the driver derives --port (9898) from it, the
+# daemon's HERMES_SERVER_URL is derived from it (run_e2e P3), preflight derives the port-isolation
+# check from it. :9898 ≠ the FOREIGN :9888 (PM-Hermes parked E2E server) ≠ live :9876 (Hermes broker).
+export E2E_HERMES_URL="http://127.0.0.1:9898"
+export E2E_HERMES_DRIVER="/home/claude/Projects/claude-projects/hermes/e2e/e2e_hermes_driver.py"
+export E2E_HERMES_DATA_DIR="${E2E}/hermes-data"  # isolated server data-dir: pidfile/log/store
 
-# HERMES_BROKER_SECRET: DETERMINISTIC provisioning (re-run#11 root-cause fix item 3). PM-Hermes
-# writes its CURRENT :9888 broker-secret (EXPORT-FORM, 0600) to this PERSISTENT gitignored file at
-# :9888-(re)start — persistent so it survives the .run teardown + a fresh invocation shell (NOT
-# under ${E2E}, which is created-late + torn-down). We SOURCE it so the harness broker.register(:9888)
-# authenticates (get_broker reads it env-only). If absent, the preflight FAIL-CLOSED guard aborts.
-BROKER_SECRET_FILE="${E2E_ROOT}/.hermes-broker-secret"
-if [[ -f "${BROKER_SECRET_FILE}" ]]; then
-    # shellcheck disable=SC1090
-    source "${BROKER_SECRET_FILE}"   # export-form: sets+exports HERMES_BROKER_SECRET (value never echoed)
-    echo "[setup] Sourced HERMES_BROKER_SECRET from ${BROKER_SECRET_FILE} (preflight verifies non-empty)"
-else
-    echo "[setup] WARNING: ${BROKER_SECRET_FILE} absent — HERMES_BROKER_SECRET unset; preflight WILL ABORT (PM-Hermes must write its :9888 broker-secret there)"
-fi
+# Broker-secret: DETERMINISTIC FILE-BASED provisioning (#55 re-run#18 prod-path validation).
+# Drop the ambient-env crutch (HERMES_BROKER_SECRET exported into the daemon env → false-green).
+# Export HERMES_CONFIG_DIR to an isolated dir under $E2E so the venv's `hermes ensure-broker-secret`
+# mints/reads the E2E-isolated secret (NEVER live ~/.hermes/broker-secret).
+# ★ VENV-ORDERING (re-run#18 restructure): ${E2E}/venv is created at Phase 2 (install_litmus),
+# AFTER this setup.sh (Phase 1). So the MINT cannot run here (no venv-with-current-hermes yet) —
+# it MOVED to run_e2e Phase 2.5 (after install). We only export HERMES_CONFIG_DIR here.
+export HERMES_CONFIG_DIR="${E2E}/.hermes"
 
 echo "[setup] Creating E2E directory tree..."
 rm -rf "${E2E}" "${E2E_HOME}"
 mkdir -p "${E2E}/data" "${E2E}/.artemis" "${E2E}/.artemis/state" "${E2E}/run" "${E2E}/logs"
 mkdir -p "${E2E_HOME}/.claude" "${E2E_HOME}/.artemis" "${E2E_HOME}/.local/bin"
+mkdir -p "${E2E}/hermes-data"                                  # isolated :9898 server data-dir
+mkdir -p "${HERMES_CONFIG_DIR}" && chmod 700 "${HERMES_CONFIG_DIR}"  # CLI mints broker-secret here at P2.5
 
 # ---------------------------------------------------------------------------
 # Seed CC auth — copy real credentials into isolated home
@@ -140,9 +141,13 @@ export ARTEMIS_PROJECT_DIR="${ARTEMIS_PROJECT_DIR}"
 export E2E_TMUX_SESSION="${E2E_TMUX_SESSION}"
 export ARTEMIS_SPAWN_TMUX_SESSION="${ARTEMIS_SPAWN_TMUX_SESSION}"
 export E2E_HERMES_URL="${E2E_HERMES_URL}"
-# HERMES_BROKER_SECRET: SOURCE the 0600 secret file (re-export for sub-shells/teardown without
-# embedding the value in this 644 env.sh). Guarded so a missing file degrades to the preflight ABORT.
-[ -f "${E2E_ROOT}/.hermes-broker-secret" ] && . "${E2E_ROOT}/.hermes-broker-secret"
+export E2E_HERMES_DRIVER="${E2E_HERMES_DRIVER}"
+export E2E_HERMES_DATA_DIR="${E2E_HERMES_DATA_DIR}"
+export HERMES_CONFIG_DIR="${HERMES_CONFIG_DIR}"
+# NOTE: ARTEMIS_BROKER_SECRET_PATH is NOT captured here — it is minted at run_e2e Phase 2.5
+# (after the venv+hermes-CLI exist) and lives in the run_e2e shell env for the P3 daemon. The
+# P3 daemon launch passes it explicitly; teardown does not need it (it stops the :9898 server via
+# E2E_HERMES_DATA_DIR pidfile, which IS captured above).
 ENVFILE
 chmod 644 "${E2E}/env.sh"
 

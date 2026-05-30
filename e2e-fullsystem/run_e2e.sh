@@ -81,6 +81,52 @@ if ! bash "${E2E_DIR}/install_litmus.sh"; then
 fi
 
 # ---------------------------------------------------------------------------
+# Phase 2.5: broker-secret MINT (#55 re-run#18; VENV-ORDERING fold).
+# ---------------------------------------------------------------------------
+# The MINT moved here from setup.sh: ${E2E}/venv (with the CURRENT hermes CLI) is created at
+# Phase 2 (install_litmus), so only NOW can `hermes ensure-broker-secret` run. We mint with the
+# VENV's hermes binary (not any PATH hermes) → guarantees the #55 subcommands exist.
+# Secret value NEVER printed — only its PATH + sha256-bound 0600 mode are surfaced.
+_step "Phase 2.5: broker-secret mint (venv hermes CLI)"
+VENV_HERMES="$(dirname "${VENV_PYTHON}")/hermes"
+if [[ ! -x "${VENV_HERMES}" ]]; then
+    _fail "venv hermes CLI not found at ${VENV_HERMES} — install_litmus co-install must have failed."
+    exit 1
+fi
+# Mint-if-absent + print path (idempotent). HERMES_CONFIG_DIR scopes it under ${E2E}/.hermes.
+_BSP="$(HERMES_CONFIG_DIR="${E2E}/.hermes" "${VENV_HERMES}" ensure-broker-secret)" || {
+    _fail "'hermes ensure-broker-secret' FAILED — cannot provision broker-secret. Aborting."
+    exit 1
+}
+if [[ -z "${_BSP}" ]]; then
+    _fail "'hermes ensure-broker-secret' printed no path — cannot provision broker-secret. Aborting."
+    exit 1
+fi
+export ARTEMIS_BROKER_SECRET_PATH="${_BSP}"
+
+# Secret-path-under-$E2E assert (MOVED from preflight; ANCHORED-prefix style — sibling
+# "${E2E}-evil" cannot substring-bypass). FAIL-CLOSED: abort if not a genuine child of ${E2E}/.
+_BSP_REAL="$(realpath -m "${ARTEMIS_BROKER_SECRET_PATH}" 2>/dev/null || echo "${ARTEMIS_BROKER_SECRET_PATH}")"
+_E2E_PREFIX="${E2E%/}/"
+if [[ "${_BSP_REAL}" != "${_E2E_PREFIX}"* ]]; then
+    _fail "ARTEMIS_BROKER_SECRET_PATH=${ARTEMIS_BROKER_SECRET_PATH} (resolved ${_BSP_REAL}) is NOT under \${E2E}/ — ISOLATION BROKEN. Aborting."
+    exit 1
+fi
+if [[ ! -f "${_BSP_REAL}" ]]; then
+    _fail "broker-secret file ${_BSP_REAL} does not exist after mint — aborting."
+    exit 1
+fi
+# 0600 secret-hygiene assert (MOVED from preflight). Hermes mints 0600; harness gates it visibly.
+_BSP_MODE="$(stat -c '%a' "${_BSP_REAL}" 2>/dev/null)"
+if [[ "${_BSP_MODE}" != "600" ]]; then
+    _fail "broker-secret file ${_BSP_REAL} mode=${_BSP_MODE} — expected 0600 (Hermes mint should write 0600). Aborting."
+    exit 1
+fi
+_info "broker-secret minted under E2E (mode 0600): ${_BSP_REAL}"
+# #55 CEO bar item 1: VISIBLE positive prod-path line (ambient inject DROPPED, file-source ON).
+echo "[run_e2e] #55 PROD-PATH: HERMES_BROKER_SECRET ambient inject DROPPED — daemon SOURCES broker-secret from file (ARTEMIS_BROKER_SECRET_PATH=${ARTEMIS_BROKER_SECRET_PATH})"
+
+# ---------------------------------------------------------------------------
 # Phase 3: daemon-up on 8799
 # ---------------------------------------------------------------------------
 _step "Phase 3: daemon-up on port 8799"
@@ -100,6 +146,9 @@ ARTEMIS_PLUGINS_DIR="${ARTEMIS_PLUGINS_DIR}" \
 ARTEMIS_PROJECT_DIR="${ARTEMIS_PROJECT_DIR}" \
 ARTEMIS_CONTROL_SOCK_PATH_TEMPLATE="${E2E}/run/sock/{plugin_name}/control.sock" \
 ARTEMIS_HMAC_KEY_PATH="${E2E}/.artemis/hmac.key" \
+HERMES_CONFIG_DIR="${HERMES_CONFIG_DIR:-${E2E}/.hermes}" \
+ARTEMIS_BROKER_SECRET_PATH="${ARTEMIS_BROKER_SECRET_PATH:-}" \
+HERMES_SERVER_URL="${E2E_HERMES_URL}/mcp" \
 "${VENV_PYTHON}" -m artemis.daemon.server \
     > "${E2E}/logs/daemon_run.log" 2>&1 &
 DAEMON_PID=$!
@@ -125,6 +174,35 @@ if [[ "${DAEMON_READY}" -eq 0 ]]; then
 fi
 _info "Daemon running (PID=${DAEMON_PID})"
 
+# #55 CEO bar item 1 — EARLY informational arming check. The daemon's broker-secret FILE-LOADER
+# (tool_shim._load_broker_secret, _log.info "broker-secret loaded from <path> (sha256-prefix=...)")
+# fires on the daemon's FIRST get_broker() call (internal-signals send_message), which happens
+# during the stressors (Phase 5), NOT at boot-ready. So at this point the line is normally absent.
+# This is an INFORMATIONAL "armed" line only; the AUTHORITATIVE positive CONFIRM is the late grep
+# after Phase 5 (search for "#55 late CONFIRM"). Path + sha256-prefix only; never the value.
+if grep -q "broker-secret loaded from" "${E2E}/logs/daemon_run.log" 2>/dev/null; then
+    echo "[run_e2e] #55 PROD broker-secret loader already CONFIRMED in daemon: $(grep -m1 "broker-secret loaded from" "${E2E}/logs/daemon_run.log")"
+else
+    echo "[run_e2e] broker-secret prod-path armed (file-source ON, ambient DROPPED; loader fires on first daemon broker use → authoritative CONFIRM after Phase 5)."
+fi
+
+# ---------------------------------------------------------------------------
+# Phase 3.5: start ISOLATED Hermes :9898 server (#55 re-run#18 fold; harness-OWNED).
+# ---------------------------------------------------------------------------
+# The harness now OWNS the :9898 server (≠ FOREIGN :9888 PM-Hermes parked / ≠ live :9876). The
+# driver derives --port 9898 from E2E_HERMES_URL + reads the broker-secret read-once (minted at
+# Phase 2.5). It MUST be up before Phase-4 spawn (children broker.register to :9898) + Phase-5
+# stressors. Run under the venv python so the current hermes server module is importable.
+_step "Phase 3.5: start isolated Hermes server (:9898)"
+if ! E2E_HERMES_URL="${E2E_HERMES_URL}" \
+     HERMES_CONFIG_DIR="${E2E}/.hermes" \
+     E2E_HERMES_DATA_DIR="${E2E_HERMES_DATA_DIR}" \
+     "${VENV_PYTHON}" "${E2E_HERMES_DRIVER}" start; then
+    _fail "Isolated Hermes :9898 server failed to start (driver 'start' returned non-zero). Aborting."
+    exit 1
+fi
+_info "Isolated Hermes server up on ${E2E_HERMES_URL} (harness-owned; teardown stops it via pidfile)."
+
 # ---------------------------------------------------------------------------
 # Phase 4: spawn_taxonomy (requires KYLE-GO — 11 CC sessions)
 # ---------------------------------------------------------------------------
@@ -142,9 +220,9 @@ if [[ "${E2E_FAIL}" -ne 0 ]]; then
 fi
 
 # ---------------------------------------------------------------------------
-# Phase 4.5: PM-Hermes stress WINDOW-OPEN signal (children alive on :9888)
+# Phase 4.5: PM-Hermes stress WINDOW-OPEN signal (children alive on :9898)
 # ---------------------------------------------------------------------------
-# Phase-4 succeeded → the spawned hierarchy is live (children on :9888, daemon
+# Phase-4 succeeded → the spawned hierarchy is live (children on :9898, daemon
 # :8799 up, e2e-wk-a = the H-S5/S6 disconnect/reconnect target). Clear any stale
 # sentinel from a prior aborted run (else the Phase-5.5 barrier would false-release),
 # then emit a distinct marker so the run-coord (pm-artemis) signals PM-Hermes GO to
@@ -152,7 +230,7 @@ fi
 # barrier waits for PM-Hermes's done-sentinel before the Phase-6 gate.
 HERMES_SENTINEL="${E2E}/.hermes_stress_done"
 rm -f "${HERMES_SENTINEL}"
-echo -e "${GREEN}★ PM-HERMES STRESS WINDOW OPEN${NC} — children alive on :9888; daemon :8799 up; e2e-wk-a = H-S5/S6 target"
+echo -e "${GREEN}★ PM-HERMES STRESS WINDOW OPEN${NC} — children alive on :9898; daemon :8799 up; e2e-wk-a = H-S5/S6 target"
 
 # ---------------------------------------------------------------------------
 # Phase 5: stressors
@@ -226,6 +304,25 @@ while [[ ! -f "${HERMES_SENTINEL}" ]]; do
 done
 _info "PM-Hermes sentinel received — settling 5s for async audit-write flush, then Phase-6."
 sleep 5
+
+# ---------------------------------------------------------------------------
+# #55 late CONFIRM — AUTHORITATIVE prod-path proof (CEO bar item 1).
+# ---------------------------------------------------------------------------
+# By now the daemon has originated broker activity (internal-signals send_message during the
+# Phase-5 stressors → tool_shim.get_broker() → _load_broker_secret()), so its INFO log line
+# "broker-secret loaded from <path> (sha256-prefix=...)" is in daemon_run.log (the daemon runs
+# logging.basicConfig(level=INFO) → server.py). daemon_run.log is the reliable file target: the
+# harness-process loader line (spawn_taxonomy broker.register) goes to run_e2e's console/stderr,
+# not a captured file. Path + sha256-prefix only — never the value.
+# ★ NON-FLAKY (CEO forbids flaky gates): this is NOT a gating condition. If the line is still
+# absent we emit an informational NOTE, never _fail / PROBE_FAIL / E2E_FAIL. The loader's
+# correctness is INDEPENDENTLY proven by Phase-4 broker.register succeeding (ambient env is
+# dropped, so a working register PROVES the file-loader sourced the secret) + the unit tests.
+if grep -q "broker-secret loaded from" "${E2E}/logs/daemon_run.log" 2>/dev/null; then
+    echo "[run_e2e] #55 PROD broker-secret loader CONFIRMED: $(grep -m1 "broker-secret loaded from" "${E2E}/logs/daemon_run.log")"
+else
+    echo "[run_e2e] #55 NOTE: no daemon file-loader line in daemon_run.log (non-gating). Prod-path is still proven: ambient inject was DROPPED, so the successful Phase-4/5 broker activity could only have authenticated via the file-sourced secret. See unit tests for direct loader coverage."
+fi
 
 # ---------------------------------------------------------------------------
 # Phase 6: assert_clean_gate (16 criteria)

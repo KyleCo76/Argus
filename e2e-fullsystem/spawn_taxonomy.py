@@ -13,8 +13,8 @@ NOT synthetic registry inserts — every row from a REAL primitive launch.
 
 Verifier table per class (non-vacuous — breaks if primitive didn't execute):
   plain-spawn: LAUNCHES={ARTEMIS_SPAWN_TMUX_SESSION}:{agent_id} pane alive
-               REGISTERS=:9888 /_e2e/status/{hermes_id} registered==true (broker.register'd)
-               COMMUNICATES=:9888 /_e2e/status/{hermes_id} connection_active==true
+               REGISTERS=:9898 /_e2e/status/{hermes_id} registered==true (broker.register'd)
+               COMMUNICATES=:9898 /_e2e/status/{hermes_id} connection_active==true
   crew:        LAUNCHES=N/A (registry entity, no pane — §1)
                REGISTERS=crews table (crews.db) WHERE crew_id + parent_id
                COMMUNICATES=crew_created event on _CapturingBus
@@ -300,7 +300,7 @@ def _dismiss_launch_dialogs(pane: str, timeout_s: float = 45.0) -> str:
 
 async def _fleet_plain_launch(agent_id: str) -> _tool_shim.LaunchSpec:
     """CEO Option-1 (ceo-rerun8-steer): drive plain-spawn the way the V3 FLEET launches —
-    tmux new-window + plain `claude` + the V3 `.mcp.json` :9888 http connect + seeded settings,
+    tmux new-window + plain `claude` + the V3 `.mcp.json` :9898 http connect + seeded settings,
     NO `--dangerously-load-development-channels` (the V1 flag the fleet DROPPED; see
     launch-tl-argus.sh).
     Implemented IN THE HARNESS, NOT via tool_shim.issue_launch (the stale, zero-fleet-consumer,
@@ -332,10 +332,10 @@ async def _fleet_plain_launch(agent_id: str) -> _tool_shim.LaunchSpec:
     (workdir / ".claude" / "settings.local.json").write_text(
         json.dumps({"claudeMdExcludes": _tool_shim._CLAUDEMD_EXCLUDES}), encoding="utf-8"
     )
-    # V3 :9888 connect = `.mcp.json` hermes http server with ?ht=T (single-token). 0o600: the token
+    # V3 :9898 connect = `.mcp.json` hermes http server with ?ht=T (single-token). 0o600: the token
     # is a per-session credential. HERMES_SERVER_URL is set to {E2E_HERMES_URL}/mcp upstream
     # (by _drive_taxonomy).
-    server_url = os.environ.get("HERMES_SERVER_URL", "http://127.0.0.1:9888/mcp")
+    server_url = os.environ.get("HERMES_SERVER_URL", "http://127.0.0.1:9898/mcp")
     mcp_path = workdir / ".mcp.json"
     mcp_path.write_text(
         json.dumps({"mcpServers": {"hermes": {"type": "http", "url": f"{server_url}?ht={T}"}}}),
@@ -389,7 +389,7 @@ def _v_plain_launches(spec: NodeSpec, res: NodeResult) -> None:
 
 
 def _hermes_session_status(hermes_id: str) -> dict[str, Any] | None:
-    """Query PM-Hermes :9888 for a spawned session's registry status (Fix C, path-2 decision).
+    """Query PM-Hermes :9898 for a spawned session's registry status (Fix C, path-2 decision).
 
     Contract (PM-Hermes 2026-05-30): GET {E2E_HERMES_URL}/_e2e/status/{hermes_id} →
     {"registered": bool, "connection_active": bool}. This is identity_status = the SAME real
@@ -414,21 +414,21 @@ def _v_plain_poll_all(
     hermes_ids: dict[str, str],
     timeout_s: float = 90.0,
 ) -> None:
-    """REGISTERS + COMMUNICATES for ALL plain-spawn nodes via the PM-Hermes :9888 status query,
+    """REGISTERS + COMMUNICATES for ALL plain-spawn nodes via the PM-Hermes :9898 status query,
     polled COLLECTIVELY (re-run#6 Fix: children boot+connect concurrently — the old per-node 15s
     right after each sequential launch was too tight). Replaces the dropped tool_shim.spawn/
     verify_launch path (registry_provider UNWIRED in V3 — §12.4-class). Re-polls each un-connected
     node until all are connection_active or timeout.
-      REGISTERS    = session registered on :9888 (broker.register happened)
-      COMMUNICATES = the child's channel is connection_active on :9888
+      REGISTERS    = session registered on :9898 (broker.register happened)
+      COMMUNICATES = the child's channel is connection_active on :9898
     NON-VACUOUS: query-unavailable, or a node that never registers/connects → FAIL.
     """
     if not os.environ.get("E2E_HERMES_URL"):
         for spec in specs:
             results[spec.name].errors.append(
-                "REGISTERS/COMMUNICATES: E2E_HERMES_URL unset — cannot reach PM-Hermes :9888"
+                "REGISTERS/COMMUNICATES: E2E_HERMES_URL unset — cannot reach PM-Hermes :9898"
             )
-        print("    [REGISTERS/COMMUNICATES] ✗ :9888 status query not configured")
+        print("    [REGISTERS/COMMUNICATES] ✗ :9898 status query not configured")
         return
 
     last: dict[str, dict[str, Any]] = {}
@@ -454,16 +454,16 @@ def _v_plain_poll_all(
         res = results[spec.name]
         st = last.get(spec.name)
         if res.registered:
-            print(f"    [REGISTERS] ✓ {spec.name}: :9888 registered")
+            print(f"    [REGISTERS] ✓ {spec.name}: :9898 registered")
         else:
-            res.errors.append(f"REGISTERS: {spec.name} :9888 not registered (last={st})")
+            res.errors.append(f"REGISTERS: {spec.name} :9898 not registered (last={st})")
             print(f"    [REGISTERS] ✗ {spec.name}: not registered (last={st})")
         if res.communicated:
-            print(f"    [COMMUNICATES] ✓ {spec.name}: :9888 connection_active")
+            print(f"    [COMMUNICATES] ✓ {spec.name}: :9898 connection_active")
         else:
             snap = _capture_pane(f"{TMUX_SESSION}:{spec.name}")
             res.errors.append(
-                f"COMMUNICATES: {spec.name} :9888 connection not active (last={st}); "
+                f"COMMUNICATES: {spec.name} :9898 connection not active (last={st}); "
                 f"pane screen:\n{snap}"
             )
             print(f"    [COMMUNICATES] ✗ {spec.name}: connection not active (last={st})")
@@ -767,7 +767,7 @@ async def _drive_taxonomy(results: dict[str, NodeResult]) -> dict[str, Any]:
 
     # Set HERMES_SERVER_URL for spawn() broker calls (defaults to E2E_HERMES_URL/mcp)
     if not os.environ.get("HERMES_SERVER_URL"):
-        hermes_base = os.environ.get("E2E_HERMES_URL", "http://127.0.0.1:9888")
+        hermes_base = os.environ.get("E2E_HERMES_URL", "http://127.0.0.1:9898")
         os.environ["HERMES_SERVER_URL"] = f"{hermes_base}/mcp"
 
     # Pre-create ALL isolated E2E tmux sessions with HOME=$E2E_HOME BEFORE any launch
@@ -792,13 +792,13 @@ async def _drive_taxonomy(results: dict[str, NodeResult]) -> dict[str, Any]:
     # zero-fleet-consumer, path-1-adjacent primitive carrying V1 launch mechanics the fleet dropped
     # (the --dangerously-load-development-channels flag + double-Enter; staleness folds into #51).
     # The fleet launches via the bash launch-scripts (launch-tl-argus.sh): tmux new-window + plain
-    # `claude` + the V3 `.mcp.json` :9888 connect + seeded settings, NO V1 flags. So plain-spawn
+    # `claude` + the V3 `.mcp.json` :9898 connect + seeded settings, NO V1 flags. So plain-spawn
     # drives THAT (via _fleet_plain_launch, in the harness) — symmetric with crew/errand driving
     # their V3-current primitives, faithful to the path PRODUCTION uses; V3-prod issue_launch is
     # left UNTOUCHED. The rerun8 remain-on-exit diagnostic REFUTED "the dev-flag kills the child"
     # (4-arm matrix all-alive). The α tmux target + Fix-D HOME=$E2E_HOME + remain-on-exit are set
     # on the session; auth is seeded by setup.sh. Structure: launch ALL 7 → dialog-aware dismissal
-    # → poll ALL on :9888.
+    # → poll ALL on :9898.
     print("\n[Phase A] Plain-spawn 1–7 — V3 fleet-faithful launch (CEO Option-1)")
     _plain = [s for s in TOPOLOGY if s.node_class == "plain-spawn"]
     _hermes_ids: dict[str, str] = {}
@@ -840,7 +840,7 @@ async def _drive_taxonomy(results: dict[str, NodeResult]) -> dict[str, Any]:
                 f"dismissal {state} (pane not at prompt); screen:\n{snap}"
             )
 
-    # Phase A2: poll ALL launched nodes collectively for :9888 register + connection_active (~90s).
+    # Phase A2: poll ALL launched nodes collectively for :9898 register + connection_active (~90s).
     _v_plain_poll_all(_launched, results, _hermes_ids, timeout_s=90.0)
 
     # -----------------------------------------------------------------------

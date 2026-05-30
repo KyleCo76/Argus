@@ -76,7 +76,7 @@ All E2E activity is confined to `$E2E = e2e-fullsystem/.run` (gitignored, tempor
 | settings.json | `ARTEMIS_SETTINGS_PATH` | `$E2E_HOME/.claude/settings.json` |
 | Plugins dir | `ARTEMIS_PLUGINS_DIR` | `<repo>/plugins` (read-only) |
 | tmux session | dedicated | `artemis-e2e` (NOT live `claude`) |
-| Hermes server | port `9888` + own data | PM-Hermes manages |
+| Hermes server | port `9898` + own data | harness-owned (start P3.5 / stop teardown) |
 
 **The catch-all is `HOME=$E2E_HOME`**: statusline.py uses bare `Path.home()`, so
 every bare-`~` reference is redirected into the throwaway home.
@@ -113,7 +113,7 @@ All 15 must pass for E2E CLEAN (any ❌ = FAIL = not cutover-ready):
 H-rows (H-S1..H-S8) are owned by **PM-Hermes**. This harness provides a clean
 coordination seam in `stressors/hermes_seam.py`:
 
-- `E2E_HERMES_URL` (default `http://127.0.0.1:9888`): isolated Hermes server URL
+- `E2E_HERMES_URL` (default `http://127.0.0.1:9898`): isolated Hermes server URL
 - `E2E_HERMES_DRIVER`: path to PM-Hermes broker-side driver (must be set before stressors)
 - Driver must implement: `evict <session_name>` / `wake <session_name> <payload>` / `inbox <session_name>`
 - H-S6 evict: driver closes `e2e-wk-a`'s SSE connection server-side; child process stays alive to reconnect
