@@ -221,6 +221,32 @@ def _errands_db() -> Path:
     return Path("~/.artemis/plugins/workforce/errands.db").expanduser()
 
 
+def _ensure_isolated_session(name: str) -> None:
+    """Create an isolated E2E tmux session (if missing) and force HOME=$E2E_HOME on it.
+
+    re-run#4 Fix A: the α seam (issue_launch) + crew/errand (_ensure_*_session) do
+    `tmux new-window -t {name}:`, which REQUIRES the session to pre-exist.
+    re-run#5 Fix D (isolation leak): a `tmux new-window` pane inherits the tmux SERVER's
+    HOME (=/home/claude, live) unless the SESSION env overrides it — so launched `claude`
+    sessions wrote project-history into LIVE ~/.claude/projects/. `set-environment HOME`
+    on the session redirects new-window panes to write under $E2E (set-environment verified
+    to propagate to new-window panes). Pre-creating the crew/errand sessions means dispatch's
+    _ensure_*_session reuses the HOME-set session instead of creating a server-HOME one.
+    """
+    if subprocess.run(
+        ["tmux", "has-session", "-t", name], capture_output=True
+    ).returncode != 0:
+        subprocess.run(
+            ["tmux", "new-session", "-d", "-s", name, "-x", "220", "-y", "50"], check=True
+        )
+        print(f"[setup] created isolated tmux session '{name}'")
+    # Always set HOME (even if the session pre-existed) so new-window panes never inherit
+    # the live tmux-server HOME (Fix D). E2E_HOME is the isolated home under $E2E.
+    subprocess.run(
+        ["tmux", "set-environment", "-t", name, "HOME", str(E2E_HOME)], check=True
+    )
+
+
 # ---------------------------------------------------------------------------
 # Per-class verification helpers (non-vacuous: each fails if primitive didn't run)
 # ---------------------------------------------------------------------------
@@ -582,19 +608,20 @@ async def _drive_taxonomy(results: dict[str, NodeResult]) -> dict[str, Any]:
         hermes_base = os.environ.get("E2E_HERMES_URL", "http://127.0.0.1:9888")
         os.environ["HERMES_SERVER_URL"] = f"{hermes_base}/mcp"
 
-    # Ensure the isolated spawn tmux session exists (re-run#4 Fix A). The α seam points
-    # issue_launch's `tmux new-window -t {TMUX_SESSION}:` at artemis-e2e; new-window REQUIRES
-    # the session to pre-exist — in prod the live 'claude' session always does, so issue_launch
-    # never creates it; the E2E must create the isolated one. (crew/errand self-create via
-    # _ensure_*_session; plain-spawn's issue_launch does not.) Idempotent has-session guard.
-    if subprocess.run(
-        ["tmux", "has-session", "-t", TMUX_SESSION], capture_output=True
-    ).returncode != 0:
-        subprocess.run(
-            ["tmux", "new-session", "-d", "-s", TMUX_SESSION, "-x", "220", "-y", "50"],
-            check=True,
-        )
-        print(f"[setup] created isolated tmux session '{TMUX_SESSION}'")
+    # Pre-create ALL isolated E2E tmux sessions with HOME=$E2E_HOME BEFORE any launch
+    # (re-run#4 Fix A: sessions must pre-exist for `tmux new-window -t {sess}:`; re-run#5
+    # Fix D: each session's HOME must be $E2E_HOME so launched claude writes project-history
+    # under $E2E, not live ~/.claude). Sessions, derived from TOPOLOGY: artemis-e2e
+    # (plain-spawn) + {crew-parent}-crews + {errand-parent}-errands (dispatch's _ensure_*
+    # reuses these). New node classes needing a launch session MUST be added here.
+    _isolated_sessions = {TMUX_SESSION}
+    for _spec in TOPOLOGY:
+        if _spec.parent and _spec.node_class == "crew":
+            _isolated_sessions.add(f"{_spec.parent}-crews")
+        elif _spec.parent and _spec.node_class == "errand":
+            _isolated_sessions.add(f"{_spec.parent}-errands")
+    for _sess in sorted(_isolated_sessions):
+        _ensure_isolated_session(_sess)
 
     # -----------------------------------------------------------------------
     # Phase A: Plain-spawn nodes 1–7 (topological order)
