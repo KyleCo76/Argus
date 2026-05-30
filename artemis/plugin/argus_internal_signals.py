@@ -57,10 +57,9 @@ async def emit_internal_signal(
 ) -> dict:
     """Emit an Argus-internal signal via the Hermes tool surface.
 
-    Calls `plugins.hermes.tool_shim.send_message(target, payload=content,
-    message_type='STATUS_REPORT', urgency=urgency)` where `content` is the
-    canonical prefix-formatted string. Writes audit row with
-    event_type=argus_internal_signal + signal_name.
+    Calls `plugins.hermes.tool_shim.send_message(target, payload=content)` where
+    `content` is the canonical prefix-formatted string (`internal:<signal_name>:...`).
+    Writes audit row with event_type=argus_internal_signal + signal_name.
 
     Returns the shim's response dict (placeholder envelope at wave-1
     until II.2 wires admin-socket; production behavior arrives with II.2).
@@ -68,11 +67,13 @@ async def emit_internal_signal(
     # lazy import: avoids circular dep with plugins.hermes at module load; promote after II.2
     from plugins.hermes.tool_shim import send_message
     content = format_internal_signal_content(signal_name, payload)
+    # run#1 fix (E2E-caught): V3 send_message is (target, payload, effective_sender) — the V2
+    # message_type/urgency kwargs were dropped in the #60-B attribution-trust-root refactor; the
+    # stale call-site raised TypeError on EVERY emit. The signal TYPE is already encoded in
+    # `content` (internal:<signal_name>:...); urgency is preserved in the audit row below.
     response = await send_message(
         target=target,
         payload=content,
-        message_type="STATUS_REPORT",
-        urgency=urgency,
         effective_sender=None,  # routine signals are NOT send-as-other (§2.4 invariant)
     )
     _write_audit_row(
@@ -84,6 +85,7 @@ async def emit_internal_signal(
             "signal_name": signal_name,
             "target": target,
             "content": content,
+            "urgency": urgency,  # folded into audit (V3 send_message carries no urgency)
             "response_status": response.get("status", "unknown"),
         }),
     )

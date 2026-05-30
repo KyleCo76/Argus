@@ -17,14 +17,20 @@ def main() -> int:
         'internal:session_stalled:{"agent_id": "tl-xxx"}'
     assert format_internal_signal_content("plugin_unhealthy", "plugin=workforce") == \
         "internal:plugin_unhealthy:plugin=workforce"
-    # emit_internal_signal returns the shim's placeholder envelope at wave-1
+    # emit_internal_signal calls V3 send_message(target, payload, effective_sender). With no
+    # caller context bound (unit test, no daemon), send_message returns the acl_unavailable
+    # envelope. The load-bearing point: emit completes WITHOUT TypeError — run#1 regression had
+    # stale message_type/urgency kwargs that crashed EVERY emit. NON-VACUOUS: restoring those
+    # kwargs re-introduces the TypeError → this assertion would fail (emit raises, not returns).
     response = asyncio.run(emit_internal_signal(
         signal_name="session_stalled",
         target="pm-argus",
         payload='{"agent_id": "test-stalled"}',
     ))
-    assert response.get("status") == "not_wired"  # wave-1 shim placeholder
-    print("PASS: argus_internal_signals smoke")
+    assert isinstance(response, dict), f"expected dict response; got {type(response)!r}"
+    assert response.get("error") == "acl_unavailable", \
+        f"expected acl_unavailable (no caller ctx in unit test); got {response!r}"
+    print("PASS: argus_internal_signals smoke (emit completes; V3 send_message sig)")
 
     # Real audit-write verification (banked feedback_skeleton_pass_not_runtime_pass):
     # Use ARTEMIS_DATA_DIR env var to redirect _write_audit_row to a temp DB.
