@@ -1,4 +1,4 @@
-"""assert_clean_gate.py — Evaluate the 15 clean-gate criteria (plan §7 ①–⑮).
+"""assert_clean_gate.py — Evaluate the clean-gate criteria (plan §7 ①–⑮ + §4 ⑯).
 
 Emits CLEAN/FAIL + per-criterion report. Any ❌ = FAIL (E2E not cutover-ready).
 
@@ -18,6 +18,8 @@ The 15 criteria (plan §7):
   ⑬  teardown parity verified — zero live-system writes incl. auth-cred scrub (LC-T34)
   ⑭  every spawned session/crew/errand at every level LAUNCHES+REGISTERS+COMMUNICATES
   ⑮  MCP resources caller-scoped+correct from every hierarchy level+crew, zero leakage
+  ⑯  path-1 governed-MCP spawn gated-closed — CEO §4 negative-assert invariant (cites the
+      recorded path1_negative_assert; hard-fail if the gate opens)
 """
 from __future__ import annotations
 
@@ -321,6 +323,35 @@ def check_criterion_15() -> CriterionResult:
     return True, "zero scope leaks in audit_log"
 
 
+def check_criterion_16() -> CriterionResult:
+    """⑯ path-1 governed-MCP spawn gated-closed (CEO §4 negative-assert invariant).
+
+    Cites the recorded path1_negative_assert (no-silent-caps). HARD-FAIL if denied is
+    not True — the governed-MCP spawn gate opened. If that is intended (fork (I) HMAC-sign
+    landed), update spawn_taxonomy's negative-assert + this criterion together (the assert
+    is the canonical gate-state tripwire).
+    """
+    spawn_data = _load_spawn_results()
+    if not spawn_data:
+        return False, "spawn_taxonomy_results.json not found — negative-assert not recorded"
+    p1 = spawn_data.get("path1_negative_assert")
+    if not isinstance(p1, dict):
+        return False, "path1_negative_assert missing from spawn results — §4 assert not run"
+    denied = p1.get("denied")
+    tool = p1.get("tool", "hermes_spawn")
+    sub = p1.get("sub_code")
+    if denied is not True:
+        return False, (
+            f"GATE OPEN: governed-MCP spawn ({tool}) NOT denied (denied={denied!r}) — path-1 "
+            "un-gated. If intended (fork I), update the negative-assert + this criterion together."
+        )
+    return True, (
+        f"path-1 (governed MCP dispatch — {tool}/crew/errand) NOT exercised + gated-closed: "
+        f"VERIFIED ({tool} → DENIED, sub_code={sub}; §12.4 flag-2; fork (I) Kyle product call "
+        "pending). Path-2 (in-process primitives) only. No GREEN implies governed-MCP works."
+    )
+
+
 # ---------------------------------------------------------------------------
 # Main evaluation
 # ---------------------------------------------------------------------------
@@ -341,11 +372,12 @@ CRITERIA: list[tuple[str, Any]] = [
     ("⑬  teardown parity: zero live-system writes (LC-T34)",      check_criterion_13),
     ("⑭  full taxonomy LAUNCHES+REGISTERS+COMMUNICATES",          check_criterion_14),
     ("⑮  MCP resources caller-scoped, zero leakage",              check_criterion_15),
+    ("⑯  path-1 governed-MCP spawn gated-closed (§4 assert)",      check_criterion_16),
 ]
 
 
 def evaluate_clean_gate() -> dict[str, Any]:
-    """Evaluate all 15 criteria. Returns CLEAN if all pass, FAIL if any ❌."""
+    """Evaluate all criteria. Returns CLEAN if all pass, FAIL if any ❌."""
     print("=" * 70)
     print("ASSERT CLEAN GATE — Artemis V3 E2E pass-criteria evaluation")
     print("=" * 70)
@@ -372,7 +404,9 @@ def evaluate_clean_gate() -> dict[str, Any]:
             print(f"    ❌ {c}")
         print("\nE2E FAILS = NOT cutover-ready. Fix the above + re-run.")
     else:
-        print("  All 15 criteria passed. E2E CLEAN — cutover-ready (pending CEO/Kyle go).")
+        print(
+            f"  All {len(CRITERIA)} criteria passed. E2E CLEAN — cutover-ready (pending go)."
+        )
     print("=" * 70)
 
     return {
