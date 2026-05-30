@@ -130,6 +130,13 @@ if [[ -f "${CRED_FILE}" ]]; then
 else
     _ok "no credentials file at ${CRED_FILE} (already gone or never seeded)"
 fi
+# Scrub the seeded account config too (~/.claude.json carries mcpOAuth tokens — auth material).
+# It's a TOP-LEVEL dotfile in E2E_HOME, so the */.claude/* glob below does NOT catch it.
+ACCT_JSON="${E2E_HOME}/.claude.json"
+if [[ -f "${ACCT_JSON}" ]]; then
+    dd if=/dev/zero of="${ACCT_JSON}" bs=1M count=1 2>/dev/null || true
+    rm -f "${ACCT_JSON}" && _ok "account config scrubbed: ${ACCT_JSON}"
+fi
 # Also scrub any other .json that might contain tokens under E2E_HOME
 find "${E2E_HOME}" -name "*.json" -path "*/.claude/*" -exec rm -f {} \; 2>/dev/null || true
 

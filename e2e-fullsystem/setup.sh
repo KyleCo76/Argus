@@ -51,6 +51,19 @@ else
     echo "[setup] WARNING: no real credentials found at ${REAL_CREDS_ABS} — tests requiring CC auth will fail"
 fi
 
+# Seed CC account config (~/.claude.json) — REQUIRED for auth alongside .credentials.json
+# (re-run#6 root cause): .credentials.json has the oauth TOKENS, but ~/.claude.json has the
+# ACCOUNT (userID/oauthAccount/hasCompletedOnboarding). Without it the child runs FIRST-RUN
+# onboarding → login/oauth-stuck → never connects. Top-level dotfile in HOME. Scrubbed at teardown.
+REAL_CLAUDE_JSON="/home/claude/.claude.json"
+if [[ -f "${REAL_CLAUDE_JSON}" ]]; then
+    cp "${REAL_CLAUDE_JSON}" "${E2E_HOME}/.claude.json"
+    chmod 600 "${E2E_HOME}/.claude.json"
+    echo "[setup] Seeded CC account config → ${E2E_HOME}/.claude.json"
+else
+    echo "[setup] WARNING: no ~/.claude.json — children hit onboarding/login → will NOT connect"
+fi
+
 # ---------------------------------------------------------------------------
 # Seed base settings.json with a CUSTOM statusLine.command
 # (so Patch-C preserve-original is exercised during artemis init)

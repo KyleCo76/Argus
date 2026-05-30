@@ -275,50 +275,61 @@ def _hermes_session_status(hermes_id: str) -> dict[str, Any] | None:
         return None
 
 
-def _v_plain_hermes_status(spec: NodeSpec, res: NodeResult, hermes_id: str) -> None:
-    """REGISTERS + COMMUNICATES via the PM-Hermes :9888 status query (Fix C path-2 decision).
-
-    Replaces the dropped tool_shim.spawn/verify_launch path (its REGISTERED registry_provider
-    is UNWIRED in V3 — §12.4-class finding). The fleet spawns via issue_launch (broker.register
-    :9888 + tmux); the harness verifies the REAL :9888 state, symmetric with crew/errand:
+def _v_plain_poll_all(
+    specs: list[NodeSpec],
+    results: dict[str, NodeResult],
+    hermes_ids: dict[str, str],
+    timeout_s: float = 90.0,
+) -> None:
+    """REGISTERS + COMMUNICATES for ALL plain-spawn nodes via the PM-Hermes :9888 status query,
+    polled COLLECTIVELY (re-run#6 Fix: children boot+connect concurrently — the old per-node 15s
+    right after each sequential launch was too tight). Replaces the dropped tool_shim.spawn/
+    verify_launch path (registry_provider UNWIRED in V3 — §12.4-class). Re-polls each un-connected
+    node until all are connection_active or timeout.
       REGISTERS    = session registered on :9888 (broker.register happened)
       COMMUNICATES = the child's channel is connection_active on :9888
-    Polls up to 15s (children boot+connect). NON-VACUOUS: query-unavailable, or
-    registered/connected=False → FAIL (never default-pass).
+    NON-VACUOUS: query-unavailable, or a node that never registers/connects → FAIL.
     """
     if not os.environ.get("E2E_HERMES_URL"):
-        res.errors.append(
-            "REGISTERS/COMMUNICATES: E2E_HERMES_URL unset — cannot reach PM-Hermes :9888 "
-            "status endpoint (was setup.sh sourced?)"
-        )
+        for spec in specs:
+            results[spec.name].errors.append(
+                "REGISTERS/COMMUNICATES: E2E_HERMES_URL unset — cannot reach PM-Hermes :9888"
+            )
         print("    [REGISTERS/COMMUNICATES] ✗ :9888 status query not configured")
         return
 
-    # Poll :9888 status until connection_active or 15s (children boot + connect).
-    status: dict[str, Any] | None = None
-    _deadline = time.monotonic() + 15.0
-    while time.monotonic() < _deadline:
-        status = _hermes_session_status(hermes_id)
-        if status and status.get("connection_active"):
+    last: dict[str, dict[str, Any]] = {}
+    deadline = time.monotonic() + timeout_s
+    while time.monotonic() < deadline:
+        for spec in specs:
+            res = results[spec.name]
+            if res.communicated:
+                continue
+            st = _hermes_session_status(hermes_ids[spec.name])
+            if st is None:
+                continue
+            last[spec.name] = st
+            if st.get("registered"):
+                res.registered = True
+            if st.get("connection_active"):
+                res.communicated = True
+        if all(results[s.name].communicated for s in specs):
             break
-        time.sleep(1.0)
+        time.sleep(3.0)
 
-    if status is None:
-        res.errors.append(f"REGISTERS/COMMUNICATES: :9888 status query failed for {hermes_id}")
-        print(f"    [REGISTERS/COMMUNICATES] ✗ :9888 status query failed ({hermes_id})")
-        return
-    if status.get("registered"):
-        res.registered = True
-        print(f"    [REGISTERS] ✓ {spec.name}: :9888 registered (hermes_id={hermes_id})")
-    else:
-        res.errors.append(f"REGISTERS: :9888 not registered: {status}")
-        print(f"    [REGISTERS] ✗ :9888 not registered: {status}")
-    if status.get("connection_active"):
-        res.communicated = True
-        print(f"    [COMMUNICATES] ✓ :9888 connection_active (hermes_id={hermes_id})")
-    else:
-        res.errors.append(f"COMMUNICATES: :9888 connection not active: {status}")
-        print(f"    [COMMUNICATES] ✗ :9888 connection not active: {status}")
+    for spec in specs:
+        res = results[spec.name]
+        st = last.get(spec.name)
+        if res.registered:
+            print(f"    [REGISTERS] ✓ {spec.name}: :9888 registered")
+        else:
+            res.errors.append(f"REGISTERS: {spec.name} :9888 not registered (last={st})")
+            print(f"    [REGISTERS] ✗ {spec.name}: not registered (last={st})")
+        if res.communicated:
+            print(f"    [COMMUNICATES] ✓ {spec.name}: :9888 connection_active")
+        else:
+            res.errors.append(f"COMMUNICATES: {spec.name} :9888 connection not active (last={st})")
+            print(f"    [COMMUNICATES] ✗ {spec.name}: connection not active (last={st})")
 
 
 def _v_crew_registers(spec: NodeSpec, res: NodeResult, crew_id: str) -> None:
@@ -642,24 +653,45 @@ async def _drive_taxonomy(results: dict[str, NodeResult]) -> dict[str, Any]:
     # + tmux + channel-connected `claude`), NOT tool_shim.spawn's verify_launch (path-1, whose
     # REGISTERED registry_provider is UNWIRED in V3 — §12.4-class finding). Drive issue_launch
     # directly + harness-verify (symmetric with crew/errand): pane alive + :9888 register/connect.
-    # The α tmux target + Fix-D HOME=$E2E_HOME are already set on the session.
-    print("\n[Phase A] Plain-spawn nodes 1–7 (REAL issue_launch — path-2; broker.register + tmux)")
+    # The α tmux target + Fix-D HOME=$E2E_HOME are already set on the session; auth (.credentials
+    # .json + ~/.claude.json) is seeded by setup.sh (re-run#6 Fix A).
+    # Structure (re-run#6 Fix B): launch ALL 7 → triple-Enter dialog dismissal → poll ALL.
+    print("\n[Phase A] Plain-spawn 1–7 — REAL issue_launch (path-2; launch → dismiss → poll)")
     _spawn_setup = _tool_shim.get_spawn_setup()  # production _LiveSpawnSetup (real launch)
-    for spec in [s for s in TOPOLOGY if s.node_class == "plain-spawn"]:
+    _plain = [s for s in TOPOLOGY if s.node_class == "plain-spawn"]
+    _hermes_ids: dict[str, str] = {}
+    for spec in _plain:
         res = results[spec.name]
         print(f"\n  [{spec.name}] role={spec.role} parent={spec.parent}")
         try:
             launch_spec = await _spawn_setup.issue_launch(spec.name, spec.role, spec.parent)
             res.session_id = launch_spec.session_id
-            _hermes_id = str(launch_spec.hermes_id)
-            print(f"    issue_launch() → session_id={res.session_id[:8]}... hermes_id={_hermes_id}")
+            _hermes_ids[spec.name] = str(launch_spec.hermes_id)
+            print(
+                f"    issue_launch() → session_id={res.session_id[:8]}... "
+                f"hermes_id={launch_spec.hermes_id}"
+            )
         except Exception as exc:
             res.errors.append(f"issue_launch() raised: {exc}")
             print(f"    issue_launch() raised: {exc}")
-            continue
-
         _v_plain_launches(spec, res)
-        _v_plain_hermes_status(spec, res, _hermes_id)
+
+    # Phase A1.5: TRIPLE-ENTER dialog dismissal (re-run#6 Fix B). issue_launch sends only DOUBLE-
+    # Enter (tool_shim.py:493-495 — latent V4 prod-staleness); current `claude` needs 3+ to clear
+    # the post-auth dialogs (folder-trust + MCP-server-approval + bypass-permissions warning). Send
+    # 3 Enters to EACH launched child with 5s spacing (banked 2026-05-20 triple-Enter doctrine).
+    # E2E-side, NOT prod. (Auth is seeded by setup.sh — else children stay login/oauth-stuck.)
+    _launched = [s for s in _plain if s.name in _hermes_ids]
+    print(f"\n[Phase A1.5] Triple-Enter dismissal → {len(_launched)} panes (5s spacing)")
+    for _ in range(3):
+        for spec in _launched:
+            subprocess.run(
+                ["tmux", "send-keys", "-t", f"{TMUX_SESSION}:{spec.name}", "Enter"], check=False
+            )
+        time.sleep(5.0)
+
+    # Phase A2: poll ALL launched nodes collectively for :9888 register + connection_active (~90s).
+    _v_plain_poll_all(_launched, results, _hermes_ids, timeout_s=90.0)
 
     # -----------------------------------------------------------------------
     # Phase B: Crew node 8 — create_crew (registry entity, NO pane)
