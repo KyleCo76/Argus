@@ -1122,13 +1122,26 @@ async def _drive_taxonomy(results: dict[str, NodeResult]) -> dict[str, Any]:
         # In the bundled re-run#19 cutover-gating run, PM-Hermes reads this and sends
         # broker.send() to each hermes_id. During standalone harness-only runs (no PM-
         # Hermes), the poll times out honestly and the node fails WOKE=False (HONEST gate).
+        #
+        # Publish the FULL hermes_ids to a machine-readable file BEFORE the pane poll so
+        # PM-Hermes's `wake-crew --from-file` can address broker.send(recipient=<full id>);
+        # the truncated stdout below (hid[:8]) is human-readable only. The file holds
+        # {name: hermes_id} where hermes_id is the crewmate/errand UUID — an identifier,
+        # NOT the broker token T (T is never persisted outside the 0600 .mcp.json).
+        _wake_targets_path = E2E / ".hermes_wake_targets.json"
+        _wake_targets_path.write_text(json.dumps(_wake_hermes_ids, indent=2))
         _wake_target_str = ", ".join(
             f"{n}={hid[:8]}..." for n, hid in _wake_hermes_ids.items()
         )
+        print(
+            f"    [WAKE-SEAM] wrote {len(_wake_hermes_ids)} full wake_targets "
+            f"→ {_wake_targets_path}"
+        )
         print(f"    [WAKE-SEAM] wake_targets: {_wake_target_str}")
         print(
-            "    [WAKE-SEAM] PM-Hermes sends broker.send(sender='e2e-driver', "
-            "recipient=<hermes_id>, payload='E2E wake probe #52') for each target above."
+            "    [WAKE-SEAM] PM-Hermes: `wake-crew --from-file "
+            f"{_wake_targets_path}` → broker.send(recipient=<full hermes_id>, "
+            "payload='E2E wake probe #52') per target."
         )
 
         # Poll each pane concurrently for new #HERMES-WAKE.
