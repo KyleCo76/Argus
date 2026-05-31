@@ -155,6 +155,11 @@ class NodeResult:
     crew_id: str = ""
     crewmate_id: str = ""
     errand_id: str = ""
+    # #52 re-run#19 fix: the DNS-label-compliant hermes_id the spawn primitive REGISTERED
+    # (errand-<uuid>/crewmate-<uuid>). Single source of truth — consumed by the COMMUNICATES
+    # :9898 status poll + the wake-targets file. The raw crewmate_id/errand_id above still
+    # key the tmux window name (pane addressing), which is UUID-based and unchanged.
+    hermes_id: str = ""
 
     @property
     def passed(self) -> bool:
@@ -1009,9 +1014,13 @@ async def _drive_taxonomy(results: dict[str, NodeResult]) -> dict[str, Any]:
             )
             crewmate_id = cm_ret.get("crewmate_id", "")
             res.crewmate_id = crewmate_id
+            # re-run#19 fix: consume the registered DNS-label hermes_id from the RETURN
+            # (single source of truth) — the COMMUNICATES poll + wake-targets MUST key on
+            # the SAME id the primitive registered, not a re-derived UUID.
+            res.hermes_id = cm_ret.get("hermes_id", "")
             print(
                 f"    spawn_crewmate() → crewmate_id={crewmate_id[:8]}... "
-                f"status={cm_ret.get('status')}"
+                f"hermes_id={res.hermes_id} status={cm_ret.get('status')}"
             )
 
             await asyncio.sleep(0)  # drain — lets crewmate_spawned task run
@@ -1022,7 +1031,8 @@ async def _drive_taxonomy(results: dict[str, NodeResult]) -> dict[str, Any]:
             # COMMUNICATES (#52 Option-A swap): real Hermes :9898 connection_active poll
             # replaces _CapturingBus crewmate_spawned event-proxy (brief §7 COMMUNICATES swap).
             # KEEP the workforce-DB REGISTERS assertion above (independent evidence).
-            _v_crew_communicates_hermes(spec, res, crewmate_id, f"crewmate:{crewmate_id[:8]}")
+            # Key on res.hermes_id (the registered DNS-label id), NOT crewmate_id (re-run#19 fix).
+            _v_crew_communicates_hermes(spec, res, res.hermes_id, f"crewmate:{crewmate_id[:8]}")
         except Exception as exc:
             res.errors.append(f"spawn_crewmate() raised: {exc}")
             print(f"    spawn_crewmate() raised: {exc}")
@@ -1045,9 +1055,13 @@ async def _drive_taxonomy(results: dict[str, NodeResult]) -> dict[str, Any]:
             )
             errand_id = err_ret.get("errand_id", "")
             res.errand_id = errand_id
+            # re-run#19 fix: consume the registered DNS-label hermes_id from the RETURN
+            # (single source of truth) — the COMMUNICATES poll + wake-targets MUST key on
+            # the SAME id the primitive registered, not a re-derived UUID.
+            res.hermes_id = err_ret.get("hermes_id", "")
             print(
                 f"    dispatch_errand() → errand_id={errand_id[:8]}... "
-                f"status={err_ret.get('status')}"
+                f"hermes_id={res.hermes_id} status={err_ret.get('status')}"
             )
 
             await asyncio.sleep(0)  # drain — lets errand_dispatched task run
@@ -1058,7 +1072,8 @@ async def _drive_taxonomy(results: dict[str, NodeResult]) -> dict[str, Any]:
             # COMMUNICATES (#52 Option-A swap): real Hermes :9898 connection_active poll
             # replaces _CapturingBus errand_dispatched event-proxy (brief §7 COMMUNICATES swap).
             # KEEP the workforce-DB REGISTERS assertion above (independent evidence).
-            _v_crew_communicates_hermes(spec, res, errand_id, f"errand:{errand_id[:8]}")
+            # Key on res.hermes_id (the registered DNS-label id), NOT errand_id (re-run#19 fix).
+            _v_crew_communicates_hermes(spec, res, res.hermes_id, f"errand:{errand_id[:8]}")
         except Exception as exc:
             res.errors.append(f"dispatch_errand() raised: {exc}")
             print(f"    dispatch_errand() raised: {exc}")
@@ -1088,13 +1103,14 @@ async def _drive_taxonomy(results: dict[str, NodeResult]) -> dict[str, Any]:
         s for s in TOPOLOGY
         if s.node_class in ("crewmate", "errand") and results[s.name].communicated
     ]
-    _wake_hermes_ids: dict[str, str] = {}
-    for _ws in _wake_specs:
-        res = results[_ws.name]
-        if _ws.node_class == "crewmate":
-            _wake_hermes_ids[_ws.name] = res.crewmate_id
-        else:
-            _wake_hermes_ids[_ws.name] = res.errand_id
+    # Wake-targets key on res.hermes_id — the registered DNS-label id (errand-<uuid>/
+    # crewmate-<uuid>), the SAME id PM-Hermes must address broker.send(recipient=...) to.
+    # re-run#19 fix: a raw UUID is NOT what Hermes registered (it would 404 the wake-send).
+    # NOTE: the pane-addressing block below stays UUID-based (_win = crewmate_id/errand_id[:8])
+    # — that is the tmux WINDOW name, a separate identifier from the Hermes routing id.
+    _wake_hermes_ids: dict[str, str] = {
+        _ws.name: results[_ws.name].hermes_id for _ws in _wake_specs
+    }
 
     if not _wake_specs:
         print("    [WAKE] SKIP — no crewmate/errand reached connection_active; cannot assert wake")

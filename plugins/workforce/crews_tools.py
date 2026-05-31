@@ -243,6 +243,7 @@ async def spawn_crewmate(
 
     return {
         "crewmate_id": crewmate_id,
+        "hermes_id": result["hermes_id"],  # propagate the registered DNS-label id (SSOT)
         "crew_id": crew_id,
         "name": name,
         "status": "active",

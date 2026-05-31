@@ -127,6 +127,7 @@ def test_no_collision_for_distinct_name() -> None:
     """
     _mock_result = {
         "crewmate_id": "mock-uuid",
+        "hermes_id": "crewmate-mock-uuid",  # mirror real spawn_crewmate_session return (SSOT)
         "status": "active",
         "dispatched_at": "2026-01-01T00:00:00Z",
     }
@@ -290,6 +291,7 @@ def test_valid_name_passes_format_check() -> None:
     """C3: valid AgentId names pass format validation (collision guard reached)."""
     _mock_result = {
         "crewmate_id": "mock-uuid",
+        "hermes_id": "crewmate-mock-uuid",  # mirror real spawn_crewmate_session return (SSOT)
         "status": "active",
         "dispatched_at": "2026-01-01T00:00:00Z",
     }
@@ -525,10 +527,11 @@ def test_register_raises_aborts_spawn() -> None:
 
 
 def test_register_called_with_correct_args() -> None:
-    """#52: broker.register is called with (session_id, hermes_id=crewmate_id, T).
+    """#52: broker.register is called with (session_id, hermes_id=crewmate-<uuid>, T).
 
-    Asserts the 3-tuple contract: session_id is a UUID, hermes_id IS the crewmate_id,
-    T is a 32-hex-char token_hex(16). None of these appear in logs or exceptions.
+    Asserts the 3-tuple contract: session_id is a UUID, hermes_id is the DNS-label
+    crewmate-<crewmate_id> (re-run#19 fix — NOT a raw UUID), T is a 32-hex-char
+    token_hex(16). None of these appear in logs or exceptions.
     """
     import plugins.hermes.tool_shim as _tool_shim
     from plugins.workforce.dispatch import spawn_crewmate_session
@@ -581,9 +584,11 @@ def test_register_called_with_correct_args() -> None:
         uuid.UUID(session_id)
     except ValueError:
         assert False, f"session_id is not a UUID: {session_id!r}"
-    # hermes_id must be the crewmate_id (keeps workforce-DB REGISTERS assertions intact)
-    assert hermes_id == crewmate_id, (
-        f"hermes_id={hermes_id!r} expected crewmate_id={crewmate_id!r}"
+    # re-run#19 fix: hermes_id is the DNS-label-compliant derivation (crewmate-<uuid>),
+    # NOT the raw crewmate_id — a raw UUID can start with a digit → fails the Hermes
+    # RegisterResult AgentId pattern. The raw crewmate_id still keys the workforce-DB row.
+    assert hermes_id == f"crewmate-{crewmate_id}", (
+        f"hermes_id={hermes_id!r} expected 'crewmate-{crewmate_id}'"
     )
     # T must be 32 hex chars (secrets.token_hex(16))
     assert len(T) == 32 and all(c in "0123456789abcdef" for c in T), (
@@ -593,7 +598,7 @@ def test_register_called_with_correct_args() -> None:
     assert T != crewmate_id, "T must not equal crewmate_id"
     assert T != session_id, "T must not equal session_id"
     print(
-        "PASS #52.4: register called with (session_id=UUID, hermes_id=crewmate_id, T=hex32)"
+        "PASS #52.4: register called with (session_id=UUID, hermes_id=crewmate-<uuid>, T=hex32)"
     )
 
 
@@ -734,9 +739,10 @@ def test_errand_spawn_writes_mcp_json_and_brick_wall() -> None:
 
 
 def test_errand_register_called_with_correct_args() -> None:
-    """#52 MAJOR-2 (b): dispatch_errand register called with (session_id, errand_id, T).
+    """#52 MAJOR-2 (b): dispatch_errand register called with (session_id, errand-<uuid>, T).
 
-    session_id is a UUID, hermes_id==errand_id, T is 32-hex. Mirrors the crewmate test.
+    session_id is a UUID, hermes_id is the DNS-label errand-<errand_id> (re-run#19 fix —
+    NOT a raw UUID), T is 32-hex. Mirrors the crewmate test.
     """
     import plugins.hermes.tool_shim as _tool_shim
     import plugins.workforce.dispatch as _dispatch
@@ -784,13 +790,17 @@ def test_errand_register_called_with_correct_args() -> None:
         uuid.UUID(session_id)
     except ValueError:
         assert False, f"session_id is not a UUID: {session_id!r}"
-    assert hermes_id == errand_id, f"hermes_id={hermes_id!r} expected errand_id={errand_id!r}"
+    # re-run#19 fix: hermes_id is the DNS-label derivation (errand-<uuid>), NOT the raw
+    # errand_id — a raw UUID can start with a digit → fails the RegisterResult AgentId pattern.
+    assert hermes_id == f"errand-{errand_id}", (
+        f"hermes_id={hermes_id!r} expected 'errand-{errand_id}'"
+    )
     assert len(T) == 32 and all(c in "0123456789abcdef" for c in T), (
         f"T={T!r} is not a 32-char hex token"
     )
     assert T != errand_id, "T must not equal errand_id"
     assert T != session_id, "T must not equal session_id"
-    print("PASS #52.7: dispatch_errand register called with (session_id=UUID, errand_id, T=hex32)")
+    print("PASS #52.7: dispatch_errand register (session_id=UUID, errand-<uuid>, T=hex32)")
 
 
 def test_errand_register_before_tmux_ordering() -> None:
@@ -910,6 +920,131 @@ def test_errand_register_raises_aborts_spawn() -> None:
     print("PASS #52.9: errand register raises → spawn aborts, tmux new-window NOT called")
 
 
+# ===========================================================================
+# #52 re-run#19 fix — NON-MOCK RegisterResult validation
+# re-run#19 blocker: dispatch.py registered hermes_id=<raw UUID>, which the REAL
+# Hermes RegisterResult (AgentId ^[a-z][a-z0-9-]{0,62}[a-z0-9]$) REJECTED → 3/4
+# nodes register-FAIL (errand-2 passed by luck — its UUID started with a hex letter).
+# The #52 unit tests mocked the broker, so the pattern never ran. These tests exercise
+# the REAL RegisterResult so the digit-leading-UUID bug class cannot recur.
+# ===========================================================================
+
+def test_raw_uuid_hermes_id_rejected_by_real_registerresult() -> None:
+    """re-run#19 reproduction (non-vacuous guard): a raw digit-leading UUID hermes_id
+    MUST be REJECTED by the real Hermes RegisterResult AgentId pattern. Without this,
+    the positive test below is vacuous (it must be possible for the pattern to fail).
+    """
+    from pydantic import ValidationError
+
+    from plugins.hermes.hermes_client import RegisterResult
+
+    # A UUID starting with a digit — the exact shape that failed in re-run#19.
+    raw_uuid = "9568de3d-1234-5678-9abc-def012345678"
+    try:
+        RegisterResult(
+            hermes_id=raw_uuid,
+            registered=True,
+            prior_connection_evicted=False,
+            inbox_unread=0,
+        )
+        assert False, (  # noqa: B011
+            "RegisterResult accepted a raw digit-leading UUID hermes_id — the AgentId "
+            "pattern is not enforcing DNS-label format (re-run#19 bug would recur)"
+        )
+    except ValidationError as exc:
+        assert "hermes_id" in str(exc), f"unexpected ValidationError (not hermes_id): {exc}"
+    print("PASS #52.10: raw digit-leading UUID hermes_id REJECTED by real RegisterResult")
+
+
+def test_dispatch_derived_hermes_id_passes_real_registerresult() -> None:
+    """re-run#19 fix proof (non-mock): the hermes_id dispatch.py actually registers for
+    BOTH a crewmate and an errand MUST satisfy the REAL RegisterResult AgentId pattern,
+    and MUST be exposed in the return dict (single source of truth for wake-addressing).
+
+    Captures the hermes_id passed to broker.register (the REAL dispatch.py derivation),
+    feeds it through the REAL RegisterResult (no mock), and asserts the return matches.
+    REVERT-PROVE: revert hermes_id to the raw UUID → startswith() + RegisterResult fail.
+    """
+    import plugins.hermes.tool_shim as _tool_shim
+    import plugins.workforce.dispatch as _dispatch
+    from plugins.hermes.hermes_client import RegisterResult
+    from plugins.workforce.dispatch import dispatch_errand, spawn_crewmate_session
+
+    captured: dict[str, str] = {}
+
+    async def _capture_register(session_id: str, hermes_id: str, T: str) -> object:
+        captured["hermes_id"] = hermes_id
+        return mock.MagicMock()
+
+    def _noop_subproc(args: object, **kwargs: object) -> object:
+        class _R:
+            returncode = 0
+            stdout = ""
+            stderr = ""
+        return _R()
+
+    _mock_broker = mock.MagicMock()
+    _mock_broker.register = _capture_register
+    _orig_override = _tool_shim._broker_override
+    _tool_shim._broker_override = _mock_broker  # type: ignore[assignment]
+
+    import subprocess as _subproc
+    _orig_run = _subproc.run
+    _subproc.run = _noop_subproc  # type: ignore[assignment]
+
+    def _validate(node: str, prefix: str, registered_id: str, returned_id: str) -> None:
+        # Returned id is the single source of truth — must equal what register saw.
+        assert returned_id == registered_id, (
+            f"{node}: returned {returned_id!r} != registered {registered_id!r} (SSOT broken)"
+        )
+        assert registered_id.startswith(prefix), (
+            f"{node}: hermes_id={registered_id!r} missing {prefix!r} prefix (raw UUID reverted?)"
+        )
+        # The REAL validation that FAILED in re-run#19 — must NOT raise for the derived id.
+        RegisterResult(
+            hermes_id=registered_id,
+            registered=True,
+            prior_connection_evicted=False,
+            inbox_unread=0,
+        )
+
+    try:
+        with tempfile.TemporaryDirectory() as tmp_c:
+            _orig_c = _dispatch._CREWMATE_WORKDIR_BASE
+            _dispatch._CREWMATE_WORKDIR_BASE = Path(tmp_c)  # type: ignore[misc]
+            try:
+                captured.clear()
+                cm_ret = asyncio.run(
+                    spawn_crewmate_session(
+                        parent_agent_id="pm-rr19",
+                        crew_id="crew-rr19",
+                        crewmate_id=str(uuid.uuid4()),
+                        prompt="rr19 crewmate",
+                    )
+                )
+            finally:
+                _dispatch._CREWMATE_WORKDIR_BASE = _orig_c  # type: ignore[misc]
+            _validate("crewmate", "crewmate-", captured["hermes_id"], cm_ret["hermes_id"])
+
+        with tempfile.TemporaryDirectory() as tmp_e:
+            _orig_e = _dispatch._ERRAND_WORKDIR_BASE
+            _dispatch._ERRAND_WORKDIR_BASE = Path(tmp_e)  # type: ignore[misc]
+            _orig_insert = _dispatch.insert_errand
+            _dispatch.insert_errand = lambda *a, **kw: None  # type: ignore[assignment]
+            try:
+                captured.clear()
+                err_ret = asyncio.run(dispatch_errand(_errand_resolved(), "rr19 errand"))
+            finally:
+                _dispatch._ERRAND_WORKDIR_BASE = _orig_e  # type: ignore[misc]
+                _dispatch.insert_errand = _orig_insert  # type: ignore[assignment]
+            _validate("errand", "errand-", captured["hermes_id"], err_ret["hermes_id"])
+    finally:
+        _subproc.run = _orig_run  # type: ignore[assignment]
+        _tool_shim._broker_override = _orig_override  # type: ignore[assignment]
+
+    print("PASS #52.11: dispatch hermes_id (crewmate+errand) passes real RegisterResult + SSOT")
+
+
 def main() -> int:
     test_collision_raises_reject_error()
     test_no_collision_for_distinct_name()
@@ -930,6 +1065,9 @@ def main() -> int:
     test_errand_register_called_with_correct_args()
     test_errand_register_before_tmux_ordering()
     test_errand_register_raises_aborts_spawn()
+    # #52 re-run#19 — non-mock RegisterResult (digit-leading-UUID bug class)
+    test_raw_uuid_hermes_id_rejected_by_real_registerresult()
+    test_dispatch_derived_hermes_id_passes_real_registerresult()
     print("\nPASS: all spawn_crewmate_collision tests")
     return 0
 

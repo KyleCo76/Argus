@@ -321,7 +321,14 @@ async def dispatch_errand(
     # ---------------------------------------------------------------------------
     T = secrets.token_hex(16)  # noqa: N806 — single-token: both ?ht= and register() arg
     session_id = str(uuid.uuid4())
-    hermes_id = errand_id  # hermes_id IS errand_id (keeps workforce-DB REGISTERS intact)
+    # hermes_id MUST satisfy the Hermes AgentId pattern (^[a-z][a-z0-9-]{0,62}[a-z0-9]$,
+    # hermes_client.RegisterResult). A raw UUID can start with a DIGIT → fails the pattern
+    # (re-run#19 blocker: RegisterResult ValidationError, 3/4 nodes register-FAIL). The
+    # 'errand-' prefix guarantees a lowercase-letter start; the UUID body is hex+hyphen
+    # (pattern-compliant); total ≤43 chars (≤64 limit). The raw errand_id still keys the
+    # workforce-DB row + the tmux window name (both unchanged). RETURNED below as the
+    # single source of truth for wake-addressing (harness COMMUNICATES poll + wake-targets).
+    hermes_id = f"errand-{errand_id}"
     # Step 1: claudeMdExcludes settings.local.json (workdir/.claude/).
     _claude_dir = workdir / ".claude"
     _claude_dir.mkdir(exist_ok=True)
@@ -425,6 +432,7 @@ async def dispatch_errand(
 
     return {
         "errand_id": errand_id,
+        "hermes_id": hermes_id,  # DNS-label-compliant registered id (single source of truth)
         "status": "active",
         "dispatched_at": dispatched_at_iso,
     }
@@ -582,7 +590,14 @@ async def spawn_crewmate_session(
     # ---------------------------------------------------------------------------
     T = secrets.token_hex(16)  # noqa: N806 — single-token: both ?ht= and register() arg
     session_id = str(uuid.uuid4())
-    hermes_id = crewmate_id  # hermes_id IS crewmate_id (keeps workforce-DB REGISTERS intact)
+    # hermes_id MUST satisfy the Hermes AgentId pattern (^[a-z][a-z0-9-]{0,62}[a-z0-9]$,
+    # hermes_client.RegisterResult). A raw UUID can start with a DIGIT → fails the pattern
+    # (re-run#19 blocker: RegisterResult ValidationError, 3/4 nodes register-FAIL). The
+    # 'crewmate-' prefix guarantees a lowercase-letter start; the UUID body is hex+hyphen
+    # (pattern-compliant); total ≤45 chars (≤64 limit). The raw crewmate_id still keys the
+    # workforce-DB row + the tmux window name (both unchanged). RETURNED below as the
+    # single source of truth for wake-addressing (harness COMMUNICATES poll + wake-targets).
+    hermes_id = f"crewmate-{crewmate_id}"
     # Step 1: claudeMdExcludes settings.local.json (workdir/.claude/).
     # Pre-trust settings.json (bypassPermissions) written below; settings.local is separate.
     _claude_dir = workdir / ".claude"
@@ -675,6 +690,7 @@ async def spawn_crewmate_session(
 
     return {
         "crewmate_id": crewmate_id,
+        "hermes_id": hermes_id,  # DNS-label-compliant registered id (single source of truth)
         "status": "active",
         "dispatched_at": dispatched_at_iso,
     }
