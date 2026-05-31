@@ -244,6 +244,7 @@ async def spawn_crewmate(
     return {
         "crewmate_id": crewmate_id,
         "hermes_id": result["hermes_id"],  # propagate the registered DNS-label id (SSOT)
+        "window_name": result["window_name"],  # propagate unambiguous tmux window name (SSOT)
         "crew_id": crew_id,
         "name": name,
         "status": "active",

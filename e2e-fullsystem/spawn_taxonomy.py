@@ -157,9 +157,13 @@ class NodeResult:
     errand_id: str = ""
     # #52 re-run#19 fix: the DNS-label-compliant hermes_id the spawn primitive REGISTERED
     # (errand-<uuid>/crewmate-<uuid>). Single source of truth — consumed by the COMMUNICATES
-    # :9898 status poll + the wake-targets file. The raw crewmate_id/errand_id above still
-    # key the tmux window name (pane addressing), which is UUID-based and unchanged.
+    # :9898 status poll + the wake-targets file.
     hermes_id: str = ""
+    # #52 MAJOR fix: the unambiguous tmux window name returned by the spawn primitive
+    # ("errand-<id_short>" / "crewmate-<id_short>"). Letter-leading + hyphen-containing so tmux
+    # CANNOT parse it as a window index (bare all-decimal id_short ≈ 2.3% → silent misfire).
+    # ALL pane-addressing (LAUNCHES check + woke-poll) MUST use this instead of id[:8].
+    window_name: str = ""
 
     @property
     def passed(self) -> bool:
@@ -367,7 +371,8 @@ async def _fleet_plain_launch(agent_id: str) -> _tool_shim.LaunchSpec:
     # crewmate/errand + issue_launch) REQUIRES --dangerously-load-development-channels
     # server:hermes + a post-launch dialog-dismiss to receive+RENDER server wake-push (re-run#20:
     # no-flag → #HERMES-WAKE never renders → woke=False). Flag-WITH-dismiss is the STANDING
-    # requirement per ideas/kyle/argus-v3/2026-05-27-ceo-flag-crews-spawn-trust-prompt.md (Item 2:
+    # requirement per ~/Projects/ideas/kyle/argus-v3/
+    # 2026-05-27-ceo-flag-crews-spawn-trust-prompt.md (Item 2:
     # the spawn handles BOTH the trust-folder AND the --dangerously dialog, auto-dismiss via
     # send-keys). Do NOT cite this no-flag line as evidence the wake path needs no flag.
     subprocess.run(
@@ -515,11 +520,12 @@ def _v_crew_registers(spec: NodeSpec, res: NodeResult, crew_id: str) -> None:
 
 def _v_crewmate_launches(spec: NodeSpec, res: NodeResult, crewmate_id: str) -> None:
     """LAUNCHES: crewmate pane in {parent}-crews session.
-    Source: dispatch.py:545 _ensure_crews_session(parent) → {parent}-crews;
-            crewmate_id[:8] as window name (_ERRAND_ID_SHORT_LEN=8).
+    Source: dispatch.py _ensure_crews_session(parent) → {parent}-crews;
+            window_name from res.window_name (SSOT from spawn_crewmate return —
+            "crewmate-<id_short>", letter-leading + hyphen so tmux cannot index-misfire).
     """
     session = f"{spec.parent}-crews"
-    window = crewmate_id[:8]
+    window = res.window_name  # SSOT: returned by spawn primitive, NOT re-derived
     if _tmux_pane_alive(session, window):
         res.launched = True
         print(f"    [LAUNCHES] ✓ {session}:{window} crewmate pane alive")
@@ -555,11 +561,12 @@ def _v_crewmate_registers(spec: NodeSpec, res: NodeResult, crewmate_id: str, cre
 
 def _v_errand_launches(spec: NodeSpec, res: NodeResult, errand_id: str) -> None:
     """LAUNCHES: errand pane in {parent}-errands session.
-    Source: dispatch.py:98 _ensure_errand_session(parent) → {parent}-errands;
-            errand_id[:8] as window name (_ERRAND_ID_SHORT_LEN=8).
+    Source: dispatch.py _ensure_errand_session(parent) → {parent}-errands;
+            window_name from res.window_name (SSOT from dispatch_errand return —
+            "errand-<id_short>", letter-leading + hyphen so tmux cannot index-misfire).
     """
     session = f"{spec.parent}-errands"
-    window = errand_id[:8]
+    window = res.window_name  # SSOT: returned by dispatch primitive, NOT re-derived
     if _tmux_pane_alive(session, window):
         res.launched = True
         print(f"    [LAUNCHES] ✓ {session}:{window} errand pane alive")
@@ -1027,9 +1034,14 @@ async def _drive_taxonomy(results: dict[str, NodeResult]) -> dict[str, Any]:
             # (single source of truth) — the COMMUNICATES poll + wake-targets MUST key on
             # the SAME id the primitive registered, not a re-derived UUID.
             res.hermes_id = cm_ret.get("hermes_id", "")
+            # MAJOR fix: consume the unambiguous window_name from the RETURN (SSOT) so
+            # pane-addressing uses "crewmate-<id_short>" — never a bare all-decimal id_short
+            # that tmux would index-misfire. No re-derivation from crewmate_id[:8] here.
+            res.window_name = cm_ret.get("window_name", "")
             print(
                 f"    spawn_crewmate() → crewmate_id={crewmate_id[:8]}... "
-                f"hermes_id={res.hermes_id} status={cm_ret.get('status')}"
+                f"hermes_id={res.hermes_id} window={res.window_name} "
+                f"status={cm_ret.get('status')}"
             )
 
             await asyncio.sleep(0)  # drain — lets crewmate_spawned task run
@@ -1068,9 +1080,14 @@ async def _drive_taxonomy(results: dict[str, NodeResult]) -> dict[str, Any]:
             # (single source of truth) — the COMMUNICATES poll + wake-targets MUST key on
             # the SAME id the primitive registered, not a re-derived UUID.
             res.hermes_id = err_ret.get("hermes_id", "")
+            # MAJOR fix: consume the unambiguous window_name from the RETURN (SSOT) so
+            # pane-addressing uses "errand-<id_short>" — never a bare all-decimal id_short
+            # that tmux would index-misfire. No re-derivation from errand_id[:8] here.
+            res.window_name = err_ret.get("window_name", "")
             print(
                 f"    dispatch_errand() → errand_id={errand_id[:8]}... "
-                f"hermes_id={res.hermes_id} status={err_ret.get('status')}"
+                f"hermes_id={res.hermes_id} window={res.window_name} "
+                f"status={err_ret.get('status')}"
             )
 
             await asyncio.sleep(0)  # drain — lets errand_dispatched task run
@@ -1128,14 +1145,14 @@ async def _drive_taxonomy(results: dict[str, NodeResult]) -> dict[str, Any]:
         _pane_map: dict[str, str] = {}
         _counts_before: dict[str, int] = {}
         for _ws in _wake_specs:
+            # MAJOR fix: use window_name (SSOT from spawn return) — "crewmate-<id_short>"
+            # / "errand-<id_short>" — NOT a bare id[:8] re-derivation that would
+            # index-misfire for all-decimal id_shorts (tmux 3.4, ~2.3% of UUIDs).
+            _win = results[_ws.name].window_name
             if _ws.node_class == "crewmate":
-                _hid = results[_ws.name].crewmate_id
                 _sess = f"{_ws.parent}-crews"
-                _win = _hid[:8]
             else:
-                _hid = results[_ws.name].errand_id
                 _sess = f"{_ws.parent}-errands"
-                _win = _hid[:8]
             _pane = f"{_sess}:{_win}"
             _pane_map[_ws.name] = _pane
             _counts_before[_ws.name] = _count_wake_marker_in_pane(_pane)

@@ -131,12 +131,36 @@ def _ensure_crews_session(parent_id: str) -> str:
     return session
 
 
+def _errand_window_name(errand_id: str) -> str:
+    """Return an unambiguous tmux window name for an errand.
+
+    The `errand-` prefix guarantees the name starts with a letter and contains
+    a hyphen — tmux can NEVER parse it as a window INDEX (which is a bare
+    integer).  A bare 8-hex id_short whose chars happen to be all decimal
+    digits (P ≈ 2.3%) IS parsed as an index, silently misfiring dismiss/kill
+    onto a foreign pane (the 2026-05-27 24-stuck-CC / ~2.3GB incident class).
+
+    Keep _ERRAND_ID_SHORT_LEN=8 for human-readable cosmetics; the prefix is
+    what makes the window name index-safe.
+    """
+    return f"errand-{errand_id[:_ERRAND_ID_SHORT_LEN]}"
+
+
+def _crewmate_window_name(crewmate_id: str) -> str:
+    """Return an unambiguous tmux window name for a crewmate.
+
+    Same rationale as _errand_window_name: `crewmate-` prefix guarantees a
+    letter-leading, hyphen-containing name that tmux cannot parse as an index.
+    """
+    return f"crewmate-{crewmate_id[:_ERRAND_ID_SHORT_LEN]}"
+
+
 def _get_pane_target(parent_id: str, errand_id: str) -> str:
-    return f"{parent_id}-errands:{errand_id[:_ERRAND_ID_SHORT_LEN]}"
+    return f"{parent_id}-errands:{_errand_window_name(errand_id)}"
 
 
 def _get_crewmate_pane_target(parent_id: str, crewmate_id: str) -> str:
-    return f"{parent_id}-crews:{crewmate_id[:_ERRAND_ID_SHORT_LEN]}"
+    return f"{parent_id}-crews:{_crewmate_window_name(crewmate_id)}"
 
 
 def _get_pane_pid(pane_target: str) -> int | None:
@@ -187,8 +211,6 @@ def _emit_event(topic: str, data: dict[str, Any]) -> None:
     if _event_bus is None:
         _log.debug("dispatch: event bus not wired; skipping emit for topic %r", topic)
         return
-    import asyncio
-
     try:
         loop = asyncio.get_running_loop()
         loop.create_task(_event_bus.broadcast(topic, data))
@@ -387,7 +409,7 @@ async def dispatch_errand(
     # --dangerously-load-development-channels server:hermes flag loads the channel-wake patch
     # so the session RECEIVES Hermes server wake-push — re-run#20: without it the session
     # connects (comm=True) but #HERMES-WAKE never renders → woke=False. Mirrors the proven
-    # issue_launch wake mechanics (tool_shim.py:544-554); the launch dialog the flag raises is
+    # issue_launch wake mechanics (tool_shim.py:544-564); the launch dialog the flag raises is
     # dismissed by the post-launch 2-Enter below. (WAKE-path-scoped re-add of the flag #52
     # dropped — see the re-run#20 root-cause memo.)
     launch_sh.write_text(
@@ -406,7 +428,10 @@ async def dispatch_errand(
     # direct tmux subprocess is v1.5 expedient.
 
     errand_session = _ensure_errand_session(parent_agent_id)
-    errand_id_short = errand_id[:_ERRAND_ID_SHORT_LEN]
+    # _errand_window_name produces "errand-<id_short>" — letter-leading + hyphen-containing so
+    # tmux CANNOT parse the target as a window index (bare all-decimal id_short ≈ 2.3% of UUIDs
+    # were silently misrouted; this is the single source of truth for every tmux target below).
+    errand_win = _errand_window_name(errand_id)
 
     pane_spawned = False
     try:
@@ -418,7 +443,7 @@ async def dispatch_errand(
                 "-t",
                 f"{errand_session}:",
                 "-n",
-                errand_id_short,
+                errand_win,
                 "-c",
                 str(workdir),
                 str(launch_sh),
@@ -427,7 +452,7 @@ async def dispatch_errand(
         )
         pane_spawned = True
         _log.info(
-            "dispatch: spawned errand pane %s:%s", errand_session, errand_id_short
+            "dispatch: spawned errand pane %s:%s", errand_session, errand_id[:8]
         )
     except subprocess.CalledProcessError as exc:
         _log.error("dispatch: tmux spawn failed for errand %s: %s", errand_id, exc)
@@ -442,7 +467,7 @@ async def dispatch_errand(
             exc,
         )
         if pane_spawned:
-            _kill_tmux_window(errand_session, errand_id_short)
+            _kill_tmux_window(errand_session, errand_win)
         raise
 
     _emit_event(
@@ -459,19 +484,38 @@ async def dispatch_errand(
     # ★ LOAD-BEARING (not polish): the flag WITHOUT a working dismiss leaves the session wedged
     # at the dialog → channel-conn never establishes → no wakes land, AND the CC sits frozen
     # (the 2026-05-27 incident: 24 crewmate CCs stuck on launch dialogs, ~2.3GB RAM). STANDING
-    # requirement per ideas/kyle/argus-v3/2026-05-27-ceo-flag-crews-spawn-trust-prompt.md Item 2
-    # (the spawn MUST handle BOTH the trust-folder AND the --dangerously dialog, auto-dismiss via
-    # send-keys). 2 Enters, spaced (mirrors issue_launch:556-564); check=False so a missing dialog
-    # (already-trusted / CC build without it) is a harmless no-op.
-    errand_pane = f"{errand_session}:{errand_id_short}"
+    # requirement per ~/Projects/ideas/kyle/argus-v3/2026-05-27-ceo-flag-crews-spawn-trust-prompt.md
+    # Item 2 (the spawn MUST handle BOTH the trust-folder AND the --dangerously dialog,
+    # auto-dismiss via send-keys). 2 Enters, spaced (mirrors issue_launch:556-564); returncode
+    # logged on non-zero (a silently-undismissed dialog MUST surface — CEO load-bearing-dismiss
+    # flag). A missing dialog (already-trusted / CC build without it) returns non-zero but is
+    # tolerated; we log rather than raise so that case remains a harmless no-op.
+    errand_pane = f"{errand_session}:{errand_win}"
     await asyncio.sleep(_DIALOG_DISMISS_DELAY_S)
-    subprocess.run(["tmux", "send-keys", "-t", errand_pane, "Enter"], check=False)
+    _rc1 = subprocess.run(
+        ["tmux", "send-keys", "-t", errand_pane, "Enter"], check=False
+    ).returncode
+    if _rc1 != 0:
+        _log.warning(
+            "dispatch: errand dismiss send-keys-1 rc=%d for pane %s "
+            "(dialog may not have appeared or pane gone)",
+            _rc1, errand_pane,
+        )
     await asyncio.sleep(_DIALOG_DISMISS_REPEAT_S)
-    subprocess.run(["tmux", "send-keys", "-t", errand_pane, "Enter"], check=False)
+    _rc2 = subprocess.run(
+        ["tmux", "send-keys", "-t", errand_pane, "Enter"], check=False
+    ).returncode
+    if _rc2 != 0:
+        _log.warning(
+            "dispatch: errand dismiss send-keys-2 rc=%d for pane %s "
+            "(dialog may not have appeared or pane gone)",
+            _rc2, errand_pane,
+        )
 
     return {
         "errand_id": errand_id,
         "hermes_id": hermes_id,  # DNS-label-compliant registered id (single source of truth)
+        "window_name": errand_win,  # unambiguous tmux window name (single source of truth)
         "status": "active",
         "dispatched_at": dispatched_at_iso,
     }
@@ -695,7 +739,7 @@ async def spawn_crewmate_session(
     # --dangerously-load-development-channels server:hermes flag loads the channel-wake patch
     # so the session RECEIVES Hermes server wake-push — re-run#20: without it the session
     # connects (comm=True) but #HERMES-WAKE never renders → woke=False. Mirrors the proven
-    # issue_launch wake mechanics (tool_shim.py:544-554); the launch dialog the flag raises is
+    # issue_launch wake mechanics (tool_shim.py:544-564); the launch dialog the flag raises is
     # dismissed by the post-launch 2-Enter below. (WAKE-path-scoped re-add of the flag #52
     # dropped — see the re-run#20 root-cause memo.)
     launch_sh.write_text(
@@ -710,7 +754,10 @@ async def spawn_crewmate_session(
     launch_sh.chmod(0o755)
 
     crews_session = _ensure_crews_session(parent_agent_id)
-    crewmate_id_short = crewmate_id[:_ERRAND_ID_SHORT_LEN]
+    # _crewmate_window_name produces "crewmate-<id_short>" — letter-leading + hyphen-containing so
+    # tmux CANNOT parse the target as a window index (bare all-decimal id_short ≈ 2.3% of UUIDs
+    # were silently misrouted; this is the single source of truth for every tmux target below).
+    crewmate_win = _crewmate_window_name(crewmate_id)
 
     subprocess.run(
         [
@@ -720,7 +767,7 @@ async def spawn_crewmate_session(
             "-t",
             f"{crews_session}:",
             "-n",
-            crewmate_id_short,
+            crewmate_win,
             "-c",
             str(workdir),
             str(launch_sh),
@@ -728,7 +775,7 @@ async def spawn_crewmate_session(
         check=True,
     )
     _log.info(
-        "dispatch: spawned crewmate pane %s:%s", crews_session, crewmate_id_short
+        "dispatch: spawned crewmate pane %s:%s", crews_session, crewmate_id[:8]
     )
 
     _emit_event(
@@ -746,19 +793,38 @@ async def spawn_crewmate_session(
     # ★ LOAD-BEARING (not polish): the flag WITHOUT a working dismiss leaves the session wedged
     # at the dialog → channel-conn never establishes → no wakes land, AND the CC sits frozen
     # (the 2026-05-27 incident: 24 crewmate CCs stuck on launch dialogs, ~2.3GB RAM). STANDING
-    # requirement per ideas/kyle/argus-v3/2026-05-27-ceo-flag-crews-spawn-trust-prompt.md Item 2
-    # (the spawn MUST handle BOTH the trust-folder AND the --dangerously dialog, auto-dismiss via
-    # send-keys). 2 Enters, spaced (mirrors issue_launch:556-564); check=False so a missing dialog
-    # (already-trusted / CC build without it) is a harmless no-op.
-    crewmate_pane = f"{crews_session}:{crewmate_id_short}"
+    # requirement per ~/Projects/ideas/kyle/argus-v3/2026-05-27-ceo-flag-crews-spawn-trust-prompt.md
+    # Item 2 (the spawn MUST handle BOTH the trust-folder AND the --dangerously dialog,
+    # auto-dismiss via send-keys). 2 Enters, spaced (mirrors issue_launch:556-564); returncode
+    # logged on non-zero (a silently-undismissed dialog MUST surface — CEO load-bearing-dismiss
+    # flag). A missing dialog (already-trusted / CC build without it) returns non-zero but is
+    # tolerated; we log rather than raise so that case remains a harmless no-op.
+    crewmate_pane = f"{crews_session}:{crewmate_win}"
     await asyncio.sleep(_DIALOG_DISMISS_DELAY_S)
-    subprocess.run(["tmux", "send-keys", "-t", crewmate_pane, "Enter"], check=False)
+    _rc1 = subprocess.run(
+        ["tmux", "send-keys", "-t", crewmate_pane, "Enter"], check=False
+    ).returncode
+    if _rc1 != 0:
+        _log.warning(
+            "dispatch: crewmate dismiss send-keys-1 rc=%d for pane %s "
+            "(dialog may not have appeared or pane gone)",
+            _rc1, crewmate_pane,
+        )
     await asyncio.sleep(_DIALOG_DISMISS_REPEAT_S)
-    subprocess.run(["tmux", "send-keys", "-t", crewmate_pane, "Enter"], check=False)
+    _rc2 = subprocess.run(
+        ["tmux", "send-keys", "-t", crewmate_pane, "Enter"], check=False
+    ).returncode
+    if _rc2 != 0:
+        _log.warning(
+            "dispatch: crewmate dismiss send-keys-2 rc=%d for pane %s "
+            "(dialog may not have appeared or pane gone)",
+            _rc2, crewmate_pane,
+        )
 
     return {
         "crewmate_id": crewmate_id,
         "hermes_id": hermes_id,  # DNS-label-compliant registered id (single source of truth)
+        "window_name": crewmate_win,  # unambiguous tmux window name (single source of truth)
         "status": "active",
         "dispatched_at": dispatched_at_iso,
     }

@@ -136,6 +136,7 @@ def test_no_collision_for_distinct_name() -> None:
     _mock_result = {
         "crewmate_id": "mock-uuid",
         "hermes_id": "crewmate-mock-uuid",  # mirror real spawn_crewmate_session return (SSOT)
+        "window_name": "crewmate-mock-uuid",  # mirror real spawn_crewmate_session return (SSOT)
         "status": "active",
         "dispatched_at": "2026-01-01T00:00:00Z",
     }
@@ -300,6 +301,7 @@ def test_valid_name_passes_format_check() -> None:
     _mock_result = {
         "crewmate_id": "mock-uuid",
         "hermes_id": "crewmate-mock-uuid",  # mirror real spawn_crewmate_session return (SSOT)
+        "window_name": "crewmate-mock-uuid",  # mirror real spawn_crewmate_session return (SSOT)
         "status": "active",
         "dispatched_at": "2026-01-01T00:00:00Z",
     }
@@ -1064,11 +1066,18 @@ def test_dispatch_derived_hermes_id_passes_real_registerresult() -> None:
 # ===========================================================================
 
 def test_launch_flag_and_dismiss_wiring() -> None:
-    """re-run#20 meta-guard (CEO load-bearing): BOTH crewmate + errand spawn MUST (a) write a
-    launch.sh carrying --dangerously-load-development-channels server:hermes AND (b) wire the
-    post-launch dialog-dismiss — ≥2 `tmux send-keys … Enter` to the spawned pane, AFTER the
-    tmux new-window. Asserting the flag ALONE is insufficient: flag-without-working-dismiss
-    leaves the CC wedged at the dialog (the 2026-05-27 24-stuck-CC / ~2.3GB incident).
+    """re-run#20 meta-guard (CEO load-bearing, de-vacuified for MAJOR fix): BOTH crewmate +
+    errand spawn MUST (a) write a launch.sh carrying --dangerously-load-development-channels
+    server:hermes AND (b) wire the post-launch dialog-dismiss — ≥2 `tmux send-keys … Enter`
+    to the spawned pane, AFTER the tmux new-window. Asserting the flag ALONE is insufficient:
+    flag-without-working-dismiss leaves the CC wedged at the dialog (the 2026-05-27 24-stuck-CC
+    / ~2.3GB incident).
+
+    De-vacuified (MAJOR fix): the OLD assertion `id_short in dismiss_target` was VACUOUS —
+    `S:00000001` trivially contains `00000001` while tmux silently misroutes to window INDEX 1.
+    NEW assertion: the WINDOW COMPONENT of the dismiss target starts with a letter AND contains
+    a hyphen (i.e. can NEVER be parsed as a tmux index). A bare all-decimal id_short like
+    `00000001` FAILS this assertion (revert-prove).
     """
     import plugins.hermes.tool_shim as _tool_shim
     import plugins.workforce.dispatch as _dispatch
@@ -1098,7 +1107,7 @@ def test_launch_flag_and_dismiss_wiring() -> None:
     _orig_run = _subproc.run
     _subproc.run = _rec_subproc  # type: ignore[assignment]
 
-    def _assert_flag_and_dismiss(node: str, launch_sh: str, id_short: str) -> None:
+    def _assert_flag_and_dismiss(node: str, launch_sh: str) -> None:
         assert flag in launch_sh, f"{node} launch.sh missing wake-flag {flag!r}:\n{launch_sh}"
         assert "new-window" in events, f"{node}: tmux new-window never called ({events})"
         dismiss = [e for e in events if e.startswith("dismiss:")]
@@ -1109,9 +1118,23 @@ def test_launch_flag_and_dismiss_wiring() -> None:
         assert events.index("new-window") < events.index(dismiss[0]), (
             f"{node}: dismiss fired BEFORE tmux new-window ({events})"
         )
-        assert all(id_short in e for e in dismiss), (
-            f"{node}: dismiss targets the wrong pane (expected {id_short}): {dismiss}"
-        )
+        # De-vacuified MAJOR assertion: extract the WINDOW component from the dismiss target
+        # (format: "dismiss:{session}:{window}") and assert it is UNAMBIGUOUS — starts with a
+        # letter AND contains a hyphen, so tmux CANNOT parse it as a window index.
+        # OLD (vacuous): `id_short in target` — S:00000001 contains 00000001, passes while buggy.
+        # NEW (correct): window[0].isalpha() and "-" in window — bare all-decimal fails this.
+        for ev in dismiss:
+            target = ev[len("dismiss:"):]  # strip "dismiss:" prefix
+            window = target.split(":")[-1]  # last colon-segment is the window component
+            assert window[0].isalpha(), (
+                f"{node}: dismiss window {window!r} does NOT start with a letter — "
+                f"tmux can parse it as an index (all-digit id_short misfire). "
+                f"Full target: {target!r}"
+            )
+            assert "-" in window, (
+                f"{node}: dismiss window {window!r} does NOT contain a hyphen — "
+                f"not index-safe. Full target: {target!r}"
+            )
 
     try:
         with tempfile.TemporaryDirectory() as tmp_c:
@@ -1131,7 +1154,7 @@ def test_launch_flag_and_dismiss_wiring() -> None:
                 cm_launch_sh = (Path(tmp_c) / crewmate_id / "launch.sh").read_text()
             finally:
                 _dispatch._CREWMATE_WORKDIR_BASE = _orig_c  # type: ignore[misc]
-            _assert_flag_and_dismiss("crewmate", cm_launch_sh, crewmate_id[:8])
+            _assert_flag_and_dismiss("crewmate", cm_launch_sh)
 
         with tempfile.TemporaryDirectory() as tmp_e:
             _orig_e = _dispatch._ERRAND_WORKDIR_BASE
@@ -1146,12 +1169,366 @@ def test_launch_flag_and_dismiss_wiring() -> None:
             finally:
                 _dispatch._ERRAND_WORKDIR_BASE = _orig_e  # type: ignore[misc]
                 _dispatch.insert_errand = _orig_insert  # type: ignore[assignment]
-            _assert_flag_and_dismiss("errand", err_launch_sh, errand_id[:8])
+            _assert_flag_and_dismiss("errand", err_launch_sh)
     finally:
         _subproc.run = _orig_run  # type: ignore[assignment]
         _tool_shim._broker_override = _orig_override  # type: ignore[assignment]
 
-    print("PASS #52.12: crewmate+errand launch.sh carry the flag AND wire the 2-Enter dismiss")
+    print(
+        "PASS #52.12: crewmate+errand launch.sh carry the flag AND wire the 2-Enter dismiss "
+        "(window name letter-leading + hyphen — tmux index-safe)"
+    )
+
+
+# ===========================================================================
+# #52 MAJOR fix — deterministic all-digit id_short window-name test
+# De-vacuifier: forces an all-digit first-8-hex UUID (P≈2.3% random, 100% here)
+# and asserts the window name is NEVER index-parseable. A revert to bare id_short
+# would produce "00000002" — all digits, no letter, no hyphen — FAILING the assertions.
+# ===========================================================================
+
+def test_window_name_helpers_are_index_safe() -> None:
+    """DETERMINISTIC all-digit test: _errand_window_name + _crewmate_window_name produce
+    names that tmux CANNOT parse as a window index, even when the first 8 hex chars are
+    ALL decimal digits.
+
+    Revert-prove: if the helper reverts to bare id_short, "00000002" is returned — all-digits,
+    no letter start, no hyphen → isalpha() fails + "-" not in name. This test catches THAT.
+    This is the actual de-vacuifier: a functional re-run won't reliably hit the 2.3% case.
+    """
+    from plugins.workforce.dispatch import _crewmate_window_name, _errand_window_name
+
+    # A UUID whose first 8 hex chars are ALL decimal digits — the exact index-misfire class.
+    all_digit_uuid = "00000002-1111-1111-1111-111111111111"
+
+    errand_win = _errand_window_name(all_digit_uuid)
+    assert errand_win == "errand-00000002", (
+        f"_errand_window_name({all_digit_uuid!r}) = {errand_win!r}, expected 'errand-00000002'"
+    )
+    assert errand_win[0].isalpha(), (
+        f"errand window name {errand_win!r} does NOT start with a letter (index-misfire risk)"
+    )
+    assert "-" in errand_win, (
+        f"errand window name {errand_win!r} does NOT contain a hyphen (index-misfire risk)"
+    )
+    assert not errand_win.isdigit(), (
+        f"errand window name {errand_win!r} is all-digits (revert detected)"
+    )
+
+    crewmate_win = _crewmate_window_name(all_digit_uuid)
+    assert crewmate_win == "crewmate-00000002", (
+        f"_crewmate_window_name({all_digit_uuid!r}) = {crewmate_win!r}, "
+        f"expected 'crewmate-00000002'"
+    )
+    assert crewmate_win[0].isalpha(), (
+        f"crewmate window name {crewmate_win!r} does NOT start with a letter (index-misfire risk)"
+    )
+    assert "-" in crewmate_win, (
+        f"crewmate window name {crewmate_win!r} does NOT contain a hyphen (index-misfire risk)"
+    )
+    assert not crewmate_win.isdigit(), (
+        f"crewmate window name {crewmate_win!r} is all-digits (revert detected)"
+    )
+
+    print(
+        "PASS #52.13: _errand_window_name + _crewmate_window_name are index-safe "
+        "for all-decimal id_short (errand-00000002, crewmate-00000002)"
+    )
+
+
+def test_all_digit_crewmate_spawn_produces_index_safe_window() -> None:
+    """DETERMINISTIC all-digit spawn integration: force crewmate_id with all-digit first 8
+    hex chars and assert the spawned window name + dismiss target are non-index-parseable.
+
+    Revert-prove: if spawn reverts to bare crewmate_id[:8] = '00000002', the window component
+    is '00000002' — all-digits, starts with '0' (not alpha), no hyphen → FAILS assertions.
+    This test catches that revert DETERMINISTICALLY (no 2.3% luck dependency).
+    """
+    import plugins.hermes.tool_shim as _tool_shim
+    from plugins.workforce.dispatch import spawn_crewmate_session
+
+    # Force an all-digit-first-8 crewmate_id — the exact class tmux would index-misfire.
+    all_digit_crewmate_id = "00000002-dead-beef-1234-567890abcdef"
+
+    windows_created: list[str] = []
+    dismiss_targets: list[str] = []
+
+    def _rec_subproc(args: object, **kwargs: object) -> object:
+        if isinstance(args, list):
+            if "new-window" in args:
+                # Capture the -n <window_name> argument
+                try:
+                    n_idx = args.index("-n")
+                    windows_created.append(args[n_idx + 1])
+                except (ValueError, IndexError):
+                    pass
+            elif "send-keys" in args and args[-1] == "Enter":
+                # Capture the -t <pane> argument
+                try:
+                    t_idx = args.index("-t")
+                    dismiss_targets.append(args[t_idx + 1])
+                except (ValueError, IndexError):
+                    pass
+        class _R:
+            returncode = 0
+            stdout = ""
+            stderr = ""
+        return _R()
+
+    _mock_broker = mock.MagicMock()
+    _mock_broker.register = AsyncMock(return_value=mock.MagicMock())
+    _orig_override = _tool_shim._broker_override
+    _tool_shim._broker_override = _mock_broker  # type: ignore[assignment]
+
+    import subprocess as _subproc
+    _orig_run = _subproc.run
+    _subproc.run = _rec_subproc  # type: ignore[assignment]
+
+    import plugins.workforce.dispatch as _disp_mod
+    with tempfile.TemporaryDirectory() as tmp:
+        _orig_base = _disp_mod._CREWMATE_WORKDIR_BASE
+        _disp_mod._CREWMATE_WORKDIR_BASE = Path(tmp)  # type: ignore[misc]
+        try:
+            result = asyncio.run(
+                spawn_crewmate_session(
+                    parent_agent_id="pm-alldigit-test",
+                    crew_id="crew-alldigit-test",
+                    crewmate_id=all_digit_crewmate_id,
+                    prompt="all-digit test",
+                )
+            )
+        finally:
+            _subproc.run = _orig_run  # type: ignore[assignment]
+            _tool_shim._broker_override = _orig_override  # type: ignore[assignment]
+            _disp_mod._CREWMATE_WORKDIR_BASE = _orig_base  # type: ignore[misc]
+
+    # Assert the returned window_name is the SSOT
+    returned_win = result.get("window_name", "")
+    assert returned_win == "crewmate-00000002", (
+        f"window_name returned={returned_win!r}, expected 'crewmate-00000002'"
+    )
+
+    # Assert the new-window was created with an index-safe name
+    assert windows_created, "No tmux new-window call captured"
+    assert windows_created[0] == "crewmate-00000002", (
+        f"tmux new-window -n got {windows_created[0]!r}, expected 'crewmate-00000002'"
+    )
+
+    # Assert ALL dismiss targets have an index-safe window component
+    assert dismiss_targets, "No dismiss send-keys captured"
+    for target in dismiss_targets:
+        window = target.split(":")[-1]
+        assert window[0].isalpha(), (
+            f"dismiss target {target!r}: window={window!r} does NOT start with a letter — "
+            f"tmux would index-misfire for all-digit id_short. REVERT DETECTED."
+        )
+        assert "-" in window, (
+            f"dismiss target {target!r}: window={window!r} does NOT contain a hyphen — "
+            f"not index-safe. REVERT DETECTED."
+        )
+
+    print(
+        "PASS #52.14: all-digit crewmate_id ('00000002-...') → window='crewmate-00000002' "
+        "(index-safe); dismiss targets confirmed non-index-parseable"
+    )
+
+
+def test_dismiss_returncode_warning_logged() -> None:
+    """§2c: dismiss send-keys returncode-check — _log.warning fires when rc != 0.
+
+    A non-zero returncode from the dismiss send-keys (e.g. pane gone / window missing)
+    MUST surface as a warning (not be swallowed silently). This is the CEO load-bearing-dismiss
+    defense-in-depth: with the unambiguous window name the dismiss hits the right pane; the
+    rc-check ensures a failure still surfaces.
+
+    Tests both crewmate and errand paths.
+    """
+    from unittest.mock import patch
+
+    import plugins.hermes.tool_shim as _tool_shim
+    import plugins.workforce.dispatch as _dispatch
+    from plugins.workforce.dispatch import dispatch_errand, spawn_crewmate_session
+
+    _mock_broker = mock.MagicMock()
+    _mock_broker.register = AsyncMock(return_value=mock.MagicMock())
+    _orig_override = _tool_shim._broker_override
+    _tool_shim._broker_override = _mock_broker  # type: ignore[assignment]
+
+    import subprocess as _subproc
+
+    def _failing_dismiss(args: object, **kwargs: object) -> object:
+        """Return rc=1 for send-keys (simulates pane-gone / tmux error)."""
+        class _R:
+            returncode = 1 if (isinstance(args, list) and "send-keys" in args) else 0
+            stdout = ""
+            stderr = "no pane found"
+        return _R()
+
+    _orig_run = _subproc.run
+    _subproc.run = _failing_dismiss  # type: ignore[assignment]
+
+    try:
+        # --- Crewmate path ---
+        with tempfile.TemporaryDirectory() as tmp_c:
+            _orig_c = _dispatch._CREWMATE_WORKDIR_BASE
+            _dispatch._CREWMATE_WORKDIR_BASE = Path(tmp_c)  # type: ignore[misc]
+            crewmate_id = str(uuid.uuid4())
+            with patch.object(
+                _dispatch._log, "warning", wraps=_dispatch._log.warning
+            ) as mock_warn_c:
+                try:
+                    asyncio.run(
+                        spawn_crewmate_session(
+                            parent_agent_id="pm-rc-test",
+                            crew_id="crew-rc-test",
+                            crewmate_id=crewmate_id,
+                            prompt="rc test",
+                        )
+                    )
+                except Exception:
+                    pass  # register/tmux may also raise in this mock; that's fine
+                finally:
+                    _dispatch._CREWMATE_WORKDIR_BASE = _orig_c  # type: ignore[misc]
+            warn_calls_c = [str(c) for c in mock_warn_c.call_args_list]
+            assert any("dismiss" in w and "rc=" in w for w in warn_calls_c), (
+                f"crewmate: _log.warning not called for dismiss rc!=0. calls={warn_calls_c}"
+            )
+
+        # --- Errand path ---
+        with tempfile.TemporaryDirectory() as tmp_e:
+            _orig_e = _dispatch._ERRAND_WORKDIR_BASE
+            _dispatch._ERRAND_WORKDIR_BASE = Path(tmp_e)  # type: ignore[misc]
+            _orig_insert = _dispatch.insert_errand
+            _dispatch.insert_errand = lambda *a, **kw: None  # type: ignore[assignment]
+            with patch.object(
+                _dispatch._log, "warning", wraps=_dispatch._log.warning
+            ) as mock_warn_e:
+                try:
+                    asyncio.run(dispatch_errand(_errand_resolved(), "rc test errand"))
+                except Exception:
+                    pass
+                finally:
+                    _dispatch._ERRAND_WORKDIR_BASE = _orig_e  # type: ignore[misc]
+                    _dispatch.insert_errand = _orig_insert  # type: ignore[assignment]
+            warn_calls_e = [str(c) for c in mock_warn_e.call_args_list]
+            assert any("dismiss" in w and "rc=" in w for w in warn_calls_e), (
+                f"errand: _log.warning not called for dismiss rc!=0. calls={warn_calls_e}"
+            )
+    finally:
+        _subproc.run = _orig_run  # type: ignore[assignment]
+        _tool_shim._broker_override = _orig_override  # type: ignore[assignment]
+
+    print(
+        "PASS #52.15: dismiss send-keys rc!=0 → _log.warning fired "
+        "(crewmate + errand paths)"
+    )
+
+
+# ===========================================================================
+# #52 MAJOR fix — GOLD-STANDARD real-tmux decoy-index resolution
+# This bug class hid behind mocked subprocess THREE times (re-run#19/#20 + the
+# original meta-guard). A structural isalpha()/hyphen assertion is a PROXY, not
+# proof; only a REAL tmux instance proves it actually name-resolves the fixed
+# name (and would index-misfire the bare all-digit name). Mirrors the opus repro.
+# ===========================================================================
+
+def test_real_tmux_decoy_index_resolution() -> None:
+    """GOLD-STANDARD (CEO/PM §13-gating): a REAL tmux instance proves (a) the bare
+    all-digit window name "00000002" is parsed by tmux as window INDEX 2 (misfire →
+    a DECOY window), and (b) the FIXED helper-derived names ("crewmate-00000002" /
+    "errand-00000002") name-resolve to THEIR OWN windows (letter-prefixed → can never
+    be an index). Binds to the REAL _crewmate_window_name / _errand_window_name.
+
+    ISOLATION INVIOLABLE: throwaway uuid-suffixed session that can NEVER collide with a
+    live/e2e session; killed in finally unconditionally. Never targets claude/kyle-work/
+    artemis-e2e/*-crews/*-errands.
+
+    Portability: skips cleanly if tmux is absent (pytest.skip / main()-side print-SKIP).
+    """
+    import shutil
+    import subprocess as _subproc
+
+    if shutil.which("tmux") is None:
+        try:
+            import pytest
+            pytest.skip("tmux not available — real-tmux decoy test requires a tmux binary")
+        except ImportError:
+            print("SKIP #52.16: tmux not available — real-tmux decoy test skipped")
+            return
+
+    from plugins.workforce.dispatch import _crewmate_window_name, _errand_window_name
+
+    # Throwaway, collision-proof session name — uuid suffix guarantees no live/e2e overlap.
+    sess = f"argus-rr22-nameresolve-{uuid.uuid4().hex[:8]}"
+
+    def _disp(target: str) -> str:
+        """tmux display-message #{window_name} for a target (returns '' on error)."""
+        r = _subproc.run(
+            ["tmux", "display-message", "-t", target, "-p", "#{window_name}"],
+            capture_output=True, text=True,
+        )
+        return r.stdout.strip()
+
+    try:
+        # 1. Base session/window; explicit -t below dodges base-index variance.
+        _subproc.run(
+            ["tmux", "new-session", "-d", "-s", sess, "-n", "base"],
+            check=True, capture_output=True,
+        )
+        # 2. A window NAMED "decoy-idx-2" placed EXPLICITLY at index 2.
+        _subproc.run(
+            ["tmux", "new-window", "-t", f"{sess}:2", "-n", "decoy-idx-2"],
+            check=True, capture_output=True,
+        )
+        # 3. A window NAMED "00000002" (bare all-digit name) — lands at a higher free index.
+        _subproc.run(
+            ["tmux", "new-window", "-t", sess, "-n", "00000002"],
+            check=True, capture_output=True,
+        )
+
+        # --- BUG-PROOF (non-vacuity): tmux parses "00000002" as INDEX 2 → the DECOY ---
+        raw = _disp(f"{sess}:00000002")
+        assert raw == "decoy-idx-2", (
+            f"BUG-REPRO FAILED on this tmux: target '{sess}:00000002' resolved to "
+            f"window_name={raw!r}, expected 'decoy-idx-2' (the window at INDEX 2). "
+            f"If it returned '00000002', this tmux name-matched instead of index-parsing "
+            f"the all-digit target — the decoy did not reproduce here; do NOT silently pass."
+        )
+
+        # --- FIX-PROOF: the helper-derived names resolve to THEIR OWN windows ---
+        cw = _crewmate_window_name("00000002-1111-1111-1111-111111111111")
+        assert cw == "crewmate-00000002", f"_crewmate_window_name drifted: {cw!r}"
+        _subproc.run(
+            ["tmux", "new-window", "-t", sess, "-n", cw],
+            check=True, capture_output=True,
+        )
+        got_cw = _disp(f"{sess}:{cw}")
+        assert got_cw == cw, (
+            f"FIX-PROOF FAILED (crewmate): target '{sess}:{cw}' resolved to {got_cw!r}, "
+            f"expected {cw!r} (letter-prefixed name must resolve to its own window, never "
+            f"an index)"
+        )
+
+        ew = _errand_window_name("00000002-1111-1111-1111-111111111111")
+        assert ew == "errand-00000002", f"_errand_window_name drifted: {ew!r}"
+        _subproc.run(
+            ["tmux", "new-window", "-t", sess, "-n", ew],
+            check=True, capture_output=True,
+        )
+        got_ew = _disp(f"{sess}:{ew}")
+        assert got_ew == ew, (
+            f"FIX-PROOF FAILED (errand): target '{sess}:{ew}' resolved to {got_ew!r}, "
+            f"expected {ew!r} (letter-prefixed name must resolve to its own window, never "
+            f"an index)"
+        )
+    finally:
+        # ISOLATION: always tear down the throwaway session — never leak it.
+        _subproc.run(["tmux", "kill-session", "-t", sess], capture_output=True)
+
+    print(
+        "PASS #52.16: REAL-tmux — bare '00000002' index-misfires to decoy-idx-2 (BUG-PROOF); "
+        "'crewmate-00000002' + 'errand-00000002' name-resolve to own windows (FIX-PROOF)"
+    )
 
 
 def main() -> int:
@@ -1177,8 +1554,15 @@ def main() -> int:
     # #52 re-run#19 — non-mock RegisterResult (digit-leading-UUID bug class)
     test_raw_uuid_hermes_id_rejected_by_real_registerresult()
     test_dispatch_derived_hermes_id_passes_real_registerresult()
-    # #52 re-run#20 — channel-wake dev-flag + dialog-dismiss meta-guard
+    # #52 re-run#20 — channel-wake dev-flag + dialog-dismiss meta-guard (de-vacuified)
     test_launch_flag_and_dismiss_wiring()
+    # #52 MAJOR fix — deterministic all-digit window-name tests (de-vacuifier)
+    test_window_name_helpers_are_index_safe()
+    test_all_digit_crewmate_spawn_produces_index_safe_window()
+    # #52 §2c — dismiss returncode-check warning
+    test_dismiss_returncode_warning_logged()
+    # #52 MAJOR fix — GOLD-STANDARD real-tmux decoy-index resolution
+    test_real_tmux_decoy_index_resolution()
     print("\nPASS: all spawn_crewmate_collision tests")
     return 0
 
