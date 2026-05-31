@@ -9,6 +9,14 @@
 # throwaway directory. This is safe to run repeatedly (idempotent).
 set -uo pipefail  # NOT -e so cleanup continues past partial failures
 
+# ---------------------------------------------------------------------------
+# #52 teardown fold: standalone-invocation robustness — source env.sh if present
+# so bare `bash teardown.sh` (without prior `source setup.sh`) still picks up
+# E2E/E2E_HOME/E2E_HERMES_* from the run's env.sh. The automated abort-path
+# (run_e2e.sh) already has these set; this hardens the standalone-invocation path.
+_E2E_CANDIDATE="${E2E:-/home/claude/Projects/kyle-projects/argus/e2e-fullsystem/.run}"
+[ -f "${_E2E_CANDIDATE}/env.sh" ] && source "${_E2E_CANDIDATE}/env.sh" || true
+
 E2E="${E2E:-}"
 E2E_HOME="${E2E_HOME:-}"
 TMUX_SESSION="${E2E_TMUX_SESSION:-artemis-e2e}"

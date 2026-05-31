@@ -522,6 +522,10 @@ def _cell_6_dispatch_errand_kill_compact_round_trip() -> None:
     to temp SQLite. Verifies the full round-trip: dispatch returns active errand,
     registry shows active, tmux new-window was called, kill returns failed,
     registry shows failed.
+
+    #52: dispatch_errand is now async; asyncio.run() wraps the call. The broker
+    is mocked via _tool_shim._broker_override so get_broker().register() returns
+    without a live Hermes server.
     """
     import plugins.workforce.dispatch as _dispatch
     import plugins.workforce.retention as _ret
@@ -558,6 +562,17 @@ def _cell_6_dispatch_errand_kill_compact_round_trip() -> None:
         _dispatch._ERRAND_WORKDIR_BASE = workdir_base  # type: ignore[misc]
         _dispatch._AUTOPSY_DIR = autopsy_dir  # type: ignore[misc]
         subprocess.run = _mock_subproc  # type: ignore[assignment]
+
+        # #52: dispatch_errand is async; inject a no-op async broker mock so
+        # get_broker().register() succeeds without a live Hermes server.
+        from unittest.mock import AsyncMock, MagicMock
+
+        import plugins.hermes.tool_shim as _tool_shim
+        _mock_broker = MagicMock()
+        _mock_broker.register = AsyncMock(return_value=MagicMock())
+        _orig_broker_override = _tool_shim._broker_override
+        _tool_shim._broker_override = _mock_broker  # type: ignore[assignment]
+
         try:
             from artemis.permissions.rules import ResolvedRequest
             from plugins.workforce.dispatch import dispatch_errand, kill_errand
@@ -577,7 +592,10 @@ def _cell_6_dispatch_errand_kill_compact_round_trip() -> None:
                 is_direct_parent=False,
                 break_glass_token_present=False,
             )
-            dispatch_result = dispatch_errand(resolved, "test prompt for errand cell 6")
+            # #52: dispatch_errand is now async — wrap in asyncio.run()
+            dispatch_result = asyncio.run(
+                dispatch_errand(resolved, "test prompt for errand cell 6")
+            )
             errand_id: str = dispatch_result.get("errand_id", "")
 
             kill_result = kill_errand(resolved, errand_id)
@@ -586,6 +604,7 @@ def _cell_6_dispatch_errand_kill_compact_round_trip() -> None:
             _ret._db_path = _orig_ret_db  # type: ignore[method-assign]
             _dispatch._ERRAND_WORKDIR_BASE = _orig_workdir  # type: ignore[misc]
             _dispatch._AUTOPSY_DIR = _orig_autopsy  # type: ignore[misc]
+            _tool_shim._broker_override = _orig_broker_override  # type: ignore[assignment]
 
         if errand_id and dispatch_result.get("status") == "active":
             _ok(f"Cell 6a: dispatch_errand returned active errand ({errand_id[:8]}...)")

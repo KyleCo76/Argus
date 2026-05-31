@@ -173,7 +173,7 @@ def create_crew(
     }
 
 
-def spawn_crewmate(
+async def spawn_crewmate(
     resolved: ResolvedRequest,
     crew_name: str,
     prompt: str,
@@ -222,7 +222,7 @@ def spawn_crewmate(
 
     # spawn_crewmate_session handles workdir, launch.sh, tmux pane, and
     # crewmate_spawned event emission — do NOT duplicate event here.
-    result = spawn_crewmate_session(
+    result = await spawn_crewmate_session(
         parent_agent_id=crew_parent_id,
         crew_id=crew_id,
         crewmate_id=crewmate_id,

@@ -148,6 +148,7 @@ class NodeResult:
     launched: bool = False
     registered: bool = False
     communicated: bool = False
+    woke: bool = False  # #52 Option-A: crewmate/errand received a real HERMES-WAKE
     errors: list[str] = field(default_factory=list)
     notes: list[str] = field(default_factory=list)
     session_id: str = ""
@@ -160,6 +161,9 @@ class NodeResult:
         # Crew has no LAUNCHES check (registry entity — §1 correction)
         if self.node_class == "crew":
             return self.registered and self.communicated
+        # crewmate/errand: also gate on real HERMES-WAKE (#52 Option-A wake criterion)
+        if self.node_class in ("crewmate", "errand"):
+            return self.launched and self.registered and self.communicated and self.woke
         return self.launched and self.registered and self.communicated
 
 
@@ -576,6 +580,109 @@ def _v_errand_registers(spec: NodeSpec, res: NodeResult, errand_id: str) -> None
 
 
 # ---------------------------------------------------------------------------
+# #52 Option-A — COMMUNICATES poll + WAKE assertion for crewmate/errand
+# ---------------------------------------------------------------------------
+
+# Wake marker format (source: hermes/wake.py:_build_payload + e2e_live_test.py:61)
+_WAKE_MARKER = "#HERMES-WAKE"
+# Generous poll window (non-flaky mandate): 120s for connection_active; 120s for wake.
+# If it flakes, the failure is HONEST (diagnose root cause; NEVER tune-to-pass or weaken).
+_CREW_COMMUNICATES_TIMEOUT_S = 120.0
+_CREW_WAKE_TIMEOUT_S = 120.0
+_CREW_WAKE_POLL_INTERVAL_S = 3.0
+
+
+def _crew_poll_communicates(
+    hermes_id: str, timeout_s: float = _CREW_COMMUNICATES_TIMEOUT_S
+) -> bool:
+    """Poll _hermes_session_status until connection_active=True or timeout.
+
+    Mirrors _v_plain_poll_all but for a single crewmate/errand hermes_id.
+    Returns True if connection_active within timeout_s.
+    """
+    if not os.environ.get("E2E_HERMES_URL"):
+        return False
+    deadline = time.monotonic() + timeout_s
+    while time.monotonic() < deadline:
+        st = _hermes_session_status(hermes_id)
+        if st is not None and st.get("connection_active"):
+            return True
+        time.sleep(_CREW_WAKE_POLL_INTERVAL_S)
+    st = _hermes_session_status(hermes_id)
+    return bool(st and st.get("connection_active"))
+
+
+def _count_wake_marker_in_pane(pane: str) -> int:
+    """Count #HERMES-WAKE occurrences in tmux pane scrollback (last 2000 lines).
+
+    Mirrors e2e_live_test.py:_count_msg_wakes_in_pane capture-pane pattern.
+    """
+    result = subprocess.run(
+        ["tmux", "capture-pane", "-p", "-S", "-2000", "-t", pane],
+        capture_output=True, text=True, check=False,
+    )
+    return result.stdout.count(_WAKE_MARKER)
+
+
+async def _poll_crew_wake(
+    pane: str, count_before: int, timeout_s: float = _CREW_WAKE_TIMEOUT_S
+) -> int:
+    """Async poll pane until WAKE_MARKER count exceeds count_before or timeout.
+
+    Mirrors e2e_live_test.py:_poll_for_new_wake. Returns new total count (or
+    count_before if no new wake arrived). NOTE: _count_wake_marker_in_pane runs a
+    blocking subprocess.run (tmux capture-pane), so each poll ITERATION blocks the
+    event loop for the duration of that capture (mirrors e2e_live_test's pattern).
+    Concurrent tasks polling different panes interleave only at the asyncio.sleep
+    boundary between iterations — not during the capture itself.
+    """
+    deadline = time.monotonic() + timeout_s
+    while time.monotonic() < deadline:
+        current = _count_wake_marker_in_pane(pane)
+        if current > count_before:
+            return current
+        await asyncio.sleep(_CREW_WAKE_POLL_INTERVAL_S)
+    return _count_wake_marker_in_pane(pane)
+
+
+def _v_crew_communicates_hermes(
+    spec: "NodeSpec",
+    res: "NodeResult",
+    hermes_id: str,
+    node_label: str,
+) -> None:
+    """COMMUNICATES (crewmate/errand): poll :9898 connection_active.
+
+    #52 Option-A swap: replaces _CapturingBus event-proxy COMMUNICATES for
+    crewmate/errand with the REAL Hermes :9898 status query
+    (_hermes_session_status — the same proven path as _v_plain_poll_all).
+    NON-VACUOUS: if E2E_HERMES_URL unset or query fails → FAIL.
+    KEEPS the workforce-DB REGISTERS assertion (separate evidence, still intact).
+    """
+    if not os.environ.get("E2E_HERMES_URL"):
+        res.errors.append(
+            "COMMUNICATES: E2E_HERMES_URL unset — cannot query :9898 for connection_active"
+        )
+        print(f"    [COMMUNICATES] ✗ {node_label}: E2E_HERMES_URL unset")
+        return
+
+    active = _crew_poll_communicates(hermes_id)
+    if active:
+        res.communicated = True
+        print(
+            f"    [COMMUNICATES] ✓ {node_label}: :9898 connection_active "
+            f"(hermes_id={hermes_id[:8]}...)"
+        )
+    else:
+        st = _hermes_session_status(hermes_id)
+        res.errors.append(
+            f"COMMUNICATES: {node_label} :9898 connection not active within "
+            f"{_CREW_COMMUNICATES_TIMEOUT_S}s (last_status={st})"
+        )
+        print(f"    [COMMUNICATES] ✗ {node_label}: :9898 connection not active (last={st})")
+
+
+# ---------------------------------------------------------------------------
 # Path-1 PERMANENT NEGATIVE ASSERT (§4 — CEO requirement)
 # ---------------------------------------------------------------------------
 async def _path1_negative_assert_async(daemon_url: str) -> dict[str, Any]:
@@ -894,7 +1001,7 @@ async def _drive_taxonomy(results: dict[str, NodeResult]) -> dict[str, Any]:
         print(f"\n  [{spec.name}] parent={spec.parent} crew={spec.crew_name}")
         try:
             resolved_pm_a = _make_resolved("e2e-pm-a", "crews")
-            cm_ret = spawn_crewmate(
+            cm_ret = await spawn_crewmate(
                 resolved_pm_a,
                 "crew-alpha",
                 prompt=f"E2E crewmate {spec.name}. Task: echo CREWMATE_READY then idle.",
@@ -912,19 +1019,10 @@ async def _drive_taxonomy(results: dict[str, NodeResult]) -> dict[str, Any]:
             _v_crewmate_launches(spec, res, crewmate_id)
             _v_crewmate_registers(spec, res, crewmate_id, crew_id)
 
-            events = cap_bus.captured("crewmate_spawned")
-            matching = [e for e in events if e.get("crewmate_id") == crewmate_id]
-            if matching:
-                res.communicated = True
-                evt = matching[0]
-                print(
-                    f"    [COMMUNICATES] ✓ crewmate_spawned event: "
-                    f"crewmate_id={crewmate_id[:8]}... crew_id={evt.get('crew_id','')[:8]}... "
-                    f"parent={evt.get('parent_agent_id')}"
-                )
-            else:
-                res.errors.append("COMMUNICATES: crewmate_spawned event not captured")
-                print("    [COMMUNICATES] ✗ crewmate_spawned event not on bus")
+            # COMMUNICATES (#52 Option-A swap): real Hermes :9898 connection_active poll
+            # replaces _CapturingBus crewmate_spawned event-proxy (brief §7 COMMUNICATES swap).
+            # KEEP the workforce-DB REGISTERS assertion above (independent evidence).
+            _v_crew_communicates_hermes(spec, res, crewmate_id, f"crewmate:{crewmate_id[:8]}")
         except Exception as exc:
             res.errors.append(f"spawn_crewmate() raised: {exc}")
             print(f"    spawn_crewmate() raised: {exc}")
@@ -941,7 +1039,7 @@ async def _drive_taxonomy(results: dict[str, NodeResult]) -> dict[str, Any]:
             continue
         try:
             resolved = _make_resolved(spec.parent, "workforce")
-            err_ret = dispatch_errand(
+            err_ret = await dispatch_errand(
                 resolved,
                 prompt=f"E2E errand {spec.name}. Task: echo ERRAND_READY then idle.",
             )
@@ -957,19 +1055,110 @@ async def _drive_taxonomy(results: dict[str, NodeResult]) -> dict[str, Any]:
             _v_errand_launches(spec, res, errand_id)
             _v_errand_registers(spec, res, errand_id)
 
-            events = cap_bus.captured("errand_dispatched")
-            matching = [e for e in events if e.get("errand_id") == errand_id]
-            if matching:
-                res.communicated = True
-                evt = matching[0]
-                print(f"    [COMMUNICATES] ✓ errand_dispatched event: errand_id={errand_id[:8]}... "
-                      f"parent={evt.get('parent_agent_id')}")
-            else:
-                res.errors.append("COMMUNICATES: errand_dispatched event not captured")
-                print("    [COMMUNICATES] ✗ errand_dispatched event not on bus")
+            # COMMUNICATES (#52 Option-A swap): real Hermes :9898 connection_active poll
+            # replaces _CapturingBus errand_dispatched event-proxy (brief §7 COMMUNICATES swap).
+            # KEEP the workforce-DB REGISTERS assertion above (independent evidence).
+            _v_crew_communicates_hermes(spec, res, errand_id, f"errand:{errand_id[:8]}")
         except Exception as exc:
             res.errors.append(f"dispatch_errand() raised: {exc}")
             print(f"    dispatch_errand() raised: {exc}")
+
+    # -----------------------------------------------------------------------
+    # Phase D.5: WAKE round-trip assertion (#52 Option-A — real HERMES-WAKE in
+    # each crewmate + errand pane). Mirrors e2e_live_test.py WAKE_MARKER capture-
+    # pane poll. The WAKE-SEND is PM-Hermes's (H-stressor driver) — Artemis-side
+    # builds the ASSERTION + the seam below where the wake-send triggers.
+    #
+    # ★ #HERMES-WAKE-SEAM: PM-Hermes wake-send hook point.
+    #   Pre-armed, coordinated with PM-Hermes (mirrors re-run#18 H-stress barrier).
+    #   PM-Hermes sends a wake to each crewmate_id + errand_id listed in the
+    #   "wake_targets" dict below AFTER all nodes are connection_active.
+    #   Protocol: PM-Hermes calls broker.send(sender="e2e-driver", recipient=hermes_id,
+    #   payload="E2E wake probe #52") for each hermes_id in wake_targets.
+    #   The Hermes server then pushes #HERMES-WAKE to the registered pane via the
+    #   ?ht=T channel established in the spawn primitive. This seam is intentionally
+    #   decoupled: the Artemis-side asserts the wake ARRIVED (pane capture-pane poll);
+    #   the PM-Hermes-side owns the send. Seam-version: v1 (2026-05-30 #52).
+    # -----------------------------------------------------------------------
+    print("\n[Phase D.5] #52 Option-A — real HERMES-WAKE round-trip assertion")
+
+    # Collect all connection_active crewmate + errand nodes (only those that made
+    # it to communicated=True have a live channel to receive a wake).
+    _wake_specs = [
+        s for s in TOPOLOGY
+        if s.node_class in ("crewmate", "errand") and results[s.name].communicated
+    ]
+    _wake_hermes_ids: dict[str, str] = {}
+    for _ws in _wake_specs:
+        res = results[_ws.name]
+        if _ws.node_class == "crewmate":
+            _wake_hermes_ids[_ws.name] = res.crewmate_id
+        else:
+            _wake_hermes_ids[_ws.name] = res.errand_id
+
+    if not _wake_specs:
+        print("    [WAKE] SKIP — no crewmate/errand reached connection_active; cannot assert wake")
+    else:
+        # Snapshot pre-wake counts so we detect NEW wakes (not stale pane content).
+        _pane_map: dict[str, str] = {}
+        _counts_before: dict[str, int] = {}
+        for _ws in _wake_specs:
+            if _ws.node_class == "crewmate":
+                _hid = results[_ws.name].crewmate_id
+                _sess = f"{_ws.parent}-crews"
+                _win = _hid[:8]
+            else:
+                _hid = results[_ws.name].errand_id
+                _sess = f"{_ws.parent}-errands"
+                _win = _hid[:8]
+            _pane = f"{_sess}:{_win}"
+            _pane_map[_ws.name] = _pane
+            _counts_before[_ws.name] = _count_wake_marker_in_pane(_pane)
+            print(
+                f"    [{_ws.name}] pre-wake count={_counts_before[_ws.name]} pane={_pane}"
+            )
+
+        # ★ PM-HERMES WAKE-SEND SEAM: publish wake_targets for PM-Hermes coordination.
+        # In the bundled re-run#19 cutover-gating run, PM-Hermes reads this and sends
+        # broker.send() to each hermes_id. During standalone harness-only runs (no PM-
+        # Hermes), the poll times out honestly and the node fails WOKE=False (HONEST gate).
+        _wake_target_str = ", ".join(
+            f"{n}={hid[:8]}..." for n, hid in _wake_hermes_ids.items()
+        )
+        print(f"    [WAKE-SEAM] wake_targets: {_wake_target_str}")
+        print(
+            "    [WAKE-SEAM] PM-Hermes sends broker.send(sender='e2e-driver', "
+            "recipient=<hermes_id>, payload='E2E wake probe #52') for each target above."
+        )
+
+        # Poll each pane concurrently for new #HERMES-WAKE.
+        _wake_tasks = {
+            _ws.name: asyncio.create_task(
+                _poll_crew_wake(_pane_map[_ws.name], _counts_before[_ws.name])
+            )
+            for _ws in _wake_specs
+        }
+        for name, task in _wake_tasks.items():
+            new_count = await task
+            res = results[name]
+            if new_count > _counts_before[name]:
+                res.woke = True
+                print(
+                    f"    [WOKE] ✓ {name}: {_WAKE_MARKER} appeared in pane "
+                    f"(count {_counts_before[name]}→{new_count})"
+                )
+            else:
+                snap = _count_wake_marker_in_pane(_pane_map[name])
+                res.errors.append(
+                    f"WOKE: {_WAKE_MARKER} not seen in pane {_pane_map[name]} "
+                    f"within {_CREW_WAKE_TIMEOUT_S}s (count_before={_counts_before[name]}, "
+                    f"count_after={snap}) — PM-Hermes wake-send may not have fired or "
+                    f"the channel may not be connection_active"
+                )
+                print(
+                    f"    [WOKE] ✗ {name}: {_WAKE_MARKER} not seen in pane "
+                    f"(count_before={_counts_before[name]}, final={snap})"
+                )
 
     # -----------------------------------------------------------------------
     # Phase E: Path-1 permanent negative assert (§4)
@@ -1043,6 +1232,11 @@ def run_spawn_taxonomy() -> int:
         if spec.node_class == "crew":
             print(f"  {status:4s} {spec.name:25s} [{spec.node_class:12s}]"
                   f"  reg={res.registered} comm={res.communicated} [no LAUNCHES — registry only]")
+        elif spec.node_class in ("crewmate", "errand"):
+            # crewmate/errand gate on woke too (#52 Option-A) — surface it next to the others.
+            print(f"  {status:4s} {spec.name:25s} [{spec.node_class:12s}]"
+                  f"  launch={res.launched} reg={res.registered} comm={res.communicated}"
+                  f" woke={res.woke}")
         else:
             print(f"  {status:4s} {spec.name:25s} [{spec.node_class:12s}]"
                   f"  launch={res.launched} reg={res.registered} comm={res.communicated}")
@@ -1075,6 +1269,7 @@ def run_spawn_taxonomy() -> int:
                 "launched": results[spec.name].launched,
                 "registered": results[spec.name].registered,
                 "communicated": results[spec.name].communicated,
+                "woke": results[spec.name].woke,  # #52 Option-A wake-proof evidence
                 "passed": results[spec.name].passed,
                 "errors": results[spec.name].errors,
                 "notes": results[spec.name].notes,

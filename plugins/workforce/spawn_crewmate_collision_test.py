@@ -8,15 +8,20 @@ Tests:
   4. Killed crewmate with same name does NOT trigger collision (active-only check).
   5. crewmate_name_invalid raised for names that fail AgentId regex.
 
+#52: spawn_crewmate + spawn_crewmate_session are now async def. All direct calls
+use asyncio.run(). spawn_crewmate_session mocks use AsyncMock (return_value/side_effect).
+
 Run: .venv/bin/python plugins/workforce/spawn_crewmate_collision_test.py
 """
 from __future__ import annotations
 
+import asyncio
 import sqlite3
 import tempfile
 import uuid
 from pathlib import Path
 from unittest import mock
+from unittest.mock import AsyncMock
 
 from artemis._interfaces import CallerContext
 from artemis.errors import RejectError
@@ -100,7 +105,8 @@ def test_collision_raises_reject_error() -> None:
         with mock.patch("plugins.workforce.crews._db_path", return_value=db_path):
             from plugins.workforce.crews_tools import spawn_crewmate
             try:
-                spawn_crewmate(_resolved(), "alpha", "do something", "my-worker")
+                # #52: spawn_crewmate is now async — wrap in asyncio.run()
+                asyncio.run(spawn_crewmate(_resolved(), "alpha", "do something", "my-worker"))
                 assert False, "Expected RejectError(crewmate_name_collision)"
             except RejectError as exc:
                 assert exc.reason == "crewmate_name_collision", (
@@ -136,14 +142,19 @@ def test_no_collision_for_distinct_name() -> None:
             )
             conn.commit()
 
+        # #52: spawn_crewmate_session is now async — use AsyncMock so `await` works.
+        _async_mock = AsyncMock(return_value=_mock_result)
         with mock.patch("plugins.workforce.crews._db_path", return_value=db_path):
             with mock.patch(
                 "plugins.workforce.crews_tools.spawn_crewmate_session",
-                return_value=_mock_result,
-            ) as mock_spawn:
+                _async_mock,
+            ):
                 from plugins.workforce.crews_tools import spawn_crewmate
                 try:
-                    spawn_crewmate(_resolved(), "alpha", "do something", "other-worker")
+                    # #52: spawn_crewmate is now async — wrap in asyncio.run()
+                    asyncio.run(
+                        spawn_crewmate(_resolved(), "alpha", "do something", "other-worker")
+                    )
                 except RejectError as exc:
                     if exc.reason == "crewmate_name_collision":
                         assert False, (
@@ -151,7 +162,7 @@ def test_no_collision_for_distinct_name() -> None:
                         )
                     raise
                 # Guard passed and spawn path was reached (mock invoked, no real session)
-                assert mock_spawn.called, (
+                assert _async_mock.called, (
                     "spawn_crewmate_session not called — collision guard should have passed"
                 )
 
@@ -159,14 +170,19 @@ def test_no_collision_for_distinct_name() -> None:
 
 
 def test_revert_prove_spawn_path_reached() -> None:
-    """REVERT-PROVE (LC-T34): confirms spawn_crewmate_session is on the hot path.
+    """REVERT-PROVE (LC-T34 + LC-T32): confirms spawn_crewmate_session is on the hot path.
 
-    Uses a sentinel side_effect to prove that without the mock in
+    Uses an async sentinel side_effect to prove that without the mock in
     test_no_collision_for_distinct_name, the real spawn_crewmate_session would
     be invoked — which on a tmux-equipped fleet creates a real CC session.
     The sentinel raises without creating any real tmux session or dir.
+
+    #52: spawn_crewmate_session is async — sentinel must be an async function
+    so the `await` in spawn_crewmate can raise it properly.
     """
-    _sentinel = RuntimeError("SENTINEL: spawn_crewmate_session on hot path")
+    async def _async_sentinel(*args: object, **kwargs: object) -> object:
+        raise RuntimeError("SENTINEL: spawn_crewmate_session on hot path")
+
     with tempfile.TemporaryDirectory() as tmp:
         db_path = Path(tmp) / "crews.db"
         _init_test_db(db_path)
@@ -174,11 +190,14 @@ def test_revert_prove_spawn_path_reached() -> None:
         with mock.patch("plugins.workforce.crews._db_path", return_value=db_path):
             with mock.patch(
                 "plugins.workforce.crews_tools.spawn_crewmate_session",
-                side_effect=_sentinel,
+                _async_sentinel,
             ):
                 from plugins.workforce.crews_tools import spawn_crewmate
                 try:
-                    spawn_crewmate(_resolved(), "alpha", "do something", "prove-worker")
+                    # #52: spawn_crewmate is now async — wrap in asyncio.run()
+                    asyncio.run(
+                        spawn_crewmate(_resolved(), "alpha", "do something", "prove-worker")
+                    )
                     assert False, "Expected sentinel RuntimeError from spawn_crewmate_session"
                 except RuntimeError as exc:
                     assert "SENTINEL" in str(exc), f"Wrong exception: {exc}"
@@ -254,7 +273,9 @@ def test_invalid_name_raises_reject_error() -> None:
             from plugins.workforce.crews_tools import spawn_crewmate
             for bad_name in invalid_names:
                 try:
-                    spawn_crewmate(_resolved(), "alpha", "prompt", bad_name)
+                    # #52: spawn_crewmate is now async — wrap in asyncio.run().
+                    # Name validation fires before any await so this is safe.
+                    asyncio.run(spawn_crewmate(_resolved(), "alpha", "prompt", bad_name))
                     assert False, f"Expected RejectError for name={bad_name!r}"
                 except RejectError as exc:
                     assert exc.reason == "crewmate_name_invalid", (
@@ -284,15 +305,18 @@ def test_valid_name_passes_format_check() -> None:
             "a1",
         ]
 
+        # #52: spawn_crewmate_session is async — use AsyncMock.
+        _async_mock_valid = AsyncMock(return_value=_mock_result)
         with mock.patch("plugins.workforce.crews._db_path", return_value=db_path):
             with mock.patch(
                 "plugins.workforce.crews_tools.spawn_crewmate_session",
-                return_value=_mock_result,
+                _async_mock_valid,
             ):
                 from plugins.workforce.crews_tools import spawn_crewmate
                 for good_name in valid_names:
                     try:
-                        spawn_crewmate(_resolved(), "alpha", "prompt", good_name)
+                        # #52: spawn_crewmate is now async — wrap in asyncio.run()
+                        asyncio.run(spawn_crewmate(_resolved(), "alpha", "prompt", good_name))
                         # Spawn succeeds (mocked) — format check passed
                     except RejectError as exc:
                         assert exc.reason != "crewmate_name_invalid", (
@@ -303,6 +327,589 @@ def test_valid_name_passes_format_check() -> None:
     print("PASS C3.6: valid names pass format check")
 
 
+# ===========================================================================
+# #52 Option-A broker.register coverage — new tests
+# ===========================================================================
+
+def test_spawn_writes_mcp_json_and_brick_wall() -> None:
+    """#52: spawn_crewmate_session writes .mcp.json (?ht=T, 0o600) + brick-wall CLAUDE.md.
+
+    Mocks: get_broker().register (AsyncMock, no-op), subprocess.run (no tmux).
+    Asserts .mcp.json present + chmod 0o600 + '?ht=' in content + CLAUDE.md has BRICK-WALL.
+    """
+    import json as _json
+    import os as _os
+
+    import plugins.hermes.tool_shim as _tool_shim
+    from plugins.workforce.dispatch import spawn_crewmate_session
+
+    with tempfile.TemporaryDirectory() as tmp:
+        workdir_base = tmp
+
+        # Patch workdir base + subprocess + broker override
+        _mock_broker = mock.MagicMock()
+        _mock_broker.register = AsyncMock(return_value=mock.MagicMock())
+        _orig_override = _tool_shim._broker_override
+        _tool_shim._broker_override = _mock_broker  # type: ignore[assignment]
+
+        def _noop_subproc(args: object, **kwargs: object) -> object:
+            class _R:
+                returncode = 0
+                stdout = ""
+                stderr = ""
+            return _R()
+
+        import subprocess as _subproc
+        _orig_run = _subproc.run
+        _subproc.run = _noop_subproc  # type: ignore[assignment]
+
+        import plugins.workforce.dispatch as _dispatch
+        _orig_base = _dispatch._CREWMATE_WORKDIR_BASE
+        _dispatch._CREWMATE_WORKDIR_BASE = Path(workdir_base)  # type: ignore[misc]
+
+        try:
+            crewmate_id = str(uuid.uuid4())
+            asyncio.run(
+                spawn_crewmate_session(
+                    parent_agent_id="pm-test",
+                    crew_id="crew-test",
+                    crewmate_id=crewmate_id,
+                    prompt="test",
+                )
+            )
+            workdir = Path(workdir_base) / crewmate_id
+            mcp_path = workdir / ".mcp.json"
+            assert mcp_path.exists(), ".mcp.json not written"
+            mcp_content = _json.loads(mcp_path.read_text())
+            url = mcp_content["mcpServers"]["hermes"]["url"]
+            assert "?ht=" in url, f".mcp.json URL missing ?ht=T: {url!r}"
+            mode = _os.stat(mcp_path).st_mode & 0o777
+            assert mode == 0o600, f".mcp.json mode={oct(mode)} expected 0o600"
+
+            claude_md = workdir / "CLAUDE.md"
+            assert claude_md.exists(), "CLAUDE.md not written"
+            assert "BRICK-WALL" in claude_md.read_text(), "CLAUDE.md missing BRICK-WALL marker"
+        finally:
+            _subproc.run = _orig_run  # type: ignore[assignment]
+            _tool_shim._broker_override = _orig_override  # type: ignore[assignment]
+            _dispatch._CREWMATE_WORKDIR_BASE = _orig_base  # type: ignore[misc]
+
+    print(
+        "PASS #52.1: .mcp.json (?ht=T,0o600) + brick-wall CLAUDE.md written "
+        "by spawn_crewmate_session"
+    )
+
+
+def test_register_before_tmux_ordering() -> None:
+    """#52: broker.register is called BEFORE the tmux subprocess (H6 register-before-spawn).
+
+    Uses a call-order list to assert register() fires before any tmux new-window.
+    REVERT-PROVE: if register is removed/moved after tmux, the ordering assertion fails.
+    """
+    import plugins.hermes.tool_shim as _tool_shim
+    from plugins.workforce.dispatch import spawn_crewmate_session
+
+    call_order: list[str] = []
+
+    async def _mock_register(session_id: str, hermes_id: str, T: str) -> object:
+        call_order.append("register")
+        return mock.MagicMock()
+
+    def _mock_subproc(args: object, **kwargs: object) -> object:
+        if isinstance(args, list) and "new-window" in args:
+            call_order.append("tmux-new-window")
+        class _R:
+            returncode = 0
+            stdout = ""
+            stderr = ""
+        return _R()
+
+    _mock_broker = mock.MagicMock()
+    _mock_broker.register = _mock_register
+    _orig_override = _tool_shim._broker_override
+    _tool_shim._broker_override = _mock_broker  # type: ignore[assignment]
+
+    import subprocess as _subproc
+    _orig_run = _subproc.run
+    _subproc.run = _mock_subproc  # type: ignore[assignment]
+
+    import plugins.workforce.dispatch as _dispatch
+    with tempfile.TemporaryDirectory() as tmp:
+        _orig_base = _dispatch._CREWMATE_WORKDIR_BASE
+        _dispatch._CREWMATE_WORKDIR_BASE = Path(tmp)  # type: ignore[misc]
+        try:
+            crewmate_id = str(uuid.uuid4())
+            asyncio.run(
+                spawn_crewmate_session(
+                    parent_agent_id="pm-order-test",
+                    crew_id="crew-order-test",
+                    crewmate_id=crewmate_id,
+                    prompt="order test",
+                )
+            )
+        finally:
+            _subproc.run = _orig_run  # type: ignore[assignment]
+            _tool_shim._broker_override = _orig_override  # type: ignore[assignment]
+            _dispatch._CREWMATE_WORKDIR_BASE = _orig_base  # type: ignore[misc]
+
+    assert "register" in call_order, "register never called"
+    assert "tmux-new-window" in call_order, "tmux new-window never called"
+    reg_idx = call_order.index("register")
+    tmux_idx = call_order.index("tmux-new-window")
+    assert reg_idx < tmux_idx, (
+        f"ORDERING VIOLATED: register at {reg_idx}, tmux-new-window at {tmux_idx}; "
+        f"call_order={call_order}"
+    )
+    print("PASS #52.2: broker.register called BEFORE tmux new-window (H6 register-before-spawn)")
+
+
+def test_register_raises_aborts_spawn() -> None:
+    """#52: if broker.register raises, spawn does NOT proceed silently.
+
+    Security: a failed register means the wake token is unregistered → the child
+    will receive no wakes. Spawning silently is an integrity violation.
+    """
+    import plugins.hermes.tool_shim as _tool_shim
+    from plugins.workforce.dispatch import spawn_crewmate_session
+
+    tmux_called: list[bool] = []
+
+    async def _raising_register(session_id: str, hermes_id: str, T: str) -> object:
+        raise RuntimeError("SENTINEL: broker.register failed")
+
+    def _mock_subproc(args: object, **kwargs: object) -> object:
+        if isinstance(args, list) and "new-window" in args:
+            tmux_called.append(True)
+        class _R:
+            returncode = 0
+            stdout = ""
+            stderr = ""
+        return _R()
+
+    _mock_broker = mock.MagicMock()
+    _mock_broker.register = _raising_register
+    _orig_override = _tool_shim._broker_override
+    _tool_shim._broker_override = _mock_broker  # type: ignore[assignment]
+
+    import subprocess as _subproc
+    _orig_run = _subproc.run
+    _subproc.run = _mock_subproc  # type: ignore[assignment]
+
+    import plugins.workforce.dispatch as _dispatch
+    with tempfile.TemporaryDirectory() as tmp:
+        _orig_base = _dispatch._CREWMATE_WORKDIR_BASE
+        _dispatch._CREWMATE_WORKDIR_BASE = Path(tmp)  # type: ignore[misc]
+        try:
+            try:
+                asyncio.run(
+                    spawn_crewmate_session(
+                        parent_agent_id="pm-fail-test",
+                        crew_id="crew-fail-test",
+                        crewmate_id=str(uuid.uuid4()),
+                        prompt="fail test",
+                    )
+                )
+                msg = "Expected RuntimeError from register — spawn must NOT proceed silently"
+                assert False, msg  # noqa: B011
+            except RuntimeError as exc:
+                assert "SENTINEL" in str(exc), f"Wrong exception propagated: {exc}"
+        finally:
+            _subproc.run = _orig_run  # type: ignore[assignment]
+            _tool_shim._broker_override = _orig_override  # type: ignore[assignment]
+            _dispatch._CREWMATE_WORKDIR_BASE = _orig_base  # type: ignore[misc]
+
+    assert not tmux_called, (
+        "tmux new-window was called despite register() raising — spawn proceeded silently (FAIL)"
+    )
+    print("PASS #52.3: register raises → spawn aborts, tmux new-window NOT called (fail-loud)")
+
+
+def test_register_called_with_correct_args() -> None:
+    """#52: broker.register is called with (session_id, hermes_id=crewmate_id, T).
+
+    Asserts the 3-tuple contract: session_id is a UUID, hermes_id IS the crewmate_id,
+    T is a 32-hex-char token_hex(16). None of these appear in logs or exceptions.
+    """
+    import plugins.hermes.tool_shim as _tool_shim
+    from plugins.workforce.dispatch import spawn_crewmate_session
+
+    register_args: list[tuple[str, str, str]] = []
+
+    async def _capture_register(session_id: str, hermes_id: str, T: str) -> object:
+        register_args.append((session_id, hermes_id, T))
+        return mock.MagicMock()
+
+    def _noop_subproc(args: object, **kwargs: object) -> object:
+        class _R:
+            returncode = 0
+            stdout = ""
+            stderr = ""
+        return _R()
+
+    _mock_broker = mock.MagicMock()
+    _mock_broker.register = _capture_register
+    _orig_override = _tool_shim._broker_override
+    _tool_shim._broker_override = _mock_broker  # type: ignore[assignment]
+
+    import subprocess as _subproc
+    _orig_run = _subproc.run
+    _subproc.run = _noop_subproc  # type: ignore[assignment]
+
+    import plugins.workforce.dispatch as _dispatch
+    with tempfile.TemporaryDirectory() as tmp:
+        _orig_base = _dispatch._CREWMATE_WORKDIR_BASE
+        _dispatch._CREWMATE_WORKDIR_BASE = Path(tmp)  # type: ignore[misc]
+        crewmate_id = str(uuid.uuid4())
+        try:
+            asyncio.run(
+                spawn_crewmate_session(
+                    parent_agent_id="pm-args-test",
+                    crew_id="crew-args-test",
+                    crewmate_id=crewmate_id,
+                    prompt="args test",
+                )
+            )
+        finally:
+            _subproc.run = _orig_run  # type: ignore[assignment]
+            _tool_shim._broker_override = _orig_override  # type: ignore[assignment]
+            _dispatch._CREWMATE_WORKDIR_BASE = _orig_base  # type: ignore[misc]
+
+    assert len(register_args) == 1, f"register called {len(register_args)} times, expected 1"
+    session_id, hermes_id, T = register_args[0]
+    # session_id must be a valid UUID
+    try:
+        uuid.UUID(session_id)
+    except ValueError:
+        assert False, f"session_id is not a UUID: {session_id!r}"
+    # hermes_id must be the crewmate_id (keeps workforce-DB REGISTERS assertions intact)
+    assert hermes_id == crewmate_id, (
+        f"hermes_id={hermes_id!r} expected crewmate_id={crewmate_id!r}"
+    )
+    # T must be 32 hex chars (secrets.token_hex(16))
+    assert len(T) == 32 and all(c in "0123456789abcdef" for c in T), (
+        f"T={T!r} is not a 32-char hex token"
+    )
+    # T must NOT be the crewmate_id or session_id (distinct secrets)
+    assert T != crewmate_id, "T must not equal crewmate_id"
+    assert T != session_id, "T must not equal session_id"
+    print(
+        "PASS #52.4: register called with (session_id=UUID, hermes_id=crewmate_id, T=hex32)"
+    )
+
+
+# ===========================================================================
+# #52 MAJOR-1 drift-prevention — dispatch.py default MUST match get_broker default
+# ===========================================================================
+
+def test_dispatch_server_url_default_matches_get_broker() -> None:
+    """#52 MAJOR-1: dispatch.py's .mcp.json server_url default == get_broker's default.
+
+    Drift-prevention: register (via get_broker, default :9876) and the child's
+    .mcp.json must point at the SAME broker. dispatch.py uses the shared named
+    constant _tool_shim._HERMES_SERVER_URL_DEFAULT. This test fails LOUD if either
+    the dispatch source stops referencing the constant or the constant diverges
+    from get_broker's default.
+    """
+    import inspect
+
+    import plugins.hermes.tool_shim as _tool_shim
+    import plugins.workforce.dispatch as _dispatch
+
+    # 1. The shared constant is what get_broker defaults to (:9876, NOT the E2E :9898).
+    assert _tool_shim._HERMES_SERVER_URL_DEFAULT == "http://127.0.0.1:9876/mcp", (
+        f"_HERMES_SERVER_URL_DEFAULT drifted: {_tool_shim._HERMES_SERVER_URL_DEFAULT!r}"
+    )
+
+    # 2. get_broker itself uses this same default (source-level proof — no live broker).
+    gb_src = inspect.getsource(_tool_shim.get_broker)
+    assert 'os.environ.get("HERMES_SERVER_URL"' in gb_src, (
+        "get_broker no longer reads HERMES_SERVER_URL from env — review the contract"
+    )
+
+    # 3. BOTH dispatch.py spawn primitives reference the shared constant for the default
+    #    (NOT a literal :9898). Source-level assert covers both errand + crewmate sites.
+    for fn in (_dispatch.dispatch_errand, _dispatch.spawn_crewmate_session):
+        src = inspect.getsource(fn)
+        assert "_HERMES_SERVER_URL_DEFAULT" in src, (
+            f"{fn.__name__} no longer uses _tool_shim._HERMES_SERVER_URL_DEFAULT as the "
+            f".mcp.json server_url default — MAJOR-1 broker-split regression risk"
+        )
+        assert '"http://127.0.0.1:9898/mcp"' not in src, (
+            f"{fn.__name__} contains a literal :9898 .mcp.json default — that is the E2E "
+            f"port and would split prod from get_broker's :9876 (MAJOR-1)"
+        )
+
+    print(
+        "PASS #52.5: dispatch.py .mcp.json server_url default == get_broker default "
+        "(both via _HERMES_SERVER_URL_DEFAULT :9876; no literal :9898)"
+    )
+
+
+# ===========================================================================
+# #52 MAJOR-2 errand-path symmetry — same 4 tests for dispatch_errand
+# ===========================================================================
+
+def _errand_resolved(parent: str = "pm-errand-test") -> ResolvedRequest:
+    """ResolvedRequest whose caller_session_id is the errand's parent_agent_id.
+
+    dispatch_errand reads resolved.caller_context["caller_session_id"] as the parent.
+    """
+    ctx: CallerContext = {
+        "caller_session_id": parent,
+        "caller_role": "pm",
+        "target_plugin_id": "workforce",
+        "issued_at": 1_700_000_000.0,
+        "hmac_signature": "",
+    }
+    return ResolvedRequest(
+        caller_context=ctx,
+        target_agent_id=parent,
+        relationship="self",
+        is_primary=False,
+        is_direct_parent=False,
+        break_glass_token_present=False,
+    )
+
+
+def test_errand_spawn_writes_mcp_json_and_brick_wall() -> None:
+    """#52 MAJOR-2 (a): dispatch_errand writes .mcp.json (?ht=T, 0o600) + brick-wall CLAUDE.md.
+
+    Mirrors the crewmate test. Mocks register (AsyncMock no-op), subprocess.run (no tmux),
+    insert_errand (no DB), and patches _ERRAND_WORKDIR_BASE to a temp dir.
+    """
+    import json as _json
+    import os as _os
+
+    import plugins.hermes.tool_shim as _tool_shim
+    import plugins.workforce.dispatch as _dispatch
+    from plugins.workforce.dispatch import dispatch_errand
+
+    with tempfile.TemporaryDirectory() as tmp:
+        _mock_broker = mock.MagicMock()
+        _mock_broker.register = AsyncMock(return_value=mock.MagicMock())
+        _orig_override = _tool_shim._broker_override
+        _tool_shim._broker_override = _mock_broker  # type: ignore[assignment]
+
+        def _noop_subproc(args: object, **kwargs: object) -> object:
+            class _R:
+                returncode = 0
+                stdout = ""
+                stderr = ""
+            return _R()
+
+        import subprocess as _subproc
+        _orig_run = _subproc.run
+        _subproc.run = _noop_subproc  # type: ignore[assignment]
+
+        _orig_base = _dispatch._ERRAND_WORKDIR_BASE
+        _dispatch._ERRAND_WORKDIR_BASE = Path(tmp)  # type: ignore[misc]
+        _orig_insert = _dispatch.insert_errand
+        _dispatch.insert_errand = lambda *a, **kw: None  # type: ignore[assignment]
+
+        try:
+            result = asyncio.run(dispatch_errand(_errand_resolved(), "errand mcp test"))
+            errand_id = result["errand_id"]
+            workdir = Path(tmp) / errand_id
+            mcp_path = workdir / ".mcp.json"
+            assert mcp_path.exists(), ".mcp.json not written"
+            url = _json.loads(mcp_path.read_text())["mcpServers"]["hermes"]["url"]
+            assert "?ht=" in url, f".mcp.json URL missing ?ht=T: {url!r}"
+            # MAJOR-1: prod default must be :9876, NOT the E2E :9898 (env unset in this test)
+            assert "9876" in url, f".mcp.json default port wrong (MAJOR-1): {url!r}"
+            mode = _os.stat(mcp_path).st_mode & 0o777
+            assert mode == 0o600, f".mcp.json mode={oct(mode)} expected 0o600"
+
+            claude_md = workdir / "CLAUDE.md"
+            assert claude_md.exists(), "CLAUDE.md not written"
+            assert "BRICK-WALL" in claude_md.read_text(), "CLAUDE.md missing BRICK-WALL marker"
+        finally:
+            _subproc.run = _orig_run  # type: ignore[assignment]
+            _tool_shim._broker_override = _orig_override  # type: ignore[assignment]
+            _dispatch._ERRAND_WORKDIR_BASE = _orig_base  # type: ignore[misc]
+            _dispatch.insert_errand = _orig_insert  # type: ignore[assignment]
+
+    print(
+        "PASS #52.6: dispatch_errand writes .mcp.json (?ht=T,0o600,:9876) + brick-wall CLAUDE.md"
+    )
+
+
+def test_errand_register_called_with_correct_args() -> None:
+    """#52 MAJOR-2 (b): dispatch_errand register called with (session_id, errand_id, T).
+
+    session_id is a UUID, hermes_id==errand_id, T is 32-hex. Mirrors the crewmate test.
+    """
+    import plugins.hermes.tool_shim as _tool_shim
+    import plugins.workforce.dispatch as _dispatch
+    from plugins.workforce.dispatch import dispatch_errand
+
+    register_args: list[tuple[str, str, str]] = []
+
+    async def _capture_register(session_id: str, hermes_id: str, T: str) -> object:
+        register_args.append((session_id, hermes_id, T))
+        return mock.MagicMock()
+
+    def _noop_subproc(args: object, **kwargs: object) -> object:
+        class _R:
+            returncode = 0
+            stdout = ""
+            stderr = ""
+        return _R()
+
+    _mock_broker = mock.MagicMock()
+    _mock_broker.register = _capture_register
+    _orig_override = _tool_shim._broker_override
+    _tool_shim._broker_override = _mock_broker  # type: ignore[assignment]
+
+    import subprocess as _subproc
+    _orig_run = _subproc.run
+    _subproc.run = _noop_subproc  # type: ignore[assignment]
+
+    with tempfile.TemporaryDirectory() as tmp:
+        _orig_base = _dispatch._ERRAND_WORKDIR_BASE
+        _dispatch._ERRAND_WORKDIR_BASE = Path(tmp)  # type: ignore[misc]
+        _orig_insert = _dispatch.insert_errand
+        _dispatch.insert_errand = lambda *a, **kw: None  # type: ignore[assignment]
+        try:
+            result = asyncio.run(dispatch_errand(_errand_resolved(), "errand args test"))
+            errand_id = result["errand_id"]
+        finally:
+            _subproc.run = _orig_run  # type: ignore[assignment]
+            _tool_shim._broker_override = _orig_override  # type: ignore[assignment]
+            _dispatch._ERRAND_WORKDIR_BASE = _orig_base  # type: ignore[misc]
+            _dispatch.insert_errand = _orig_insert  # type: ignore[assignment]
+
+    assert len(register_args) == 1, f"register called {len(register_args)} times, expected 1"
+    session_id, hermes_id, T = register_args[0]
+    try:
+        uuid.UUID(session_id)
+    except ValueError:
+        assert False, f"session_id is not a UUID: {session_id!r}"
+    assert hermes_id == errand_id, f"hermes_id={hermes_id!r} expected errand_id={errand_id!r}"
+    assert len(T) == 32 and all(c in "0123456789abcdef" for c in T), (
+        f"T={T!r} is not a 32-char hex token"
+    )
+    assert T != errand_id, "T must not equal errand_id"
+    assert T != session_id, "T must not equal session_id"
+    print("PASS #52.7: dispatch_errand register called with (session_id=UUID, errand_id, T=hex32)")
+
+
+def test_errand_register_before_tmux_ordering() -> None:
+    """#52 MAJOR-2 (c): dispatch_errand register is called BEFORE tmux new-window.
+
+    REVERT-PROVE: ordering captured in a call_order list; assert register index < tmux index.
+    """
+    import plugins.hermes.tool_shim as _tool_shim
+    import plugins.workforce.dispatch as _dispatch
+    from plugins.workforce.dispatch import dispatch_errand
+
+    call_order: list[str] = []
+
+    async def _mock_register(session_id: str, hermes_id: str, T: str) -> object:
+        call_order.append("register")
+        return mock.MagicMock()
+
+    def _mock_subproc(args: object, **kwargs: object) -> object:
+        if isinstance(args, list) and "new-window" in args:
+            call_order.append("tmux-new-window")
+        class _R:
+            returncode = 0
+            stdout = ""
+            stderr = ""
+        return _R()
+
+    _mock_broker = mock.MagicMock()
+    _mock_broker.register = _mock_register
+    _orig_override = _tool_shim._broker_override
+    _tool_shim._broker_override = _mock_broker  # type: ignore[assignment]
+
+    import subprocess as _subproc
+    _orig_run = _subproc.run
+    _subproc.run = _mock_subproc  # type: ignore[assignment]
+
+    with tempfile.TemporaryDirectory() as tmp:
+        _orig_base = _dispatch._ERRAND_WORKDIR_BASE
+        _dispatch._ERRAND_WORKDIR_BASE = Path(tmp)  # type: ignore[misc]
+        _orig_insert = _dispatch.insert_errand
+        _dispatch.insert_errand = lambda *a, **kw: None  # type: ignore[assignment]
+        try:
+            asyncio.run(dispatch_errand(_errand_resolved(), "errand order test"))
+        finally:
+            _subproc.run = _orig_run  # type: ignore[assignment]
+            _tool_shim._broker_override = _orig_override  # type: ignore[assignment]
+            _dispatch._ERRAND_WORKDIR_BASE = _orig_base  # type: ignore[misc]
+            _dispatch.insert_errand = _orig_insert  # type: ignore[assignment]
+
+    assert "register" in call_order, "register never called"
+    # Only the errand-spawn tmux new-window counts; _ensure_errand_session may also call
+    # tmux new-session (NOT new-window), so we keyed strictly on 'new-window' above.
+    assert "tmux-new-window" in call_order, "tmux new-window never called"
+    reg_idx = call_order.index("register")
+    tmux_idx = call_order.index("tmux-new-window")
+    assert reg_idx < tmux_idx, (
+        f"ORDERING VIOLATED: register at {reg_idx}, tmux-new-window at {tmux_idx}; "
+        f"call_order={call_order}"
+    )
+    print("PASS #52.8: dispatch_errand register BEFORE tmux new-window (H6 register-before-spawn)")
+
+
+def test_errand_register_raises_aborts_spawn() -> None:
+    """#52 MAJOR-2 (d): if register raises, dispatch_errand aborts — tmux NOT called.
+
+    Security: a failed register means the wake token is unregistered → no wakes.
+    Spawning silently is an integrity violation; the exception must propagate.
+    """
+    import plugins.hermes.tool_shim as _tool_shim
+    import plugins.workforce.dispatch as _dispatch
+    from plugins.workforce.dispatch import dispatch_errand
+
+    tmux_called: list[bool] = []
+
+    async def _raising_register(session_id: str, hermes_id: str, T: str) -> object:
+        raise RuntimeError("SENTINEL: broker.register failed (errand)")
+
+    def _mock_subproc(args: object, **kwargs: object) -> object:
+        if isinstance(args, list) and "new-window" in args:
+            tmux_called.append(True)
+        class _R:
+            returncode = 0
+            stdout = ""
+            stderr = ""
+        return _R()
+
+    _mock_broker = mock.MagicMock()
+    _mock_broker.register = _raising_register
+    _orig_override = _tool_shim._broker_override
+    _tool_shim._broker_override = _mock_broker  # type: ignore[assignment]
+
+    import subprocess as _subproc
+    _orig_run = _subproc.run
+    _subproc.run = _mock_subproc  # type: ignore[assignment]
+
+    with tempfile.TemporaryDirectory() as tmp:
+        _orig_base = _dispatch._ERRAND_WORKDIR_BASE
+        _dispatch._ERRAND_WORKDIR_BASE = Path(tmp)  # type: ignore[misc]
+        _orig_insert = _dispatch.insert_errand
+        _dispatch.insert_errand = lambda *a, **kw: None  # type: ignore[assignment]
+        try:
+            try:
+                asyncio.run(dispatch_errand(_errand_resolved(), "errand fail test"))
+                msg = "Expected RuntimeError from register — errand spawn must NOT proceed silently"
+                assert False, msg  # noqa: B011
+            except RuntimeError as exc:
+                assert "SENTINEL" in str(exc), f"Wrong exception propagated: {exc}"
+        finally:
+            _subproc.run = _orig_run  # type: ignore[assignment]
+            _tool_shim._broker_override = _orig_override  # type: ignore[assignment]
+            _dispatch._ERRAND_WORKDIR_BASE = _orig_base  # type: ignore[misc]
+            _dispatch.insert_errand = _orig_insert  # type: ignore[assignment]
+
+    assert not tmux_called, (
+        "tmux new-window was called despite register() raising — errand spawn proceeded "
+        "silently (FAIL)"
+    )
+    print("PASS #52.9: errand register raises → spawn aborts, tmux new-window NOT called")
+
+
 def main() -> int:
     test_collision_raises_reject_error()
     test_no_collision_for_distinct_name()
@@ -311,6 +918,18 @@ def main() -> int:
     test_killed_crewmate_does_not_block_name_reuse()
     test_invalid_name_raises_reject_error()
     test_valid_name_passes_format_check()
+    # #52 Option-A new coverage — crewmate path
+    test_spawn_writes_mcp_json_and_brick_wall()
+    test_register_before_tmux_ordering()
+    test_register_raises_aborts_spawn()
+    test_register_called_with_correct_args()
+    # #52 MAJOR-1 drift-prevention
+    test_dispatch_server_url_default_matches_get_broker()
+    # #52 MAJOR-2 errand-path symmetry
+    test_errand_spawn_writes_mcp_json_and_brick_wall()
+    test_errand_register_called_with_correct_args()
+    test_errand_register_before_tmux_ordering()
+    test_errand_register_raises_aborts_spawn()
     print("\nPASS: all spawn_crewmate_collision tests")
     return 0
 

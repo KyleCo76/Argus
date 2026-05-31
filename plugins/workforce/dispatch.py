@@ -23,7 +23,10 @@ re-implement the recursion guardrail.
 
 from __future__ import annotations
 
+import json
 import logging
+import os
+import secrets
 import shlex
 import subprocess
 import time
@@ -35,6 +38,7 @@ from typing import TYPE_CHECKING, Any
 if TYPE_CHECKING:
     from artemis.plugin.events import EventBusImpl
 
+import plugins.hermes.tool_shim as _tool_shim
 from artemis.permissions.rules import ResolvedRequest
 from plugins.workforce.retention import get_errand, insert_errand, mark_errand_failed
 
@@ -247,7 +251,7 @@ def _build_crewmate_launch_prompt(
 # ---------------------------------------------------------------------------
 
 
-def dispatch_errand(
+async def dispatch_errand(
     resolved: ResolvedRequest,
     prompt: str,
     extra_args: list[str] | None = None,
@@ -306,14 +310,62 @@ def dispatch_errand(
     prompt_file = workdir / "prompt.txt"
     prompt_file.write_text(launch_prompt, encoding="utf-8")
 
+    # ---------------------------------------------------------------------------
+    # #52 Option-A primitive-wake: Hermes channel + broker.register BEFORE launch.
+    # Mirror of _fleet_plain_launch (spawn_taxonomy.py:331) and issue_launch
+    # (tool_shim.py:449) — the two canonical broker-connect siblings.
+    # DIVERGENCE NOTE: this is direct-in-dispatch.py per #52 gate-0 ruling (no
+    # shared helper; the #55-validated _fleet_plain_launch shape must NOT be
+    # refactored here — re-validation cost). If a 4th consumer appears, promote
+    # these 5 steps to a shared helper in tool_shim.py.
+    # ---------------------------------------------------------------------------
+    T = secrets.token_hex(16)  # noqa: N806 — single-token: both ?ht= and register() arg
+    session_id = str(uuid.uuid4())
+    hermes_id = errand_id  # hermes_id IS errand_id (keeps workforce-DB REGISTERS intact)
+    # Step 1: claudeMdExcludes settings.local.json (workdir/.claude/).
+    _claude_dir = workdir / ".claude"
+    _claude_dir.mkdir(exist_ok=True)
+    (_claude_dir / "settings.local.json").write_text(
+        json.dumps({"claudeMdExcludes": _tool_shim._CLAUDEMD_EXCLUDES}),
+        encoding="utf-8",
+    )
+    # Step 2: .mcp.json — Hermes http channel with single-token ?ht=T. 0o600: T is a
+    # per-session credential; chmod before any subprocess sees the workdir.
+    # server_url default MUST match get_broker's default (_tool_shim._HERMES_SERVER_URL_DEFAULT,
+    # :9876) — register (via get_broker) + the child's .mcp.json must hit the SAME broker. A
+    # literal :9898 here (the E2E port) would split prod: token registers at get_broker's :9876
+    # while the child connects to :9898 → different brokers → wake silently broken (MAJOR-1).
+    server_url = os.environ.get("HERMES_SERVER_URL", _tool_shim._HERMES_SERVER_URL_DEFAULT)
+    mcp_path = workdir / ".mcp.json"
+    mcp_path.write_text(
+        json.dumps({"mcpServers": {"hermes": {"type": "http", "url": f"{server_url}?ht={T}"}}}),
+        encoding="utf-8",
+    )
+    os.chmod(mcp_path, 0o600)
+    # Step 3: brick-wall CLAUDE.md — prevents spawned CC from inheriting ancestor
+    # CLAUDE.md (CEO instructions) and claiming live Aletheia (H6 security guard).
+    claude_md = workdir / "CLAUDE.md"
+    claude_md.write_text(
+        _tool_shim._BRICK_WALL_CLAUDE_MD_TEMPLATE.format(workdir=workdir, agent_id=errand_id),
+        encoding="utf-8",
+    )
+    _tool_shim._verify_brick_wall_or_raise(claude_md, errand_id)
+    # Step 4: register BEFORE tmux launch (H6 register-before-spawn invariant —
+    # the broker's _async_bind correlates ?ht=T to the registered session; if register
+    # fires AFTER the child connects, the token is unrecognised → WAKE fails). Raises
+    # on failure — spawn MUST NOT proceed silently past a failed register.
+    await _tool_shim.get_broker().register(session_id, hermes_id, T)
+    _log.info("dispatch: broker.register OK errand=%s session=%s", errand_id[:8], session_id[:8])
+
     # Launch script reads prompt file into a variable so bash word-splitting
     # and glob expansion cannot corrupt the three-layer content.
     extra_str = " ".join(shlex.quote(a) for a in (extra_args or []))
     launch_sh = workdir / "launch.sh"
+    # Step 5: plain `claude` + --session-id (NO --dangerously-load-development-channels).
     launch_sh.write_text(
         "#!/bin/bash\n"
         f"PROMPT=$(cat {shlex.quote(str(prompt_file))})\n"
-        f'exec claude --model {_CLAUDE_MODEL} {extra_str} "$PROMPT"\n',
+        f'exec claude --model {_CLAUDE_MODEL} --session-id {session_id} {extra_str} "$PROMPT"\n',
         encoding="utf-8",
     )
     launch_sh.chmod(0o755)
@@ -483,7 +535,7 @@ def compact_errand(resolved: ResolvedRequest, errand_id: str) -> dict[str, Any]:
     return {"errand_id": errand_id, "status": "active", "compact_requested": True}
 
 
-def spawn_crewmate_session(
+async def spawn_crewmate_session(
     parent_agent_id: str,
     crew_id: str,
     crewmate_id: str,
@@ -519,14 +571,60 @@ def spawn_crewmate_session(
     workdir = _CREWMATE_WORKDIR_BASE / crewmate_id
     workdir.mkdir(parents=True, exist_ok=True)
 
-    # Pre-trust: seed .claude/settings.json before CC opens this dir so CC
-    # skips the "Do you trust this folder?" workspace-trust dialog — deterministic,
-    # no send-keys timing race. bypassPermissions mirrors the fleet global setting.
+    # ---------------------------------------------------------------------------
+    # #52 Option-A primitive-wake: Hermes channel + broker.register BEFORE launch.
+    # Mirror of _fleet_plain_launch (spawn_taxonomy.py:331) and issue_launch
+    # (tool_shim.py:449) — the two canonical broker-connect siblings.
+    # DIVERGENCE NOTE: this is direct-in-dispatch.py per #52 gate-0 ruling (no
+    # shared helper; the #55-validated _fleet_plain_launch shape must NOT be
+    # refactored here — re-validation cost). If a 4th consumer appears, promote
+    # these 5 steps to a shared helper in tool_shim.py.
+    # ---------------------------------------------------------------------------
+    T = secrets.token_hex(16)  # noqa: N806 — single-token: both ?ht= and register() arg
+    session_id = str(uuid.uuid4())
+    hermes_id = crewmate_id  # hermes_id IS crewmate_id (keeps workforce-DB REGISTERS intact)
+    # Step 1: claudeMdExcludes settings.local.json (workdir/.claude/).
+    # Pre-trust settings.json (bypassPermissions) written below; settings.local is separate.
     _claude_dir = workdir / ".claude"
     _claude_dir.mkdir(exist_ok=True)
+    # Pre-trust: seed bypassPermissions so CC skips the "Do you trust this folder?" dialog —
+    # deterministic, no send-keys timing race. bypassPermissions mirrors the fleet global setting.
     (_claude_dir / "settings.json").write_text(
         '{"permissions": {"defaultMode": "bypassPermissions"}}\n',
         encoding="utf-8",
+    )
+    (_claude_dir / "settings.local.json").write_text(
+        json.dumps({"claudeMdExcludes": _tool_shim._CLAUDEMD_EXCLUDES}),
+        encoding="utf-8",
+    )
+    # Step 2: .mcp.json — Hermes http channel with single-token ?ht=T. 0o600: T is a
+    # per-session credential; chmod before any subprocess sees the workdir.
+    # server_url default MUST match get_broker's default (_tool_shim._HERMES_SERVER_URL_DEFAULT,
+    # :9876) — register (via get_broker) + the child's .mcp.json must hit the SAME broker. A
+    # literal :9898 here (the E2E port) would split prod: token registers at get_broker's :9876
+    # while the child connects to :9898 → different brokers → wake silently broken (MAJOR-1).
+    server_url = os.environ.get("HERMES_SERVER_URL", _tool_shim._HERMES_SERVER_URL_DEFAULT)
+    mcp_path = workdir / ".mcp.json"
+    mcp_path.write_text(
+        json.dumps({"mcpServers": {"hermes": {"type": "http", "url": f"{server_url}?ht={T}"}}}),
+        encoding="utf-8",
+    )
+    os.chmod(mcp_path, 0o600)
+    # Step 3: brick-wall CLAUDE.md — prevents spawned CC from inheriting ancestor
+    # CLAUDE.md (CEO instructions) and claiming live Aletheia (H6 security guard).
+    claude_md = workdir / "CLAUDE.md"
+    claude_md.write_text(
+        _tool_shim._BRICK_WALL_CLAUDE_MD_TEMPLATE.format(workdir=workdir, agent_id=crewmate_id),
+        encoding="utf-8",
+    )
+    _tool_shim._verify_brick_wall_or_raise(claude_md, crewmate_id)
+    # Step 4: register BEFORE tmux launch (H6 register-before-spawn invariant —
+    # the broker's _async_bind correlates ?ht=T to the registered session; if register
+    # fires AFTER the child connects, the token is unrecognised → WAKE fails). Raises
+    # on failure — spawn MUST NOT proceed silently past a failed register.
+    await _tool_shim.get_broker().register(session_id, hermes_id, T)
+    _log.info(
+        "dispatch: broker.register OK crewmate=%s session=%s", crewmate_id[:8], session_id[:8]
     )
 
     prompt_file = workdir / "prompt.txt"
@@ -534,10 +632,11 @@ def spawn_crewmate_session(
 
     extra_str = " ".join(shlex.quote(a) for a in (extra_args or []))
     launch_sh = workdir / "launch.sh"
+    # Step 5: plain `claude` + --session-id (NO --dangerously-load-development-channels).
     launch_sh.write_text(
         "#!/bin/bash\n"
         f"PROMPT=$(cat {shlex.quote(str(prompt_file))})\n"
-        f'exec claude --model {_CLAUDE_MODEL} {extra_str} "$PROMPT"\n',
+        f'exec claude --model {_CLAUDE_MODEL} --session-id {session_id} {extra_str} "$PROMPT"\n',
         encoding="utf-8",
     )
     launch_sh.chmod(0o755)
