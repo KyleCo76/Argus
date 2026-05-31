@@ -361,6 +361,15 @@ async def _fleet_plain_launch(agent_id: str) -> _tool_shim.LaunchSpec:
     _tool_shim._verify_brick_wall_or_raise(claude_md, agent_id)
     await _tool_shim.get_broker().register(session_id, hermes_id, T)
     # The FLEET-CURRENT launch command: plain `claude` — NO dev-channels flag.
+    # SCOPE NOTE (re-run#20 reconciliation): this plain-spawn path is REGISTER/COMMUNICATE
+    # context ONLY (rerun8 register-context precedent; the harness asserts plain-spawn reg+comm,
+    # NEVER woke for these nodes) — it is NOT a wake reference. The WAKE path (dispatch.py
+    # crewmate/errand + issue_launch) REQUIRES --dangerously-load-development-channels
+    # server:hermes + a post-launch dialog-dismiss to receive+RENDER server wake-push (re-run#20:
+    # no-flag → #HERMES-WAKE never renders → woke=False). Flag-WITH-dismiss is the STANDING
+    # requirement per ideas/kyle/argus-v3/2026-05-27-ceo-flag-crews-spawn-trust-prompt.md (Item 2:
+    # the spawn handles BOTH the trust-folder AND the --dangerously dialog, auto-dismiss via
+    # send-keys). Do NOT cite this no-flag line as evidence the wake path needs no flag.
     subprocess.run(
         [
             "tmux", "new-window", "-d", "-t", f"{TMUX_SESSION}:",

@@ -23,6 +23,7 @@ re-implement the recursion guardrail.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import os
@@ -58,6 +59,15 @@ _AUTOPSY_DIR: Path = Path("~/.artemis/plugins/workforce/autopsies").expanduser()
 
 _CLAUDE_MODEL: str = "sonnet"
 _ERRAND_ID_SHORT_LEN: int = 8
+
+# Post-launch channel-flag dialog-dismiss timing (seconds). The
+# --dangerously-load-development-channels flag raises a confirmation dialog at CC startup;
+# without dismissal the session sits at it → channel-conn never establishes → no wakes land
+# (re-run#20 root cause). 5s lets CC boot to the dialog; 2s spaces the repeat Enter. Mirrors
+# issue_launch (tool_shim.py:561-564). Unit tests zero these for speed (the dismiss send-keys
+# themselves are still exercised via patched subprocess.run).
+_DIALOG_DISMISS_DELAY_S: float = 5.0
+_DIALOG_DISMISS_REPEAT_S: float = 2.0
 
 # Layer 1 referent for Crewmate persistent-worker sessions (v2 Phase I)
 _CREWMATE_INSTRUCTIONS_PATH: Path = Path(
@@ -318,6 +328,11 @@ async def dispatch_errand(
     # shared helper; the #55-validated _fleet_plain_launch shape must NOT be
     # refactored here — re-validation cost). If a 4th consumer appears, promote
     # these 5 steps to a shared helper in tool_shim.py.
+    # WAKE NOTE (re-run#20): the LAUNCH command below mirrors issue_launch (WITH the
+    # --dangerously-load-development-channels server:hermes flag + 2-Enter dismiss) — the
+    # PROVEN wake path. It deliberately does NOT mirror _fleet_plain_launch's plain no-flag
+    # launch (that is register/communicate-context only, never wake-tested — see its SCOPE
+    # NOTE). The .mcp.json/register orchestration above is still the shared mirrored shape.
     # ---------------------------------------------------------------------------
     T = secrets.token_hex(16)  # noqa: N806 — single-token: both ?ht= and register() arg
     session_id = str(uuid.uuid4())
@@ -368,11 +383,20 @@ async def dispatch_errand(
     # and glob expansion cannot corrupt the three-layer content.
     extra_str = " ".join(shlex.quote(a) for a in (extra_args or []))
     launch_sh = workdir / "launch.sh"
-    # Step 5: plain `claude` + --session-id (NO --dangerously-load-development-channels).
+    # Step 5: launch `claude` WITH the channel-wake dev-flag + --session-id. The
+    # --dangerously-load-development-channels server:hermes flag loads the channel-wake patch
+    # so the session RECEIVES Hermes server wake-push — re-run#20: without it the session
+    # connects (comm=True) but #HERMES-WAKE never renders → woke=False. Mirrors the proven
+    # issue_launch wake mechanics (tool_shim.py:544-554); the launch dialog the flag raises is
+    # dismissed by the post-launch 2-Enter below. (WAKE-path-scoped re-add of the flag #52
+    # dropped — see the re-run#20 root-cause memo.)
     launch_sh.write_text(
         "#!/bin/bash\n"
         f"PROMPT=$(cat {shlex.quote(str(prompt_file))})\n"
-        f'exec claude --model {_CLAUDE_MODEL} --session-id {session_id} {extra_str} "$PROMPT"\n',
+        "exec claude "
+        f"--model {_CLAUDE_MODEL} "
+        "--dangerously-load-development-channels server:hermes "
+        f'--session-id {session_id} {extra_str} "$PROMPT"\n',
         encoding="utf-8",
     )
     launch_sh.chmod(0o755)
@@ -429,6 +453,21 @@ async def dispatch_errand(
             "dispatched_at": dispatched_at_iso,
         },
     )
+
+    # Post-launch: dismiss the CC channels-flag confirmation dialog raised by
+    # --dangerously-load-development-channels (Option 1 default-highlighted; Enter confirms).
+    # ★ LOAD-BEARING (not polish): the flag WITHOUT a working dismiss leaves the session wedged
+    # at the dialog → channel-conn never establishes → no wakes land, AND the CC sits frozen
+    # (the 2026-05-27 incident: 24 crewmate CCs stuck on launch dialogs, ~2.3GB RAM). STANDING
+    # requirement per ideas/kyle/argus-v3/2026-05-27-ceo-flag-crews-spawn-trust-prompt.md Item 2
+    # (the spawn MUST handle BOTH the trust-folder AND the --dangerously dialog, auto-dismiss via
+    # send-keys). 2 Enters, spaced (mirrors issue_launch:556-564); check=False so a missing dialog
+    # (already-trusted / CC build without it) is a harmless no-op.
+    errand_pane = f"{errand_session}:{errand_id_short}"
+    await asyncio.sleep(_DIALOG_DISMISS_DELAY_S)
+    subprocess.run(["tmux", "send-keys", "-t", errand_pane, "Enter"], check=False)
+    await asyncio.sleep(_DIALOG_DISMISS_REPEAT_S)
+    subprocess.run(["tmux", "send-keys", "-t", errand_pane, "Enter"], check=False)
 
     return {
         "errand_id": errand_id,
@@ -587,6 +626,11 @@ async def spawn_crewmate_session(
     # shared helper; the #55-validated _fleet_plain_launch shape must NOT be
     # refactored here — re-validation cost). If a 4th consumer appears, promote
     # these 5 steps to a shared helper in tool_shim.py.
+    # WAKE NOTE (re-run#20): the LAUNCH command below mirrors issue_launch (WITH the
+    # --dangerously-load-development-channels server:hermes flag + 2-Enter dismiss) — the
+    # PROVEN wake path. It deliberately does NOT mirror _fleet_plain_launch's plain no-flag
+    # launch (that is register/communicate-context only, never wake-tested — see its SCOPE
+    # NOTE). The .mcp.json/register orchestration above is still the shared mirrored shape.
     # ---------------------------------------------------------------------------
     T = secrets.token_hex(16)  # noqa: N806 — single-token: both ?ht= and register() arg
     session_id = str(uuid.uuid4())
@@ -647,11 +691,20 @@ async def spawn_crewmate_session(
 
     extra_str = " ".join(shlex.quote(a) for a in (extra_args or []))
     launch_sh = workdir / "launch.sh"
-    # Step 5: plain `claude` + --session-id (NO --dangerously-load-development-channels).
+    # Step 5: launch `claude` WITH the channel-wake dev-flag + --session-id. The
+    # --dangerously-load-development-channels server:hermes flag loads the channel-wake patch
+    # so the session RECEIVES Hermes server wake-push — re-run#20: without it the session
+    # connects (comm=True) but #HERMES-WAKE never renders → woke=False. Mirrors the proven
+    # issue_launch wake mechanics (tool_shim.py:544-554); the launch dialog the flag raises is
+    # dismissed by the post-launch 2-Enter below. (WAKE-path-scoped re-add of the flag #52
+    # dropped — see the re-run#20 root-cause memo.)
     launch_sh.write_text(
         "#!/bin/bash\n"
         f"PROMPT=$(cat {shlex.quote(str(prompt_file))})\n"
-        f'exec claude --model {_CLAUDE_MODEL} --session-id {session_id} {extra_str} "$PROMPT"\n',
+        "exec claude "
+        f"--model {_CLAUDE_MODEL} "
+        "--dangerously-load-development-channels server:hermes "
+        f'--session-id {session_id} {extra_str} "$PROMPT"\n',
         encoding="utf-8",
     )
     launch_sh.chmod(0o755)
@@ -687,6 +740,21 @@ async def spawn_crewmate_session(
             "dispatched_at": dispatched_at_iso,
         },
     )
+
+    # Post-launch: dismiss the CC channels-flag confirmation dialog raised by
+    # --dangerously-load-development-channels (Option 1 default-highlighted; Enter confirms).
+    # ★ LOAD-BEARING (not polish): the flag WITHOUT a working dismiss leaves the session wedged
+    # at the dialog → channel-conn never establishes → no wakes land, AND the CC sits frozen
+    # (the 2026-05-27 incident: 24 crewmate CCs stuck on launch dialogs, ~2.3GB RAM). STANDING
+    # requirement per ideas/kyle/argus-v3/2026-05-27-ceo-flag-crews-spawn-trust-prompt.md Item 2
+    # (the spawn MUST handle BOTH the trust-folder AND the --dangerously dialog, auto-dismiss via
+    # send-keys). 2 Enters, spaced (mirrors issue_launch:556-564); check=False so a missing dialog
+    # (already-trusted / CC build without it) is a harmless no-op.
+    crewmate_pane = f"{crews_session}:{crewmate_id_short}"
+    await asyncio.sleep(_DIALOG_DISMISS_DELAY_S)
+    subprocess.run(["tmux", "send-keys", "-t", crewmate_pane, "Enter"], check=False)
+    await asyncio.sleep(_DIALOG_DISMISS_REPEAT_S)
+    subprocess.run(["tmux", "send-keys", "-t", crewmate_pane, "Enter"], check=False)
 
     return {
         "crewmate_id": crewmate_id,

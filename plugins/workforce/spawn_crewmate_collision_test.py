@@ -23,9 +23,17 @@ from pathlib import Path
 from unittest import mock
 from unittest.mock import AsyncMock
 
+import plugins.workforce.dispatch as _dispatch_dismiss_cfg
 from artemis._interfaces import CallerContext
 from artemis.errors import RejectError
 from artemis.permissions.rules import ResolvedRequest
+
+# re-run#20: the spawn primitives do a post-launch dialog-dismiss with asyncio.sleep (5s+2s).
+# Zero those delays for the unit suite (pytest + the manual main() runner) so it stays fast —
+# the dismiss send-keys are still exercised via patched subprocess.run; real dialog-dismiss
+# timing is validated only in the live E2E.
+_dispatch_dismiss_cfg._DIALOG_DISMISS_DELAY_S = 0.0
+_dispatch_dismiss_cfg._DIALOG_DISMISS_REPEAT_S = 0.0
 
 
 def _ctx(role: str = "pm") -> CallerContext:
@@ -1045,6 +1053,107 @@ def test_dispatch_derived_hermes_id_passes_real_registerresult() -> None:
     print("PASS #52.11: dispatch hermes_id (crewmate+errand) passes real RegisterResult + SSOT")
 
 
+# ===========================================================================
+# #52 re-run#20 fix — channel-wake DEV-FLAG + dialog-dismiss meta-guard
+# re-run#20: the c1f014d register-fix WORKED but woke=False ×4 — the spawn launched plain
+# `claude` with NO --dangerously-load-development-channels server:hermes, so the session
+# connected (comm=True) but never loaded the channel-wake patch → #HERMES-WAKE never rendered.
+# The flag is re-added + a post-launch dialog-dismiss (mirror issue_launch). ★ CEO load-bearing:
+# the dismiss is NOT optional — flag-WITHOUT-working-dismiss reproduces the 2026-05-27 24-stuck-
+# CC / ~2.3GB-frozen incident. This guard asserts BOTH the flag AND the dismiss-wiring.
+# ===========================================================================
+
+def test_launch_flag_and_dismiss_wiring() -> None:
+    """re-run#20 meta-guard (CEO load-bearing): BOTH crewmate + errand spawn MUST (a) write a
+    launch.sh carrying --dangerously-load-development-channels server:hermes AND (b) wire the
+    post-launch dialog-dismiss — ≥2 `tmux send-keys … Enter` to the spawned pane, AFTER the
+    tmux new-window. Asserting the flag ALONE is insufficient: flag-without-working-dismiss
+    leaves the CC wedged at the dialog (the 2026-05-27 24-stuck-CC / ~2.3GB incident).
+    """
+    import plugins.hermes.tool_shim as _tool_shim
+    import plugins.workforce.dispatch as _dispatch
+    from plugins.workforce.dispatch import dispatch_errand, spawn_crewmate_session
+
+    flag = "--dangerously-load-development-channels server:hermes"
+    events: list[str] = []  # ordered markers: "new-window" + "dismiss:<pane>"
+
+    def _rec_subproc(args: object, **kwargs: object) -> object:
+        if isinstance(args, list):
+            if "new-window" in args:
+                events.append("new-window")
+            elif "send-keys" in args and args[-1] == "Enter":
+                events.append(f"dismiss:{args[3]}")  # [tmux, send-keys, -t, <pane>, Enter]
+        class _R:
+            returncode = 0
+            stdout = ""
+            stderr = ""
+        return _R()
+
+    _mock_broker = mock.MagicMock()
+    _mock_broker.register = AsyncMock(return_value=mock.MagicMock())
+    _orig_override = _tool_shim._broker_override
+    _tool_shim._broker_override = _mock_broker  # type: ignore[assignment]
+
+    import subprocess as _subproc
+    _orig_run = _subproc.run
+    _subproc.run = _rec_subproc  # type: ignore[assignment]
+
+    def _assert_flag_and_dismiss(node: str, launch_sh: str, id_short: str) -> None:
+        assert flag in launch_sh, f"{node} launch.sh missing wake-flag {flag!r}:\n{launch_sh}"
+        assert "new-window" in events, f"{node}: tmux new-window never called ({events})"
+        dismiss = [e for e in events if e.startswith("dismiss:")]
+        assert len(dismiss) >= 2, (
+            f"{node}: dismiss NOT wired — expected ≥2 'send-keys Enter', got events={events} "
+            "(flag-without-dismiss = the 2026-05-27 24-stuck-CC failure mode)"
+        )
+        assert events.index("new-window") < events.index(dismiss[0]), (
+            f"{node}: dismiss fired BEFORE tmux new-window ({events})"
+        )
+        assert all(id_short in e for e in dismiss), (
+            f"{node}: dismiss targets the wrong pane (expected {id_short}): {dismiss}"
+        )
+
+    try:
+        with tempfile.TemporaryDirectory() as tmp_c:
+            _orig_c = _dispatch._CREWMATE_WORKDIR_BASE
+            _dispatch._CREWMATE_WORKDIR_BASE = Path(tmp_c)  # type: ignore[misc]
+            try:
+                events.clear()
+                crewmate_id = str(uuid.uuid4())
+                asyncio.run(
+                    spawn_crewmate_session(
+                        parent_agent_id="pm-flag-test",
+                        crew_id="crew-flag-test",
+                        crewmate_id=crewmate_id,
+                        prompt="flag test",
+                    )
+                )
+                cm_launch_sh = (Path(tmp_c) / crewmate_id / "launch.sh").read_text()
+            finally:
+                _dispatch._CREWMATE_WORKDIR_BASE = _orig_c  # type: ignore[misc]
+            _assert_flag_and_dismiss("crewmate", cm_launch_sh, crewmate_id[:8])
+
+        with tempfile.TemporaryDirectory() as tmp_e:
+            _orig_e = _dispatch._ERRAND_WORKDIR_BASE
+            _dispatch._ERRAND_WORKDIR_BASE = Path(tmp_e)  # type: ignore[misc]
+            _orig_insert = _dispatch.insert_errand
+            _dispatch.insert_errand = lambda *a, **kw: None  # type: ignore[assignment]
+            try:
+                events.clear()
+                err_ret = asyncio.run(dispatch_errand(_errand_resolved(), "flag test"))
+                errand_id = err_ret["errand_id"]
+                err_launch_sh = (Path(tmp_e) / errand_id / "launch.sh").read_text()
+            finally:
+                _dispatch._ERRAND_WORKDIR_BASE = _orig_e  # type: ignore[misc]
+                _dispatch.insert_errand = _orig_insert  # type: ignore[assignment]
+            _assert_flag_and_dismiss("errand", err_launch_sh, errand_id[:8])
+    finally:
+        _subproc.run = _orig_run  # type: ignore[assignment]
+        _tool_shim._broker_override = _orig_override  # type: ignore[assignment]
+
+    print("PASS #52.12: crewmate+errand launch.sh carry the flag AND wire the 2-Enter dismiss")
+
+
 def main() -> int:
     test_collision_raises_reject_error()
     test_no_collision_for_distinct_name()
@@ -1068,6 +1177,8 @@ def main() -> int:
     # #52 re-run#19 — non-mock RegisterResult (digit-leading-UUID bug class)
     test_raw_uuid_hermes_id_rejected_by_real_registerresult()
     test_dispatch_derived_hermes_id_passes_real_registerresult()
+    # #52 re-run#20 — channel-wake dev-flag + dialog-dismiss meta-guard
+    test_launch_flag_and_dismiss_wiring()
     print("\nPASS: all spawn_crewmate_collision tests")
     return 0
 
